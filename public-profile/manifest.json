@@ -1,6 +1,6 @@
 {
-  "as_of_date": "2026-11-28",
-  "asset_revision": "sha256:f239711c090a966866d1f193183811423bb4ad18e2b8357e3f0ddfba4f3f1d81",
+  "as_of_date": "2026-11-29",
+  "asset_revision": "sha256:33997565ec3e2b56731d82dacf74186bef27245590136ecce82690dd860976e4",
   "generated": [
     "profile.json",
     "preview-light.svg",
@@ -19,9 +19,9 @@
     "presentation.json",
     "manifest.json"
   ],
-  "generated_at": "2026-11-28T09:35:26Z",
+  "generated_at": "2026-11-28T18:44:43Z",
   "provenance": "local_sanitized_snapshot",
   "public_palette": "cobalt",
   "schema": "wheretoken.public-profile",
-  "snapshot_id": "sha256:2bbb7461c8a23b867c0cb5ee4b331e0b46a1844a6a7a1e0acda5dd9edd493075"
+  "snapshot_id": "sha256:0b3de2d81053c3b48923f0799fb6630bcda184889b3c9151e8d9ef371dd81310"
 }
