@@ -1,10 +1,13 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -41,7 +44,61 @@ func (a *App) refreshDo(req *http.Request) (*http.Response, error) {
 	if err := refuseProductionFromTest(req); err != nil {
 		return nil, err
 	}
-	return (&http.Client{Timeout: profileRefreshTimeout, Transport: scopedProfileRefreshTransport(a.hostedBase())}).Do(req)
+	body, err := readRetryBody(req)
+	if err != nil {
+		return nil, err
+	}
+	client := &http.Client{Timeout: profileRefreshTimeout, Transport: scopedProfileRefreshTransport(a.hostedBase())}
+	var last error
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			wait := time.Second
+			if attempt == 2 {
+				wait = 3 * time.Second
+			}
+			timer := time.NewTimer(wait)
+			select {
+			case <-req.Context().Done():
+				timer.Stop()
+				return nil, req.Context().Err()
+			case <-timer.C:
+			}
+		}
+		next := req.Clone(req.Context())
+		if body != nil {
+			next.Body = io.NopCloser(bytes.NewReader(body))
+			next.ContentLength = int64(len(body))
+		}
+		resp, err := client.Do(next)
+		if err == nil {
+			return resp, nil
+		}
+		last = err
+		if req.Context().Err() != nil || !retryableTransport(err) {
+			return nil, err
+		}
+	}
+	return nil, last
+}
+
+func retryableTransport(err error) bool {
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return false
+	}
+	return !errors.Is(err, context.DeadlineExceeded)
+}
+
+func readRetryBody(req *http.Request) ([]byte, error) {
+	if req == nil || req.Body == nil {
+		return nil, nil
+	}
+	body, err := io.ReadAll(io.LimitReader(req.Body, 2<<20))
+	req.Body.Close()
+	if err != nil {
+		return nil, err
+	}
+	return body, nil
 }
 
 func (a *App) runProfileRefreshCommand(flags Flags, home adapter.Home) int {
@@ -278,6 +335,11 @@ func (a *App) profileRefreshSet(home adapter.Home, on bool) int {
 		fmt.Fprintln(a.Stderr, "public profile refresh failed; will retry")
 		return ExitFail
 	}
+	if err := writeProfileProxyFile(profileProxyFile(home)); err != nil {
+		fmt.Fprintln(a.Stderr, "public profile refresh failed; will retry")
+		return ExitFail
+	}
+	_ = installFreshnessScripts(home)
 	fmt.Fprintln(a.Stdout, "public profile refresh on (sanitized snapshot only — prompts and paths stay local)")
 	return ExitOK
 }

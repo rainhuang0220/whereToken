@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+Planned as v0.7.21. Not tagged. `npm/package.json` stays on the published release until the tag exists.
+
+- Publish a public activity wall when a measured day changes from unknown or empty to active, including a first token below the 0.01M / 0.01B usage gate. Same-day growth of a day that is already lit still waits for that gate. The midnight merge window is unchanged. A lower total still requires an audited correction.
+- Write the README and both previews in one Git commit. The branch moves only as a fast-forward of the commit that was read. `WHERETOKEN_ATTRIBUTE_COMMITS=1` sets the author to the linked account's GitHub noreply address and keeps the GitHub App as committer. The flag is off until an operator sets it.
+- Read a refresh proxy from the environment, from `profile-proxy-url` written by `wheretoken profile refresh on`, or from the macOS system proxy. No proxy port is built in. Transport timeouts are not retried; connection failures retry twice.
+- An empty GitHub Actions response is `check_failed`, not `ok`. `profile refresh on` and `repair` update an already installed freshness watchdog.
+
 ## 0.7.20 — 2026-11-19 (Alpha)
 
 - Retry a failed automatic refresh once per hour, without the previous 30-second/two-minute retry bursts. Normal 00:00, 10:30 and 17:00 checks and idle CPU behavior are unchanged. Retry deadlines persist across sleep and restarts.

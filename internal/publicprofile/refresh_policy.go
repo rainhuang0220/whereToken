@@ -89,6 +89,9 @@ func DecideRefresh(in RefreshInput) Decision {
 	verified := in.Verified
 	if !in.WallKnown && in.Remote != nil && in.Remote.SnapshotID != "" {
 		verified = WallFromSnapshot(*in.Remote, in.RemoteUpdatedAt)
+		verified.LitDays = EncodeLitDays(*in.Remote)
+	} else if verified.LitDays == "" && in.Remote != nil && verified.Proven && verified.SnapshotID != "" && in.Remote.SnapshotID == verified.SnapshotID {
+		verified.LitDays = EncodeLitDays(*in.Remote)
 	}
 	pub := DecidePublication(PublicationInput{
 		Candidate:  in.Local,
@@ -107,6 +110,9 @@ func refreshFromPublication(pub PublicationDecision, in RefreshInput) Decision {
 	case ActionPublishNow:
 		if pub.Reason == ReasonDate {
 			return Decision{Publish: true, Phase: PhasePublished, Label: "日期已更新", Code: CodeDateRollover, Action: pub.Action}
+		}
+		if pub.Reason == ReasonActivity {
+			return Decision{Publish: true, Phase: PhasePublished, Label: "活动已更新", Code: CodePublished, Action: pub.Action}
 		}
 		d := publishedUsage()
 		d.Action = pub.Action

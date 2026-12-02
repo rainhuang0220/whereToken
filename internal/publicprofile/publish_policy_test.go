@@ -334,3 +334,92 @@ func TestDecidePublicationThreeMagnitudeThresholds(t *testing.T) {
 		})
 	}
 }
+
+func withLit(s Snapshot, days ...string) Snapshot {
+	states := make([]string, len(days))
+	values := make([]int64, len(days))
+	for i := range days {
+		states[i] = CellActive
+		values[i] = 1
+	}
+	s.Activity.Dates = append([]string(nil), days...)
+	s.Activity.Series = []Series{{Dimension: "all", Metric: MetricTokens, States: states, Values: values}}
+	return s
+}
+
+func TestDecidePublicationLightsADayBelowTheUsageGate(t *testing.T) {
+	at := time.Date(2026, 12, 2, 8, 43, 0, 0, time.FixedZone("CST", 8*3600))
+	const base = int64(22_660_000_000)
+	verified := wall("sha256:prev", "2026-12-02", base, at.Add(-6*time.Hour))
+	verified.LitDays = EncodeLitDays(withLit(Snapshot{}, "2026-12-01"))
+	next := withLit(gateSnap("sha256:next", StatusAvailable, "2026-12-02", intPtr(base+1_214_571)), "2026-12-01", "2026-12-02")
+	got := DecidePublication(PublicationInput{Candidate: next, Verified: verified, Now: at})
+	if got.Action != ActionPublishNow || got.Reason != ReasonActivity {
+		t.Fatalf("first measured day %+v", got)
+	}
+	one := withLit(gateSnap("sha256:one", StatusAvailable, "2026-12-02", intPtr(base+1)), "2026-12-01", "2026-12-02")
+	if got := DecidePublication(PublicationInput{Candidate: one, Verified: verified, Now: at}); got.Reason != ReasonActivity {
+		t.Fatalf("one token %+v", got)
+	}
+	backfill := withLit(gateSnap("sha256:oldday", StatusAvailable, "2026-12-02", intPtr(base+10)), "2026-11-30", "2026-12-01")
+	if got := DecidePublication(PublicationInput{Candidate: backfill, Verified: verified, Now: at}); got.Reason != ReasonActivity {
+		t.Fatalf("backfill %+v", got)
+	}
+}
+
+func TestDecidePublicationKeepsTheUsageGateWhenTheDayIsAlreadyLit(t *testing.T) {
+	at := time.Date(2026, 12, 2, 16, 0, 0, 0, time.UTC)
+	const base = int64(22_660_000_000)
+	verified := wall("sha256:prev", "2026-12-02", base, at.Add(-time.Hour))
+	verified.LitDays = EncodeLitDays(withLit(Snapshot{}, "2026-12-02"))
+	next := withLit(gateSnap("sha256:next", StatusAvailable, "2026-12-02", intPtr(base+1_000_000)), "2026-12-02")
+	got := DecidePublication(PublicationInput{Candidate: next, Verified: verified, Now: at})
+	if got.Action != ActionNoChange || got.Reason != ReasonDelta {
+		t.Fatalf("already lit %+v", got)
+	}
+	unknown := verified
+	unknown.LitDays = ""
+	if got := DecidePublication(PublicationInput{Candidate: next, Verified: unknown, Now: at}); got.Reason != ReasonDelta {
+		t.Fatalf("unknown baseline %+v", got)
+	}
+}
+
+func TestDecidePublicationActivityDoesNotBypassRegressionOrCoverage(t *testing.T) {
+	at := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	verified := wall("sha256:prev", "2026-12-02", 1_000, at)
+	verified.LitDays = "v1:"
+	dropped := withLit(gateSnap("sha256:drop", StatusAvailable, "2026-12-02", intPtr(999)), "2026-12-02")
+	if got := DecidePublication(PublicationInput{Candidate: dropped, Verified: verified, Now: at}); got.Reason != ReasonNegative {
+		t.Fatalf("regression %+v", got)
+	}
+	prev := withLit(gateSnap("sha256:prev", StatusAvailable, "2026-12-02", intPtr(1_000)), "2026-12-01")
+	next := withLit(gateSnap("sha256:next", StatusPartial, "2026-12-02", intPtr(1_001)), "2026-12-01", "2026-12-02")
+	if got := DecidePublication(PublicationInput{Candidate: next, Accepted: &prev, Verified: verified, Now: at}); got.Reason != ReasonCoverage {
+		t.Fatalf("coverage %+v", got)
+	}
+}
+
+func TestDecidePublicationActivityPublishesInsideTheMidnightWindow(t *testing.T) {
+	loc := time.FixedZone("CST", 8*3600)
+	at := time.Date(2026, 12, 2, 22, 30, 0, 0, loc)
+	offset := 480
+	verified := wall("sha256:prev", "2026-12-02", 50_000_000, at.Add(-time.Hour))
+	verified.LitDays = "v1:2026-12-01"
+	next := withLit(gateSnap("sha256:next", StatusAvailable, "2026-12-02", intPtr(50_000_001)), "2026-12-01", "2026-12-02")
+	next.OwnerUTCOffsetMinutes = &offset
+	got := DecidePublication(PublicationInput{Candidate: next, Verified: verified, Now: at})
+	if got.Action != ActionPublishNow || got.Reason != ReasonActivity {
+		t.Fatalf("midnight %+v", got)
+	}
+}
+
+func TestDecideRefreshUsesRemoteActivityWhenTheWallHasNoLitDays(t *testing.T) {
+	at := time.Date(2026, 12, 2, 18, 0, 0, 0, time.UTC)
+	remote := withLit(gateSnap("sha256:prev", StatusAvailable, "2026-12-02", intPtr(22_660_000_000)), "2026-12-01")
+	local := withLit(gateSnap("sha256:next", StatusAvailable, "2026-12-02", intPtr(22_661_214_571)), "2026-12-01", "2026-12-02")
+	wall := WallFromSnapshot(remote, at.Add(-time.Hour))
+	got := DecideRefresh(RefreshInput{Local: local, Remote: &remote, RemoteUpdatedAt: at.Add(-time.Hour), Verified: wall, WallKnown: true, Now: at})
+	if !got.Publish || got.Label != "活动已更新" {
+		t.Fatalf("refresh %+v", got)
+	}
+}

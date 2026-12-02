@@ -102,6 +102,9 @@ func (s *server) putPublicProjection(w http.ResponseWriter, r *http.Request) {
 			writeKeptProjection(w, prevSnap, "regression")
 			return
 		}
+		if parsed {
+			_ = s.rememberLitDays(r.Context(), user.ID, s.verifiedWall(r.Context(), user.ID), prevSnap)
+		}
 	}
 	if err := s.opts.Store.SaveProjection(r.Context(), user.ID, canonical, snap); err != nil {
 		http.Error(w, "server error", http.StatusInternalServerError)
@@ -146,7 +149,7 @@ func tokenRegressed(prev, next publicprofile.Snapshot) bool {
 }
 
 func (s *server) considerPublication(ctx context.Context, user User, snap publicprofile.Snapshot, theme, fromWorker bool) string {
-	verified := s.verifiedWall(ctx, user.ID)
+	verified := s.rememberLitDays(ctx, user.ID, s.verifiedWall(ctx, user.ID), snap)
 	pending := s.pendingIntent(ctx, user.ID)
 	accepted := snap
 	decision := publicprofile.DecidePublication(publicprofile.PublicationInput{
@@ -287,7 +290,24 @@ func (s *server) verifiedWall(ctx context.Context, userID int64) publicprofile.V
 		if pres.VerifiedAsOf.Valid {
 			wall.AsOfDate = pres.VerifiedAsOf.String
 		}
+		if pres.VerifiedLitDays.Valid && strings.HasPrefix(pres.VerifiedLitDays.String, publicprofile.LitDaysPrefix) {
+			wall.LitDays = pres.VerifiedLitDays.String
+		}
 	}
+	return wall
+}
+
+// rememberLitDays stores the cells of the snapshot that is already the
+// verified wall. A newer candidate must not be recorded as that baseline.
+func (s *server) rememberLitDays(ctx context.Context, userID int64, wall publicprofile.VerifiedWall, snap publicprofile.Snapshot) publicprofile.VerifiedWall {
+	if wall.LitDays != "" || !wall.Proven || wall.SnapshotID == "" || wall.SnapshotID != snap.SnapshotID {
+		return wall
+	}
+	lit := publicprofile.EncodeLitDays(snap)
+	if err := s.opts.Store.SaveVerifiedLitDays(ctx, userID, wall.SnapshotID, lit); err != nil {
+		return wall
+	}
+	wall.LitDays = lit
 	return wall
 }
 
@@ -434,6 +454,9 @@ func (s *server) wallJSON(ctx context.Context, userID int64, row projectionRow) 
 	}
 	if wall.Total != nil {
 		out["verified_total"] = *wall.Total
+	}
+	if wall.LitDays != "" {
+		out["verified_lit_days"] = wall.LitDays
 	}
 	if row.DesiredSnapshotID != "" && row.DesiredSnapshotID != wall.SnapshotID && (row.ReadmeStatus == "pending" || row.ReadmeStatus == "failed" || row.ReadmeStatus == "blocked_auth") {
 		out["pending_snapshot_id"] = row.DesiredSnapshotID

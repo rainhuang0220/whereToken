@@ -130,6 +130,10 @@ Only `wire.jsonl`. Same-millisecond records stay distinct requests.
 
 ---
 
+## Grok Bot
+
+Checked 2026-12-02 on macOS. The app is an Electron client. `~/Library/Application Support/Grok Bot` holds Chromium caches, window state, and secret stores. `~/.grokbot` holds settings and the local execution daemon log. Neither tree has a usage SQLite database or a JSONL token ledger. Session text and credentials were not read. Grok Bot calls are not collected. There is no adapter, and token counts are not estimated. Class E in the provider matrix.
+
 ## Grok CLI
 
 ### Location

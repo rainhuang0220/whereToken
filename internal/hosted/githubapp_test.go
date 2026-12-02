@@ -126,6 +126,62 @@ func errorsIsConflict(err error) bool {
 	return err == ErrGitConflict
 }
 
+func TestCommitFilesIsOneCommitAndKeepsTheAppAsCommitter(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var commits, refs int
+	var commitBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.Contains(r.URL.Path, "/access_tokens"):
+			io.WriteString(w, `{"token":"ghs_test","expires_at":"2030-01-01T00:00:00Z"}`)
+		case r.URL.Path == "/app":
+			io.WriteString(w, `{"slug":"wheretoken-profile"}`)
+		case r.URL.Path == "/users/wheretoken-profile[bot]":
+			io.WriteString(w, `{"id":332889907,"login":"wheretoken-profile[bot]"}`)
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/contents/README.md"):
+			io.WriteString(w, `{"sha":"abc","encoding":"base64","content":"aGVsbG8="}`)
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/git/ref/heads/main"):
+			io.WriteString(w, `{"object":{"sha":"head"}}`)
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/git/commits/head"):
+			io.WriteString(w, `{"tree":{"sha":"tree0"}}`)
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/git/blobs"):
+			io.WriteString(w, `{"sha":"blob1"}`)
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/git/trees"):
+			io.WriteString(w, `{"sha":"tree1"}`)
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/git/commits"):
+			commits++
+			_ = json.NewDecoder(r.Body).Decode(&commitBody)
+			io.WriteString(w, `{"sha":"commit1"}`)
+		case r.Method == http.MethodPatch && strings.Contains(r.URL.Path, "/git/refs/heads/main"):
+			refs++
+			io.WriteString(w, `{"ref":"refs/heads/main"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	c := &appContents{appID: "12345", installationID: "99", key: key, api: srv.URL, client: srv.Client(), now: time.Now}
+	sha, err := c.CommitFiles(context.Background(), "o/r", "main", "whereToken: update public profile preview", []CommitFile{{
+		Path: "README.md", Content: []byte("next"), ExpectedSHA: "abc",
+	}}, &CommitIdentity{Name: "ada", Email: "1+ada@users.noreply.github.com"})
+	if err != nil || sha != "commit1" || commits != 1 || refs != 1 {
+		t.Fatalf("commit %s err %v commits %d refs %d", sha, err, commits, refs)
+	}
+	author, _ := commitBody["author"].(map[string]any)
+	committer, _ := commitBody["committer"].(map[string]any)
+	if author["email"] != "1+ada@users.noreply.github.com" || committer["email"] != "332889907+wheretoken-profile[bot]@users.noreply.github.com" {
+		t.Fatalf("identities %+v %+v", author, committer)
+	}
+	parents, _ := commitBody["parents"].([]any)
+	if len(parents) != 1 || parents[0] != "head" {
+		t.Fatalf("parents %+v", commitBody["parents"])
+	}
+}
+
 func TestClassifyGitStatusSeparatesAuthRateAndTransient(t *testing.T) {
 	now := time.Date(2026, 9, 25, 12, 0, 0, 0, time.UTC)
 	if err := classifyGitStatus(http.StatusUnauthorized, nil, nil, now); err != ErrGitAuth {

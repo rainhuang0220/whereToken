@@ -37,6 +37,7 @@ type presentationRow struct {
 	VerifiedSnapshotID   sql.NullString
 	VerifiedTotal        sql.NullInt64
 	VerifiedAsOf         sql.NullString
+	VerifiedLitDays      sql.NullString
 	UpdatedAt            time.Time
 }
 
@@ -123,7 +124,7 @@ WHERE (
 // MarkReadmeVerified records a GitHub wall only after the caller has read
 // the remote README and both SVGs. A stale lease or a newer verification
 // updates nothing. A nil total stays NULL.
-func (s *Store) MarkReadmeVerified(ctx context.Context, userID int64, cacheKey, snapshotID, asOf string, total *int64, leaseToken string, notAfter time.Time) error {
+func (s *Store) MarkReadmeVerified(ctx context.Context, userID int64, cacheKey, snapshotID, asOf string, total *int64, litDays, leaseToken string, notAfter time.Time) error {
 	now := s.clock()
 	var totalArg any
 	if total != nil {
@@ -137,6 +138,10 @@ func (s *Store) MarkReadmeVerified(ctx context.Context, userID int64, cacheKey, 
 	if !notAfter.IsZero() {
 		notAfterArg = notAfter
 	}
+	var litArg any
+	if strings.HasPrefix(litDays, publicprofile.LitDaysPrefix) {
+		litArg = litDays
+	}
 	// readme_materialized_at is DATETIME with second precision. MySQL rounds a
 	// fractional insert, so a stamp from the previous second can be stored
 	// one second ahead of this job's start. The lease above is what stops a
@@ -144,7 +149,7 @@ func (s *Store) MarkReadmeVerified(ctx context.Context, userID int64, cacheKey, 
 	res, err := s.db.ExecContext(ctx, `
 UPDATE public_presentations
 SET readme_cache_key=?, readme_snapshot_id=?, readme_materialized_at=?,
-    verified_snapshot_id=?, verified_total_tokens=?, verified_as_of_date=?, updated_at=?
+    verified_snapshot_id=?, verified_total_tokens=?, verified_as_of_date=?, verified_lit_days=?, updated_at=?
 WHERE user_id=?
   AND (
     readme_snapshot_id=''
@@ -153,7 +158,7 @@ WHERE user_id=?
   )
   AND EXISTS (
     SELECT 1 FROM public_projections WHERE user_id=? AND publish_lease_token=?
-  )`, cacheKey, snapshotID, now, snapshotID, totalArg, asOfArg, now, userID, snapshotID, notAfterArg, notAfterArg, userID, leaseToken)
+  )`, cacheKey, snapshotID, now, snapshotID, totalArg, asOfArg, litArg, now, userID, snapshotID, notAfterArg, notAfterArg, userID, leaseToken)
 	if err != nil {
 		return err
 	}
@@ -169,6 +174,21 @@ WHERE user_id=?
 		return nil
 	}
 	return errVerifiedMoved
+}
+
+// SaveVerifiedLitDays records the cells of a wall that is already verified.
+// It does not move the snapshot id, the total, or the watermark. A later
+// verification replaces the value in MarkReadmeVerified.
+func (s *Store) SaveVerifiedLitDays(ctx context.Context, userID int64, snapshotID, litDays string) error {
+	if snapshotID == "" || !strings.HasPrefix(litDays, publicprofile.LitDaysPrefix) {
+		return nil
+	}
+	_, err := s.db.ExecContext(ctx, `
+UPDATE public_presentations
+SET verified_lit_days=?
+WHERE user_id=? AND verified_snapshot_id=? AND (verified_lit_days IS NULL OR verified_lit_days='')`,
+		litDays, userID, snapshotID)
+	return err
 }
 
 func (s *Store) SetPublicationIntent(ctx context.Context, userID int64, desired, status, reason, errCode string, due sql.NullTime, retry int) error {
@@ -268,8 +288,8 @@ func validDate(s string) bool {
 
 func (s *Store) Presentation(ctx context.Context, userID int64) (presentationRow, error) {
 	var row presentationRow
-	err := s.db.QueryRowContext(ctx, `SELECT palette, revision, asset_revision, preview_light, preview_dark, readme_cache_key, readme_snapshot_id, readme_materialized_at, verified_snapshot_id, verified_total_tokens, verified_as_of_date, updated_at FROM public_presentations WHERE user_id=?`, userID).Scan(
-		&row.Palette, &row.Revision, &row.AssetRevision, &row.PreviewLight, &row.PreviewDark, &row.ReadmeCacheKey, &row.ReadmeSnapshotID, &row.ReadmeMaterializedAt, &row.VerifiedSnapshotID, &row.VerifiedTotal, &row.VerifiedAsOf, &row.UpdatedAt)
+	err := s.db.QueryRowContext(ctx, `SELECT palette, revision, asset_revision, preview_light, preview_dark, readme_cache_key, readme_snapshot_id, readme_materialized_at, verified_snapshot_id, verified_total_tokens, verified_as_of_date, verified_lit_days, updated_at FROM public_presentations WHERE user_id=?`, userID).Scan(
+		&row.Palette, &row.Revision, &row.AssetRevision, &row.PreviewLight, &row.PreviewDark, &row.ReadmeCacheKey, &row.ReadmeSnapshotID, &row.ReadmeMaterializedAt, &row.VerifiedSnapshotID, &row.VerifiedTotal, &row.VerifiedAsOf, &row.VerifiedLitDays, &row.UpdatedAt)
 	if err == sql.ErrNoRows {
 		return presentationRow{}, ErrNotFound
 	}

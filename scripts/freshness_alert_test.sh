@@ -234,6 +234,22 @@ if printf '%s\n' "$bad" | grep -q 'class=ok'; then
   exit 1
 fi
 
+# An empty Actions list is not a healthy wall. The classifier must not
+# print ok when gh returns no JSON.
+mkdir -p "$tmp/web"
+cat > "$tmp/web/wall.json" << 'EOF'
+{"wall":{"verified_at":"2099-01-01T00:00:00Z"},"snapshot":{"source_status":[]}}
+EOF
+cat > "$tmp/state.json" << 'EOF'
+{"phase":"failed","code":"WILL_RETRY","checked_at":"2099-01-01T00:00:00Z"}
+EOF
+classified="$(WHERETOKEN_WALL_URL="file://$tmp/web/wall.json" WHERETOKEN_REFRESH_STATE="$tmp/state.json" bash "$ROOT/scripts/freshness-alert.sh" --classify-only)"
+printf '%s\n' "$classified" | grep -q 'check_failed'
+if printf '%s\n' "$classified" | grep -qx 'ok'; then
+  echo "empty actions list classified as ok" >&2
+  exit 1
+fi
+
 yml="$ROOT/.github/workflows/profile-freshness.yml"
 grep -q "issues: write" "$yml"
 grep -q "steps.wall.outcome == 'failure'" "$yml"

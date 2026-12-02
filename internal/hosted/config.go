@@ -30,6 +30,10 @@ type ProfilePublish struct {
 	ReadmePath     string
 	PreviewDir     string
 	Origins        []string
+	// AttributeCommits sets the git author to the linked GitHub account's
+	// own noreply address. It stays off until the operator sets
+	// WHERETOKEN_ATTRIBUTE_COMMITS. The app remains the committer.
+	AttributeCommits bool
 }
 
 func (p ProfilePublish) configured() bool {
@@ -113,6 +117,10 @@ func profilePublishFromEnv(getenv func(string) string) (ProfilePublish, error) {
 	}
 	if len(p.Origins) == 0 {
 		p.Origins = []string{"https://rainhuang0220.github.io"}
+	}
+	switch strings.ToLower(strings.TrimSpace(getenv("WHERETOKEN_ATTRIBUTE_COMMITS"))) {
+	case "1", "true", "yes", "on":
+		p.AttributeCommits = true
 	}
 	if path := strings.TrimSpace(getenv("WHERETOKEN_GITHUB_APP_PRIVATE_KEY_FILE")); path != "" {
 		b, err := os.ReadFile(path)

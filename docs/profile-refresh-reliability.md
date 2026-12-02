@@ -84,6 +84,7 @@ without frequent retries or jitter. The checkpoint carries the retry deadline ac
 calendar slots, watch restarts and laptop sleep. A missed slot has one catch-up
 check after wake or graphical login. The isolated worker is bounded at five
 minutes. The kernel releases its scan lock on exit.
+A background agent does not inherit a shell proxy. `wheretoken profile refresh on` stores the current `HTTPS_PROXY`, `HTTP_PROXY`, or `ALL_PROXY` in `profile-proxy-url` next to the refresh switch, mode 0600. The refresh client reads that file when the process environment has no proxy, and on macOS it also uses an enabled system proxy from `scutil --proxy`. No proxy address is built into the binary. Connection failures retry twice. A client timeout does not.
 
 - `STALE` means the observation is at least 24 hours old. Check the scheduler
   and retry deadline. A power-off or absent graphical login delays recovery.

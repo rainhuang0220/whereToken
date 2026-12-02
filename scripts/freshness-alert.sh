@@ -12,6 +12,22 @@ WALL_URL="${WHERETOKEN_WALL_URL:-https://wheretoken.plainlist.space/api/v1/publi
 STATE_FILE="${WHERETOKEN_REFRESH_STATE:-${HOME}/.config/wheretoken/profile-refresh-state.json}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 
+# launchd does not inherit a shell proxy. Reuse the URL captured by
+# `wheretoken profile refresh on`, or one the operator wrote. Never print it.
+if [ -z "${https_proxy:-}${HTTPS_PROXY:-}${http_proxy:-}${HTTP_PROXY:-}${all_proxy:-}${ALL_PROXY:-}" ]; then
+  proxy_file="${WHERETOKEN_PROXY_FILE:-${HOME}/.config/wheretoken/profile-proxy-url}"
+  if [ -f "$proxy_file" ]; then
+    proxy_url="$(head -n 1 "$proxy_file" | tr -d '\r')"
+    case "$proxy_url" in
+      http://*|https://*|socks5://*|socks5h://*)
+        export http_proxy="$proxy_url" https_proxy="$proxy_url" HTTP_PROXY="$proxy_url" HTTPS_PROXY="$proxy_url" all_proxy="$proxy_url" ALL_PROXY="$proxy_url"
+        ;;
+    esac
+    unset proxy_url
+  fi
+  unset proxy_file
+fi
+
 usage() {
   echo "usage: freshness-alert.sh [--classify-only | --surface SURFACE --classes CLASSES | --drill]" >&2
   exit 2

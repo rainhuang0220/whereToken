@@ -219,20 +219,21 @@ func (s *server) publishPalette(ctx context.Context, user User, palette, kind st
 	// The hosted palette is promoted only after GitHub verifies both previews and the README.
 	job.Phase = phasePublishingReadme
 	_ = s.opts.Store.UpdateJob(ctx, job)
-	if err := s.putPreview(ctx, client, target, target.LightPath, light); err != nil {
-		return s.finishGit(ctx, job, err)
-	}
-	if err := s.putPreview(ctx, client, target, target.DarkPath, dark); err != nil {
-		return s.finishGit(ctx, job, err)
-	}
 	rewritten, _, err := publicprofile.RewriteReadmeProjection(string(readme.Content), target.AssetBase, beforeID, assetRev, facts)
 	if err != nil {
 		return s.finish(ctx, job, phasePartialFailure, err.Error())
 	}
-	if rewritten != string(readme.Content) {
-		if _, err := client.PutFile(ctx, target.Repo, target.ReadmePath, target.Branch, "whereToken: update public profile preview", []byte(rewritten), readme.SHA); err != nil {
-			return s.finishGit(ctx, job, err)
-		}
+	author, err := s.commitAuthor(user)
+	if err != nil {
+		return s.failPublish(ctx, user, palette, kind, &job, "commit author unavailable"), err
+	}
+	files := []CommitFile{
+		{Path: target.LightPath, Content: light, ExpectedSHA: blobSHA(lightRemoteErr, lightRemote)},
+		{Path: target.DarkPath, Content: dark, ExpectedSHA: blobSHA(darkRemoteErr, darkRemote)},
+		{Path: target.ReadmePath, Content: []byte(rewritten), ExpectedSHA: readme.SHA},
+	}
+	if _, err := client.CommitFiles(ctx, target.Repo, target.Branch, "whereToken: update public profile preview", files, author); err != nil {
+		return s.finishGit(ctx, job, err)
 	}
 	job.Phase = phaseVerifying
 	_ = s.opts.Store.UpdateJob(ctx, job)
@@ -267,20 +268,22 @@ func (s *server) publishPalette(ctx context.Context, user User, palette, kind st
 	return job, nil
 }
 
-func (s *server) putPreview(ctx context.Context, client ContentsClient, target publishTarget, path string, content []byte) error {
-	current, err := client.GetFile(ctx, target.Repo, path, target.Branch)
-	if err != nil && !errors.Is(err, ErrGitMissing) {
-		return err
+func blobSHA(err error, file ContentFile) string {
+	if err != nil {
+		return ""
 	}
-	if err == nil && bytes.Equal(current.Content, content) {
-		return nil
+	return file.SHA
+}
+
+func (s *server) commitAuthor(user User) (*CommitIdentity, error) {
+	if !s.opts.Config.Publish.AttributeCommits {
+		return nil, nil
 	}
-	sha := ""
-	if err == nil {
-		sha = current.SHA
+	email, ok := publicprofile.GitHubNoreply(user.GitHubID, user.Login)
+	if !ok {
+		return nil, errors.New("commit author unavailable")
 	}
-	_, putErr := client.PutFile(ctx, target.Repo, path, target.Branch, "whereToken: update public profile preview", content, sha)
-	return putErr
+	return &CommitIdentity{Name: user.Login, Email: email}, nil
 }
 
 func (s *server) finishGit(ctx context.Context, job publishJob, err error) (publishJob, error) {
@@ -340,7 +343,7 @@ func (s *server) now() time.Time {
 }
 
 func (s *server) stampVerified(ctx context.Context, userID int64, snap publicprofile.Snapshot, cacheKey, snapshotID, lease string, jobStart time.Time) error {
-	return s.opts.Store.MarkReadmeVerified(ctx, userID, cacheKey, snapshotID, snap.AsOfDate, snap.Periods.All.Totals.Total.Value, lease, jobStart)
+	return s.opts.Store.MarkReadmeVerified(ctx, userID, cacheKey, snapshotID, snap.AsOfDate, snap.Periods.All.Totals.Total.Value, publicprofile.EncodeLitDays(snap), lease, jobStart)
 }
 
 func revisionOf(assetRev string) string {

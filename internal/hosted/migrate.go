@@ -145,6 +145,7 @@ var migrations = []string{
   verified_snapshot_id VARCHAR(80) NULL,
   verified_total_tokens BIGINT NULL,
   verified_as_of_date VARCHAR(10) NULL,
+  verified_lit_days TEXT NULL,
   updated_at DATETIME NOT NULL,
   PRIMARY KEY (user_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
@@ -212,6 +213,7 @@ func (s *Store) ensureColumns(ctx context.Context) error {
 		{"public_presentations", "verified_snapshot_id", "VARCHAR(80) NULL"},
 		{"public_presentations", "verified_total_tokens", "BIGINT NULL"},
 		{"public_presentations", "verified_as_of_date", "VARCHAR(10) NULL"},
+		{"public_presentations", "verified_lit_days", "TEXT NULL"},
 	}
 	for _, c := range cols {
 		var n int
