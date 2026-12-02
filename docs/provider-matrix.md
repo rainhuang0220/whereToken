@@ -19,6 +19,7 @@ Finding `~/.tool` is **discovery**, not usage.
 | Claude Code | A | `~/.claude/projects/**/*.jsonl` | yes | no | no | no | yes | Skip settings, feedback-bundles |
 | Kimi Code | A | `~/.kimi-code/**/wire.jsonl` | yes | no | no | no | yes | Skip credentials/ |
 | Grok CLI | A | `~/.grok/sessions/**/updates.jsonl` | yes | no | no | no | yes | Skip auth.json |
+| Grok Bot | E | no local token ledger in Application Support or `~/.grokbot` | — | — | app syncs chats | — | — | Settings and the local execution log are not usage. Do not estimate tokens. Not the Grok CLI ledger |
 | MiniMax Agent | A | `runtime-state.sqlite` token table | yes | no | no | no | replay | Skip auth json |
 | OpenClaw | A | session JSONL + reset/deleted | yes | no | no | no | yes | Never agent/*.sqlite |
 | OpenCode | A | `opencode.db` message tokens | yes | no | no | no | replay | Skip account tables |

@@ -686,7 +686,7 @@ func finishProfile(f *Flags, extra []string) (Flags, error) {
 
 func refreshAction(s string) bool {
 	switch s {
-	case "status", "on", "off", "watch", "doctor", "repair", "prepare-downgrade":
+	case "status", "on", "off", "watch", "doctor", "repair", "prepare-downgrade", "attribute-on", "attribute-off":
 		return true
 	default:
 		return false

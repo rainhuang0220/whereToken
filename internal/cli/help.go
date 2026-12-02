@@ -26,7 +26,7 @@ USAGE
   wheretoken profile palette [cobalt|magenta|newsprint]  save the public Profile default
   wheretoken profile publish [cobalt|magenta|newsprint]   dry-run the GitHub profile publish
   wheretoken profile publish --yes                       push only after the dry-run is accepted
-  wheretoken profile refresh [status|on|off|watch|doctor|repair]  sanitized snapshot (default off, macOS agent)
+  wheretoken profile refresh [status|on|off|watch|doctor|repair|attribute-on|attribute-off]  sanitized snapshot (default off, macOS agent)
   wheretoken profile validate <path> --production   fail incomplete cloud token coverage
   wheretoken profile validate <path> --production --allow-partial
   wheretoken [flags] card <path.svg>         compatibility: legacy 800×576 SVG

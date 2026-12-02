@@ -74,6 +74,7 @@ func newMux(opts MuxOptions) (http.Handler, *server) {
 	mux.HandleFunc("/api/v1/public-profile/", s.publicProfile)
 	mux.HandleFunc("/api/v1/dashboard/summary", s.getDashboard)
 	mux.HandleFunc("/api/v1/account/usage", s.deleteUsage)
+	mux.HandleFunc("/api/v1/account/commit-author", s.commitAuthorRoute)
 	mux.HandleFunc("/api/v1/account", s.deleteAccount)
 	return withSecurityHeaders(mux), s
 }

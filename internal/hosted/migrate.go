@@ -145,6 +145,7 @@ var migrations = []string{
   verified_snapshot_id VARCHAR(80) NULL,
   verified_total_tokens BIGINT NULL,
   verified_as_of_date VARCHAR(10) NULL,
+  verified_lit_days TEXT NULL,
   updated_at DATETIME NOT NULL,
   PRIMARY KEY (user_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
@@ -183,6 +184,12 @@ var migrations = []string{
   created_at DATETIME NOT NULL,
   PRIMARY KEY (code_hash)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+	`CREATE TABLE IF NOT EXISTS profile_commit_authors (
+  user_id BIGINT NOT NULL,
+  enabled TINYINT NOT NULL DEFAULT 0,
+  updated_at DATETIME NOT NULL,
+  PRIMARY KEY (user_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
 }
 
 func (s *Store) Migrate(ctx context.Context) error {
@@ -194,7 +201,10 @@ func (s *Store) Migrate(ctx context.Context) error {
 	if err := s.ensureColumns(ctx); err != nil {
 		return err
 	}
-	return s.backfillVerifiedIdentity(ctx)
+	if err := s.backfillVerifiedIdentity(ctx); err != nil {
+		return err
+	}
+	return s.backfillVerifiedLitDays(ctx)
 }
 
 // ensureColumns adds the README cursor to databases created before it.
@@ -212,6 +222,7 @@ func (s *Store) ensureColumns(ctx context.Context) error {
 		{"public_presentations", "verified_snapshot_id", "VARCHAR(80) NULL"},
 		{"public_presentations", "verified_total_tokens", "BIGINT NULL"},
 		{"public_presentations", "verified_as_of_date", "VARCHAR(10) NULL"},
+		{"public_presentations", "verified_lit_days", "TEXT NULL"},
 	}
 	for _, c := range cols {
 		var n int

@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.7.21 — 2026-12-02 (Alpha)
+
+- Publish a public activity wall when a measured day changes from unknown or empty to active, including a first token below the 0.01M / 0.01B usage gate. Same-day growth of a day that is already lit still waits for that gate. The midnight merge window is unchanged. A lower total still requires an audited correction. The verified activity baseline comes from the verified snapshot, or from its preview when the stored projection has moved. A newer candidate is not recorded as that baseline.
+- Write the README and both previews in one Git commit. The branch moves only as a fast-forward of the commit that was read. `wheretoken profile refresh attribute-on` opts that signed-in account into using its GitHub noreply address as author. Other accounts stay bot-authored. The app remains the committer. Older commits are not rewritten.
+- Read a refresh proxy from the environment, from `profile-proxy-url` written by `wheretoken profile refresh on`, or from the macOS system proxy. No proxy port is built in. Connection failures retry twice. A client timeout does not. A dead proxy gets one direct attempt. Proxy URLs that contain credentials are ignored.
+- An empty GitHub Actions response is `check_failed`, not `ok`. `profile refresh on` and `repair` update an already installed freshness watchdog, and only when that script stays inside the profile home.
 
 ## 0.7.20 — 2026-11-19 (Alpha)
 

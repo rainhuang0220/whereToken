@@ -28,6 +28,7 @@ const (
 	ReasonCorrection      = "correction"
 	ReasonOffline         = "offline"
 	ReasonSame            = "same"
+	ReasonActivity        = "activity"
 )
 
 // VerifiedWall is the last GitHub wall publication that was independently
@@ -43,6 +44,9 @@ type VerifiedWall struct {
 	PublishedAt   time.Time
 	CacheKey      string
 	AssetRevision string
+	// LitDays is EncodeLitDays of the verified snapshot. Empty means the
+	// published cells are unknown, not a wall with no active days.
+	LitDays string
 }
 
 // PendingIntent is the one desired GitHub publication for an owner.
@@ -95,7 +99,9 @@ type PublicationDecision struct {
 // 0.01M increase below 1B or 0.01B at/above 1B. A qualifying increase
 // within four owner-local hours of midnight is coalesced with that rollover.
 // A failed pending intent is retried without that same-day gate. Theme
-// publication is explicit and immediate. Missing totals stay missing.
+// publication is explicit and immediate. A newly measured active day
+// publishes on its own, including a first token below the usage gate.
+// Missing totals stay missing. An unknown activity baseline does not.
 func DecidePublication(in PublicationInput) PublicationDecision {
 	if in.Offline {
 		return PublicationDecision{Action: ActionBlocked, Reason: ReasonOffline, Code: CodeOffline}
@@ -141,6 +147,9 @@ func DecidePublication(in PublicationInput) PublicationDecision {
 	}
 	if in.Verified.Total == nil {
 		return PublicationDecision{Action: ActionBlocked, Reason: ReasonUnknownVerified, Code: CodeBlockedData}
+	}
+	if NewlyLit(in.Verified.LitDays, in.Candidate) {
+		return PublicationDecision{Action: ActionPublishNow, Reason: ReasonActivity, Code: CodePublished}
 	}
 	ownerNow := in.Now
 	if offset := in.Candidate.OwnerUTCOffsetMinutes; offset != nil && *offset >= -840 && *offset <= 840 {

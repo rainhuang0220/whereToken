@@ -35,13 +35,14 @@ keep-this-line
 `
 
 type memGit struct {
-	mu         sync.Mutex
-	files      map[string]memGitFile
-	puts       int
-	failReadme int
-	conflict   int
-	failPath   string
-	paths      []string
+	mu          sync.Mutex
+	files       map[string]memGitFile
+	puts        int
+	authorEmail string
+	failReadme  int
+	conflict    int
+	failPath    string
+	paths       []string
 }
 
 type memGitFile struct {
@@ -109,6 +110,95 @@ func (g *memGit) PutFile(_ context.Context, repo, path, branch, message string, 
 	next := memGitFile{SHA: memDigest(content), Body: append([]byte(nil), content...)}
 	g.files[key] = next
 	return next.SHA, nil
+}
+
+func (g *memGit) CommitFiles(_ context.Context, repo, branch, message string, files []CommitFile, author *CommitIdentity) (string, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if branch != "main" || strings.Contains(message, "force") || len(files) == 0 {
+		return "", ErrGitConflict
+	}
+	staged := map[string]memGitFile{}
+	for _, file := range files {
+		if repo != "rainhuang0220/rainhuang0220" || (file.Path != "README.md" && file.Path != "wheretoken/preview-light.svg" && file.Path != "wheretoken/preview-dark.svg") {
+			return "", ErrGitConflict
+		}
+		if g.failPath != "" && file.Path == g.failPath {
+			g.failPath = ""
+			return "", io.EOF
+		}
+		if file.Path == "README.md" && g.conflict > 0 {
+			g.conflict--
+			return "", ErrGitConflict
+		}
+		if file.Path == "README.md" && g.failReadme > 0 {
+			g.failReadme--
+			return "", io.EOF
+		}
+		key := repo + "\n" + file.Path
+		cur, ok := g.files[key]
+		if file.ExpectedSHA == "" {
+			if ok {
+				return "", ErrGitConflict
+			}
+		} else if !ok || cur.SHA != file.ExpectedSHA {
+			return "", ErrGitConflict
+		}
+		staged[key] = memGitFile{SHA: memDigest(file.Content), Body: append([]byte(nil), file.Content...)}
+	}
+	same := true
+	for key, file := range staged {
+		cur, ok := g.files[key]
+		if !ok || !bytes.Equal(cur.Body, file.Body) {
+			same = false
+			break
+		}
+	}
+	if same {
+		sum := sha256.Sum256([]byte("unchanged"))
+		return hex.EncodeToString(sum[:]), nil
+	}
+	for key, file := range staged {
+		g.files[key] = file
+	}
+	g.puts += len(files)
+	for _, file := range files {
+		g.paths = append(g.paths, file.Path)
+	}
+	if author != nil {
+		g.authorEmail = author.Email
+	}
+	sum := sha256.Sum256([]byte(message + strings.Join(g.paths, "\n")))
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func TestMemGitCommitFilesWritesEveryPathOrNone(t *testing.T) {
+	g := newMemGit("hello\n")
+	readmeSHA := g.files["rainhuang0220/rainhuang0220\nREADME.md"].SHA
+	g.failPath = "wheretoken/preview-light.svg"
+	_, err := g.CommitFiles(context.Background(), "rainhuang0220/rainhuang0220", "main", "whereToken: update public profile preview", []CommitFile{
+		{Path: "wheretoken/preview-light.svg", Content: []byte("<svg></svg>")},
+		{Path: "README.md", Content: []byte("changed\n"), ExpectedSHA: readmeSHA},
+	}, nil)
+	if err == nil {
+		t.Fatal("light failure returned success")
+	}
+	if g.readme() != "hello\n" {
+		t.Fatal("failed commit changed the README")
+	}
+	if _, ok := g.files["rainhuang0220/rainhuang0220\nwheretoken/preview-light.svg"]; ok {
+		t.Fatal("failed commit created the preview")
+	}
+	if _, err := g.CommitFiles(context.Background(), "rainhuang0220/rainhuang0220", "main", "whereToken: update public profile preview", []CommitFile{
+		{Path: "wheretoken/preview-light.svg", Content: []byte("<svg></svg>")},
+		{Path: "wheretoken/preview-dark.svg", Content: []byte("<svg></svg>")},
+		{Path: "README.md", Content: []byte("changed\n"), ExpectedSHA: readmeSHA},
+	}, &CommitIdentity{Name: "ada", Email: "1+ada@users.noreply.github.com"}); err != nil {
+		t.Fatal(err)
+	}
+	if g.puts != 3 || g.authorEmail != "1+ada@users.noreply.github.com" || g.readme() != "changed\n" {
+		t.Fatalf("puts %d author %s readme %q", g.puts, g.authorEmail, g.readme())
+	}
 }
 
 func (g *memGit) readme() string {

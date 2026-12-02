@@ -66,6 +66,7 @@ func (a *App) profileRefreshRepair(home adapter.Home) int {
 		fmt.Fprintln(a.Stderr, "public profile refresh failed; will retry")
 		return ExitFail
 	}
+	_ = installFreshnessScripts(home)
 	if err := a.repairProfileRefreshAgents(program); err != nil {
 		fmt.Fprintln(a.Stderr, "public profile refresh failed; will retry")
 		return ExitFail

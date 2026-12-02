@@ -29,6 +29,7 @@ const (
 // the original URL hostname. No raw IP or proxy setting is hard-coded.
 func scopedProfileRefreshTransport(base string) *http.Transport {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.Proxy = profileRefreshProxy
 	if runtime.GOOS != "darwin" {
 		return tr
 	}

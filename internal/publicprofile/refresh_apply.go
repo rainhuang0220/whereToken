@@ -264,6 +264,7 @@ func ParseLiveEnvelope(raw []byte) (RemoteView, error) {
 			VerifiedAsOfDate   string `json:"verified_as_of_date"`
 			VerifiedAt         string `json:"verified_at"`
 			VerifiedTotal      *int64 `json:"verified_total"`
+			VerifiedLitDays    string `json:"verified_lit_days"`
 			PendingSnapshotID  string `json:"pending_snapshot_id"`
 			PendingDueAt       string `json:"pending_due_at"`
 			PendingFailed      bool   `json:"pending_failed"`
@@ -306,6 +307,7 @@ func ParseLiveEnvelope(raw []byte) (RemoteView, error) {
 			Total:       env.Wall.VerifiedTotal,
 			AsOfDate:    env.Wall.VerifiedAsOfDate,
 			PublishedAt: published,
+			LitDays:     env.Wall.VerifiedLitDays,
 		}
 		due := time.Time{}
 		if env.Wall.PendingDueAt != "" {

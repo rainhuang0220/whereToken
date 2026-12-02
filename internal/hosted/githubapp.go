@@ -1,6 +1,7 @@
 package hosted
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/rand"
@@ -42,11 +43,29 @@ type ContentFile struct {
 	Content []byte
 }
 
-// ContentsClient reads and writes exact paths. Callers supply the repo,
-// path, and expected SHA. The browser never does.
+// CommitIdentity is a git author or committer. Email is a GitHub noreply
+// address the caller already derived from an authenticated account.
+type CommitIdentity struct {
+	Name  string
+	Email string
+}
+
+// CommitFile is one path in a single git commit. ExpectedSHA is the blob
+// SHA the caller read. An empty SHA creates the path. A mismatch is a
+// conflict and writes nothing.
+type CommitFile struct {
+	Path        string
+	Content     []byte
+	ExpectedSHA string
+}
+
+// ContentsClient reads and writes exact paths. CommitFiles writes every
+// path in one commit. Callers supply the repo, path, and expected SHA.
+// The browser never does.
 type ContentsClient interface {
 	GetFile(ctx context.Context, repo, path, ref string) (ContentFile, error)
 	PutFile(ctx context.Context, repo, path, branch, message string, content []byte, expectedSHA string) (string, error)
+	CommitFiles(ctx context.Context, repo, branch, message string, files []CommitFile, author *CommitIdentity) (string, error)
 }
 
 type appContents struct {
@@ -57,9 +76,11 @@ type appContents struct {
 	client         *http.Client
 	now            func() time.Time
 
-	mu     sync.Mutex
-	token  string
-	expiry time.Time
+	mu       sync.Mutex
+	token    string
+	expiry   time.Time
+	botName  string
+	botEmail string
 }
 
 func parseAppKey(pemBytes []byte) (*rsa.PrivateKey, error) {
@@ -307,4 +328,240 @@ func gitRetryWait(header http.Header, now time.Time) time.Duration {
 		wait = capWait
 	}
 	return wait
+}
+
+// CommitFiles creates one commit for every path. The branch moves only when
+// the update is a fast-forward from the commit that was read. When author is
+// set, the committer stays the GitHub App so GitHub can still sign the commit.
+func (c *appContents) CommitFiles(ctx context.Context, repo, branch, message string, files []CommitFile, author *CommitIdentity) (string, error) {
+	if strings.TrimSpace(message) == "" || len(files) == 0 {
+		return "", errors.New("github commit")
+	}
+	tok, err := c.installationToken(ctx)
+	if err != nil {
+		return "", err
+	}
+	head, err := c.gitSHA(ctx, tok, "GET", "/repos/"+repo+"/git/ref/heads/"+branch, nil, "object", "sha")
+	if err != nil {
+		return "", err
+	}
+	unchanged := true
+	for _, file := range files {
+		current, err := c.GetFile(ctx, repo, file.Path, branch)
+		if err != nil && !errors.Is(err, ErrGitMissing) {
+			return "", err
+		}
+		if file.ExpectedSHA == "" {
+			if err == nil {
+				return "", ErrGitConflict
+			}
+			unchanged = false
+			continue
+		}
+		if err != nil || current.SHA != file.ExpectedSHA {
+			return "", ErrGitConflict
+		}
+		if !bytes.Equal(current.Content, file.Content) {
+			unchanged = false
+		}
+	}
+	again, err := c.gitSHA(ctx, tok, "GET", "/repos/"+repo+"/git/ref/heads/"+branch, nil, "object", "sha")
+	if err != nil {
+		return "", err
+	}
+	if again != head {
+		return "", ErrGitConflict
+	}
+	if unchanged {
+		return head, nil
+	}
+	var committer *CommitIdentity
+	if author != nil {
+		bot, err := c.botIdentity(ctx)
+		if err != nil {
+			return "", err
+		}
+		committer = &bot
+	}
+	tree, err := c.gitSHA(ctx, tok, "GET", "/repos/"+repo+"/git/commits/"+head, nil, "tree", "sha")
+	if err != nil {
+		return "", err
+	}
+	entries := make([]map[string]string, 0, len(files))
+	for _, file := range files {
+		blob, err := c.gitSHA(ctx, tok, "POST", "/repos/"+repo+"/git/blobs", map[string]string{
+			"content":  base64.StdEncoding.EncodeToString(file.Content),
+			"encoding": "base64",
+		}, "", "sha")
+		if err != nil {
+			return "", err
+		}
+		entries = append(entries, map[string]string{"path": file.Path, "mode": "100644", "type": "blob", "sha": blob})
+	}
+	nextTree, err := c.gitPost(ctx, tok, "/repos/"+repo+"/git/trees", map[string]any{"base_tree": tree, "tree": entries})
+	if err != nil {
+		return "", err
+	}
+	treeSHA, _ := nextTree["sha"].(string)
+	if treeSHA == "" {
+		return "", errors.New("github tree")
+	}
+	body := map[string]any{"message": message, "tree": treeSHA, "parents": []string{head}}
+	if author != nil {
+		body["author"] = map[string]string{"name": author.Name, "email": author.Email}
+		body["committer"] = map[string]string{"name": committer.Name, "email": committer.Email}
+	}
+	commit, err := c.gitPost(ctx, tok, "/repos/"+repo+"/git/commits", body)
+	if err != nil {
+		return "", err
+	}
+	commitSHA, _ := commit["sha"].(string)
+	if commitSHA == "" {
+		return "", errors.New("github commit")
+	}
+	if _, err := c.gitPostMethod(ctx, tok, http.MethodPatch, "/repos/"+repo+"/git/refs/heads/"+branch, map[string]any{"sha": commitSHA, "force": false}); err != nil {
+		return "", err
+	}
+	return commitSHA, nil
+}
+
+func (c *appContents) botIdentity(ctx context.Context) (CommitIdentity, error) {
+	c.mu.Lock()
+	if c.botEmail != "" {
+		id := CommitIdentity{Name: c.botName, Email: c.botEmail}
+		c.mu.Unlock()
+		return id, nil
+	}
+	c.mu.Unlock()
+	jwt, err := signAppJWT(c.appID, c.key, c.now())
+	if err != nil {
+		return CommitIdentity{}, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.api+"/app", nil)
+	if err != nil {
+		return CommitIdentity{}, err
+	}
+	req.Header.Set("Authorization", "Bearer "+jwt)
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", "whereToken-hosted")
+	res, err := c.client.Do(req)
+	if err != nil {
+		return CommitIdentity{}, err
+	}
+	defer res.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(res.Body, 1<<16))
+	if err != nil {
+		return CommitIdentity{}, err
+	}
+	if res.StatusCode >= 300 {
+		return CommitIdentity{}, fmt.Errorf("github app: http %d", res.StatusCode)
+	}
+	var app struct {
+		Slug string `json:"slug"`
+	}
+	if err := json.Unmarshal(raw, &app); err != nil || app.Slug == "" {
+		return CommitIdentity{}, errors.New("github app")
+	}
+	login := app.Slug + "[bot]"
+	userReq, err := http.NewRequestWithContext(ctx, http.MethodGet, c.api+"/users/"+login, nil)
+	if err != nil {
+		return CommitIdentity{}, err
+	}
+	userReq.Header.Set("Accept", "application/vnd.github+json")
+	userReq.Header.Set("User-Agent", "whereToken-hosted")
+	userRes, err := c.client.Do(userReq)
+	if err != nil {
+		return CommitIdentity{}, err
+	}
+	defer userRes.Body.Close()
+	userRaw, err := io.ReadAll(io.LimitReader(userRes.Body, 1<<16))
+	if err != nil {
+		return CommitIdentity{}, err
+	}
+	if userRes.StatusCode >= 300 {
+		return CommitIdentity{}, fmt.Errorf("github bot: http %d", userRes.StatusCode)
+	}
+	var user struct {
+		ID    int64  `json:"id"`
+		Login string `json:"login"`
+	}
+	if err := json.Unmarshal(userRaw, &user); err != nil || user.ID <= 0 || user.Login != login {
+		return CommitIdentity{}, errors.New("github bot")
+	}
+	id := CommitIdentity{Name: user.Login, Email: fmt.Sprintf("%d+%s@users.noreply.github.com", user.ID, user.Login)}
+	c.mu.Lock()
+	c.botName = id.Name
+	c.botEmail = id.Email
+	c.mu.Unlock()
+	return id, nil
+}
+
+func (c *appContents) gitSHA(ctx context.Context, token, method, path string, payload map[string]string, parent, field string) (string, error) {
+	var body any
+	if payload != nil {
+		body = payload
+	}
+	obj, err := c.gitPostMethod(ctx, token, method, path, body)
+	if err != nil {
+		return "", err
+	}
+	if parent != "" {
+		child, _ := obj[parent].(map[string]any)
+		value, _ := child[field].(string)
+		if value == "" {
+			return "", errors.New("github " + parent)
+		}
+		return value, nil
+	}
+	value, _ := obj[field].(string)
+	if value == "" {
+		return "", errors.New("github " + field)
+	}
+	return value, nil
+}
+
+func (c *appContents) gitPost(ctx context.Context, token, path string, payload any) (map[string]any, error) {
+	return c.gitPostMethod(ctx, token, http.MethodPost, path, payload)
+}
+
+func (c *appContents) gitPostMethod(ctx context.Context, token, method, path string, payload any) (map[string]any, error) {
+	var reader io.Reader
+	if payload != nil {
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			return nil, err
+		}
+		reader = strings.NewReader(string(raw))
+	}
+	if method == "PATCH" {
+		method = http.MethodPatch
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.api+path, reader)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", "whereToken-hosted")
+	res, err := c.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+	if err != nil {
+		return nil, err
+	}
+	if res.StatusCode == http.StatusConflict || res.StatusCode == http.StatusUnprocessableEntity {
+		return nil, ErrGitConflict
+	}
+	if res.StatusCode >= 300 {
+		return nil, classifyGitStatus(res.StatusCode, res.Header, raw, c.now())
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		return nil, errors.New("github json")
+	}
+	return obj, nil
 }

@@ -102,6 +102,9 @@ func (s *server) putPublicProjection(w http.ResponseWriter, r *http.Request) {
 			writeKeptProjection(w, prevSnap, "regression")
 			return
 		}
+		if parsed {
+			_ = s.rememberLitDays(r.Context(), user.ID, s.verifiedWall(r.Context(), user.ID), prevSnap)
+		}
 	}
 	if err := s.opts.Store.SaveProjection(r.Context(), user.ID, canonical, snap); err != nil {
 		http.Error(w, "server error", http.StatusInternalServerError)
@@ -146,7 +149,7 @@ func tokenRegressed(prev, next publicprofile.Snapshot) bool {
 }
 
 func (s *server) considerPublication(ctx context.Context, user User, snap publicprofile.Snapshot, theme, fromWorker bool) string {
-	verified := s.verifiedWall(ctx, user.ID)
+	verified := s.wallForDecision(ctx, user.ID)
 	pending := s.pendingIntent(ctx, user.ID)
 	accepted := snap
 	decision := publicprofile.DecidePublication(publicprofile.PublicationInput{
@@ -287,7 +290,54 @@ func (s *server) verifiedWall(ctx context.Context, userID int64) publicprofile.V
 		if pres.VerifiedAsOf.Valid {
 			wall.AsOfDate = pres.VerifiedAsOf.String
 		}
+		if pres.VerifiedLitDays.Valid && strings.HasPrefix(pres.VerifiedLitDays.String, publicprofile.LitDaysPrefix) {
+			wall.LitDays = pres.VerifiedLitDays.String
+		}
 	}
+	return wall
+}
+
+// wallForDecision loads the verified activity baseline. It records that
+// baseline from the verified snapshot JSON when that snapshot is still the
+// projection, otherwise from the verified preview bytes. The candidate is
+// never stored as the baseline.
+func (s *server) wallForDecision(ctx context.Context, userID int64) publicprofile.VerifiedWall {
+	wall := s.verifiedWall(ctx, userID)
+	if wall.LitDays != "" || !wall.Proven || wall.SnapshotID == "" {
+		return wall
+	}
+	if row, err := s.opts.Store.Projection(ctx, userID); err == nil && row.SnapshotID == wall.SnapshotID {
+		var snap publicprofile.Snapshot
+		if json.Unmarshal(row.SnapshotJSON, &snap) == nil && snap.SnapshotID == wall.SnapshotID {
+			return s.rememberLitDays(ctx, userID, wall, snap)
+		}
+	}
+	pres, err := s.opts.Store.Presentation(ctx, userID)
+	if err != nil || !pres.VerifiedSnapshotID.Valid || pres.VerifiedSnapshotID.String != wall.SnapshotID {
+		return wall
+	}
+	lit, ok := publicprofile.LitDaysFromPreview(pres.PreviewLight, wall.AsOfDate)
+	if !ok {
+		return wall
+	}
+	if err := s.opts.Store.SaveVerifiedLitDays(ctx, userID, wall.SnapshotID, lit); err != nil {
+		return wall
+	}
+	wall.LitDays = lit
+	return wall
+}
+
+// rememberLitDays stores the cells of the snapshot that is already the
+// verified wall. A newer candidate must not be recorded as that baseline.
+func (s *server) rememberLitDays(ctx context.Context, userID int64, wall publicprofile.VerifiedWall, snap publicprofile.Snapshot) publicprofile.VerifiedWall {
+	if wall.LitDays != "" || !wall.Proven || wall.SnapshotID == "" || wall.SnapshotID != snap.SnapshotID {
+		return wall
+	}
+	lit := publicprofile.EncodeLitDays(snap)
+	if err := s.opts.Store.SaveVerifiedLitDays(ctx, userID, wall.SnapshotID, lit); err != nil {
+		return wall
+	}
+	wall.LitDays = lit
 	return wall
 }
 
@@ -310,6 +360,7 @@ func (s *server) retryFailedReadmes(ctx context.Context) {
 	if s.opts.Store == nil {
 		return
 	}
+	s.publishActivityGaps(ctx)
 	ids, err := s.opts.Store.DuePublicationUserIDs(ctx, s.now())
 	if err != nil {
 		return
@@ -340,6 +391,35 @@ func (s *server) retryFailedReadmes(ctx context.Context) {
 		// A stored corr: tag is not a permit. Replaying it would publish a
 		// drop the client declared, including one saved before GitHub
 		// verified the write.
+		s.considerPublication(ctx, user, snap, false, true)
+	}
+}
+
+// publishActivityGaps publishes a stored snapshot that lights a day on the
+// verified wall. The baseline comes from wallForDecision, never from the
+// newer snapshot itself.
+func (s *server) publishActivityGaps(ctx context.Context) {
+	ids, err := s.opts.Store.ActivityGapUserIDs(ctx)
+	if err != nil {
+		return
+	}
+	for _, id := range ids {
+		user, err := s.opts.Store.UserByID(ctx, id)
+		if err != nil {
+			continue
+		}
+		row, err := s.opts.Store.Projection(ctx, user.ID)
+		if err != nil {
+			continue
+		}
+		var snap publicprofile.Snapshot
+		if json.Unmarshal(row.SnapshotJSON, &snap) != nil || snap.SnapshotID == "" || snap.SnapshotID != row.SnapshotID {
+			continue
+		}
+		wall := s.wallForDecision(ctx, user.ID)
+		if !publicprofile.NewlyLit(wall.LitDays, snap) {
+			continue
+		}
 		s.considerPublication(ctx, user, snap, false, true)
 	}
 }
@@ -434,6 +514,9 @@ func (s *server) wallJSON(ctx context.Context, userID int64, row projectionRow) 
 	}
 	if wall.Total != nil {
 		out["verified_total"] = *wall.Total
+	}
+	if wall.LitDays != "" {
+		out["verified_lit_days"] = wall.LitDays
 	}
 	if row.DesiredSnapshotID != "" && row.DesiredSnapshotID != wall.SnapshotID && (row.ReadmeStatus == "pending" || row.ReadmeStatus == "failed" || row.ReadmeStatus == "blocked_auth") {
 		out["pending_snapshot_id"] = row.DesiredSnapshotID
