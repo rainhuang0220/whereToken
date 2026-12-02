@@ -1,31 +1,26 @@
 # Activity and collection reliability
 
-Investigation date: 2026-12-02. Branch: `fix/activity-collection-reliability`. This note records what was measured, what the code now does, and what is not yet true in production.
-
-The installed command is still `wheretoken 0.7.20` at `/opt/homebrew/bin/wheretoken`. `origin/main` after fetch was `11bbfaf`. v0.7.21 is not tagged and the hosted process was not replaced.
+Investigation date: 2026-12-02. The fix landed on `main` as merge `d396b27020d849c5594f3238b61bdacbff16336d`, tagged `v0.7.21`. The sections below keep the pre-deploy measurements. The production result is in [Production verification](#production-verification).
 
 ## Executive summary
 
 December 2 is blank on the published wall because the 10:57 CST publication recorded that day as unknown, and the 16:43 CST check then skipped 1,214,571 new tokens under the 0.01B gate. November 30 has no local usage facts and no Grok CLI session file touched that day. Grok Bot does not keep a local token ledger, so that day cannot be reconstructed. GitHub contribution squares ignore these commits because the author is `wheretoken-profile[bot]`. The background job has no shell proxy, so GitHub and the hosted name fail intermittently, and the installed freshness script from November 10 classified an empty Actions response as `class=ok`.
 
-The branch separates a newly measured active day from the cumulative usage gate, writes the three profile files in one fast-forward commit, and reads a proxy from the environment, a captured URL file, or the macOS system proxy. Production does not show the new behavior until the CLI and the hosted server are both deployed. Commit attribution stays bot-authored until that signed-in account runs `wheretoken profile refresh attribute-on`.
+The branch separates a newly measured active day from the cumulative usage gate, writes the three profile files in one fast-forward commit, and reads a proxy from the environment, a captured URL file, or the macOS system proxy. That build is what production is running. See [Production verification](#production-verification).
 
-## Release-candidate status
+## Status
 
 | Item | State |
 | --- | --- |
-| Activity gate and one-commit publisher | Implemented |
-| `verified_lit_days` bootstrap from the verified snapshot only | Implemented. A newer projection is not the baseline. If the projection has moved, the verified preview SVG is the fallback. |
-| Upgrade test on MySQL 5.7, including a drifted projection | Tested. `TestVerifiedLitDaysUpgradeUsesTheVerifiedSnapshot` passed with `WHERETOKEN_REQUIRE_MYSQL=1`. |
-| Existing hosted publication suite | Tested. `TestPublishedSurfacesShareOneSnapshot` passed against the isolated Docker database. It had been skipped when Docker was down. |
-| Per-account author opt-in | Implemented and covered by the account route. Not enabled for rainhuang0220. |
-| GitHub signature on a live profile commit | Blocked. No empty commit was created. Docs say the noreply form `ID+login@users.noreply.github.com` is the account address GitHub uses for attribution. The verified badge is a signature, which this design keeps by leaving the GitHub App as committer. A live check waits for a real data publish after opt-in. |
-| Freshness installer isolation | Implemented. A plist path outside the profile home is ignored. |
-| `go test ./...` and `go vet ./...` on this commit | Recorded after the commands below. |
-| Hosted deploy, CLI replacement, tag v0.7.21 | Not deployed. `origin/main` moved to `ce5683a` (Pages mirror) and is merged only when that merge is in the branch history. |
-| December 2 on the public SVG | Not production-verified. The cell is still the 02:57Z unknown cell until both binaries are deployed and a publish is read back. |
-| November 30 | Blocked. No token ledger. Stays unknown. |
-| Cursor from 2026-11-23 | Blocked on foreground `wheretoken cursor connect`. Not run here. |
+| Activity gate, one-commit publisher, verified-snapshot baseline, per-account author opt-in, proxy file, freshness installer jail | Implemented |
+| `go test ./... -count=1`, `go vet ./...`, MySQL upgrade test, freshness script test, `scripts/verify-cli.sh` | Tested before the tag. Ubuntu browser CI failed once on an unchanged Newsprint cache assertion and passed on rerun. |
+| Tag `v0.7.21` on `d396b27020d849c5594f3238b61bdacbff16336d`, GitHub Release, checksums, Homebrew formula and tap | Released |
+| Hosted process and this machine's Homebrew CLI | Deployed |
+| December 2 cell, hosted baseline, and the profile-repo commit | Production verified |
+| GitHub signature badge on that commit | Read from the API. `verified: false`, `reason: unsigned`. Not claimed as verified. |
+| Contribution graph square | Not production verified. Attribution is separate from graph delay. |
+| Pages mirror `https://rainhuang0220.github.io/whereToken/profile/` | Still snapshot `sha256:99dd79a0…`, 22.66B. Doctor reports `pages_mirror=MISMATCH`. |
+| November 30, Grok Bot, Cursor, Trae, Gemini | Blocked. See the end of this note. |
 
 ## Faults
 
@@ -67,7 +62,7 @@ GitHub counts a commit on the contribution graph only when the author email belo
 
 Chosen design: one Git Data API commit for `README.md`, `wheretoken/preview-light.svg`, and `wheretoken/preview-dark.svg`. The ref is read, the file SHAs are checked, the ref is read again, and the update is not forced. Identical contents do not create another commit. The author email is `{github_id}+{login}@users.noreply.github.com` only after that account calls `POST /api/v1/account/commit-author`. A process environment variable does not opt in every account. The committer is the app bot from `GET /app` and `GET /users/{slug}[bot]`. If that lookup fails, the publish fails instead of dropping the committer onto the user. GitHub's email reference says accounts created after 18 July 2017 use that ID form, and the contribution graph counts a commit when that email belongs to the account, the repository is not only a fork, and the commit is on the default branch. The verified badge is the signature, not the email. No personal email is hard-coded. Older commits are not rewritten.
 
-Not done: turning attribution on for rainhuang0220, and a live check that GitHub then draws the square. The command, after this CLI is installed and the hosted server is deployed, is `wheretoken profile refresh attribute-on` while logged in. GitHub can also delay the graph. The profile repository `rainhuang0220/rainhuang0220` is not a fork; its default branch is the branch the publisher already writes.
+`wheretoken profile refresh attribute-on` was run for the signed-in rainhuang0220 device after both binaries were deployed. The live commit is recorded below. The contribution graph itself was not re-read.
 
 ### Network and the false ok
 
@@ -111,7 +106,8 @@ New cases cover a 22.66B total plus 1 token and plus 1.21M lighting a day, a his
 | Ledger | no facts | Grok 1,214,571 tokens, 1 request |
 | Published SVG | unknown `#D1D9E0` | unknown `#D1D9E0` |
 | Verified wall | as-of date December 2, verified 02:57Z | same snapshot |
-| After this branch, before deploy | unchanged | still unknown until a new CLI and hosted server publish |
+| After deploy, before the 12:54Z publish | unknown `#D1D9E0` | unknown `#D1D9E0`; verified total 22,663,176,069; lit days included 2026-12-01 and not 2026-12-02 |
+| After `9aa26113` | unknown `#D1D9E0` | light `#75A8FC`, dark `#4C71AF`; headline 22.72B |
 
 November 28 and 29 and December 1 are active in the SVG and match non-zero ledger totals.
 
@@ -123,19 +119,42 @@ Publication policy is a compare of date lists already on the snapshot. The Git p
 
 The proxy file is mode 0600 and is not written into the LaunchAgent plist. The author email is only the noreply form of the stored GitHub id and login. Bot lookup failure does not publish the user as committer. Grok Bot secrets and chat text were not copied into the repo or this note. Cursor Keychain behavior is unchanged.
 
-## Release and rollback
+## Production verification
 
-Deploy the hosted server first, then the CLI. An old CLI keeps the 0.01B gate and will not upload December 2's 1.21M tokens. A new CLI against an old hosted server can upload the snapshot, and the old server will still skip the GitHub write. After the hosted upgrade, the maintenance loop reads the verified baseline and publishes a stored snapshot that lights a day, including one the old server already accepted and did not write. Run `wheretoken profile refresh on` from a shell that already has the working proxy. Attribution is a separate step: `wheretoken profile refresh attribute-on` after both sides are deployed and the device is logged in.
+Hosted was upgraded before the CLI. The release tag was not moved when the formula and this note landed on `main`.
 
-Rollback is the previous hosted binary and CLI. `verified_lit_days` is nullable and ignored by v0.7.20. The usage gate behavior returns with that binary. Do not delete the ledger. `profile_commit_authors` can stay; v0.7.20 does not read it.
+| Fact | Value |
+| --- | --- |
+| Tag | `v0.7.21` → `d396b27020d849c5594f3238b61bdacbff16336d` |
+| Release | https://github.com/rainhuang0220/whereToken/releases/tag/v0.7.21 — not draft, not prerelease |
+| Release workflow | https://github.com/rainhuang0220/whereToken/actions/runs/46884101276 — goreleaser success |
+| PR CI | https://github.com/rainhuang0220/whereToken/actions/runs/46881526318 and upgrade-candidate https://github.com/rainhuang0220/whereToken/actions/runs/46881525900 |
+| Artifacts | All 10 names in `checksums.txt` matched `shasum -a 256 -c`. Darwin arm64 binary sha256 `117393eaa00a15e7d56cfdc8183b685ea46c62b709ce28af427fc42d2fe9da39`, identical to `/opt/homebrew/Cellar/wheretoken/0.7.21/bin/wheretoken`. `wheretoken --version` prints `wheretoken 0.7.21`. macOS signature is adhoc linker-signed, not notarized. |
+| Source formula | `81da45e`, tarball sha256 `59287bcc3a9b9231341192c67f3b30a661e256f4bf2b41e8dac4808e1fbe517f` |
+| Tap | `rainhuang0220/homebrew-wheretoken` `6b442c8` |
+| Hosted | `GET /api/health` returns `{"status":"ok","version":"v0.7.21"}`. PM2 6 process `wheretoken-hosted-v0721-d396b27`, binary `/home/ubuntu/wheretoken/releases/v0.7.21-d396b27/wheretoken-hosted` sha256 `22a76d70d5dbedaac9c7dc8edf7082b1f2e267891531cdb2d32ab38bb6c54163`. nginx root `/www/wwwroot/wheretoken-releases/v0721-d396b27`. SPA `index-Dd3lA7i8.js`. A second `pm2 restart` stayed on v0.7.21 and did not change the baseline. |
+| Database | Backup `/home/ubuntu/wheretoken/shared/backups/pre-v0721-20261202T124836Z.sql.gz`, 92227 bytes, sha256 `0fdc85ad55009f9fe9ded6a17be0d242aa91a8effbdc57b50d24caa9f9913ed9`, dump completed, tables present. `verified_lit_days` was absent before startup and present after. The backfill came from verified snapshot `sha256:99dd79a0…` at 22,663,176,069 tokens. 2026-12-02 was not in that list. 2026-12-01 was. The ledger was not deleted or rebuilt. |
+| This machine | `/opt/homebrew/bin/wheretoken` → Cellar 0.7.21. LaunchAgent `io.github.rainhuang0220.wheretoken.profile-refresh` runs that path with parent pid 1. Schedule remains 00:00, 10:30, 17:00. `profile-proxy-url` is mode 0600. Freshness script and plist were updated by `profile refresh on` at 20:53 CST. |
+| Network | A refresh with `http_proxy`, `https_proxy`, and `all_proxy` removed published successfully, so the proxy file was enough for that call. TLS verification was not disabled. A later no-proxy check returned `WILL_RETRY` / `NETWORK` and did not move the git ref. The next check, with the shell proxy, returned `SKIPPED_DELTA`. |
+| December 2 SVG | Before, at 2026-12-02T12:40:44Z, light fill `#D1D9E0`, headline 22.66B, commit `1a4019bf`. After, light `#75A8FC`, dark `#4C71AF` (dark unknown is `#444C56`), headline `22.72B tokens`, label `partial coverage · updated Dec 2`. November 30 stayed `#D1D9E0` / `#444C56`. |
+| Publish | Normal `wheretoken profile refresh`, not a forced publish. Result `phase=published` / `VERIFIED`. Hosted total moved from 22,663,176,069 to 22,716,859,875. The difference is 53,683,806, the same sum as the local Grok rows for 2026-12-02 (7 requests). Verified lit days now end `2026-11-29,2026-12-01,2026-12-02`. Snapshot `sha256:b39b2f2f15a6c5f85c1eec15aead2a86b1d72d52d2a6d0966f02a9e3470b8bde` matches the projection. The day was absent from the pre-publish baseline, and `DecidePublication` returns `activity` before the usage gate. The live delta is also above 10,000,000 tokens, because usage grew past the earlier 1,214,571. The below-gate case remains the MySQL test, not this live delta. |
+| Repeat check | The following successful refresh printed `phase=skipped` / `SKIPPED_DELTA` / `快照未变`. `main` stayed `9aa26113`. |
+| Commit | https://github.com/rainhuang0220/rainhuang0220/commit/9aa26113a3986c3991049943f5452a768ef56696 on default branch `main`. Parent `1a4019bf`. Files `README.md`, `wheretoken/preview-light.svg`, `wheretoken/preview-dark.svg`. Author `rainhuang0220` / `195641118+rainhuang0220@users.noreply.github.com`. Committer `wheretoken-profile[bot]` / `332889907+wheretoken-profile[bot]@users.noreply.github.com`. API verification: `verified: false`, `reason: unsigned`, `payload: null`. The repository is not a fork. `profile_commit_authors` has one row, `rainhuang0220` enabled. The other user count is zero. |
+| Pages | `https://rainhuang0220.github.io/whereToken/profile/profile.json` still serves `sha256:99dd79a0…` and 22.66B. That mirror is not this publish. |
 
-Tag v0.7.21 only after `go test ./...` and `go vet ./...` pass on the merged branch. This round does not tag, push, or replace `/opt/homebrew/bin/wheretoken`. The Homebrew formula and npm package stay on the published v0.7.20 tag until that release exists.
+## Rollback
+
+Not executed. The path that was checked:
+
+- Hosted binary `/home/ubuntu/wheretoken/releases/sourcecov-d94d3a6/wheretoken-hosted` is still on disk. PM2 name `wheretoken-hosted-sourcecov-d94d3a6` is stopped and saved. Stop `wheretoken-hosted-v0721-d396b27`, start the old name, and point nginx `root` back to `/www/wwwroot/wheretoken-releases/6948f7522a0a`. The pre-change config is `/www/server/panel/vhost/nginx/wheretoken.plainlist.space.conf.bak-pre-v0721-20261202T124836Z`.
+- Restore the gzip dump only if the new schema must be abandoned. v0.7.20 ignores `verified_lit_days` and `profile_commit_authors`. Do not delete the ledger.
+- CLI rollback is the v0.7.20 GitHub Release archive. Homebrew cleanup removed the local 0.7.20 bottle cache.
 
 ## Remaining blockers
 
-- v0.7.20 is still the running CLI. The hosted publisher was not upgraded. December 2 stays unknown until both are deployed and a publish is read back from the SVG.
-- Attribution is off for every account, including rainhuang0220. The contribution graph does not change until `attribute-on` and a later real publish. GitHub may delay the square after that.
-- November 30 has no token ledger. It stays unknown.
-- Cursor collection from 2026-11-23 still needs foreground `wheretoken cursor connect`. That command was not run.
-- Trae and Gemini remain unavailable on this machine, so collection health stays degraded after a successful Grok read.
-- Playwright was not run. The web bundle was not changed. Newsprint files in the original checkout were not touched.
+- November 30 has no token ledger. The published cell is still unknown. Grok Bot stays Class E.
+- Cursor is `AUTH_REQUIRED`, coverage through 2026-11-22, gaps through 2026-12-02. Recovery is foreground `wheretoken cursor connect` in an interactive terminal. It was not run.
+- Trae remains `SOURCE_UNAVAILABLE` / `LOCAL_READ`. Gemini remains `UNKNOWN`. Collection health stays degraded.
+- The new profile commit is unsigned. The previous web-flow commit was signed. This note does not call `9aa26113` verified.
+- The GitHub contribution graph was not observed after the author change. The author email on the commit is the account noreply address. Graph delay is separate.
+- The whereToken Pages profile mirror does not yet serve the new snapshot.
