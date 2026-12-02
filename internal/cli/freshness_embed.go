@@ -40,15 +40,30 @@ func installedFreshnessScript(home string) string {
 			line = strings.TrimSpace(line)
 			if strings.HasPrefix(line, "<string>") && strings.HasSuffix(line, "freshness-alert.sh</string>") {
 				path := strings.TrimSuffix(strings.TrimPrefix(line, "<string>"), "</string>")
-				if path != "" {
+				if pathInside(home, path) {
 					return path
 				}
 			}
 		}
 	}
 	fallback := filepath.Join(home, ".local", "lib", "wheretoken", "freshness-alert.sh")
-	if _, err := os.Stat(fallback); err == nil {
-		return fallback
+	if pathInside(home, fallback) {
+		if _, err := os.Stat(fallback); err == nil {
+			return fallback
+		}
 	}
 	return ""
+}
+
+func pathInside(root, path string) bool {
+	if root == "" || path == "" {
+		return false
+	}
+	root = filepath.Clean(root)
+	path = filepath.Clean(path)
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }

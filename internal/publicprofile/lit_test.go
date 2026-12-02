@@ -55,6 +55,24 @@ func TestNewlyLitRequiresAKnownBaseline(t *testing.T) {
 	}
 }
 
+func TestLitDaysFromPreviewUsesTheVerifiedCells(t *testing.T) {
+	svg := []byte(`<svg>
+<rect class="day" x="1" y="1" fill="#4A84E3"/>
+<rect class="day" x="1" y="2" fill="#D1D9E0"/>
+<rect class="day" x="1" y="3" fill="url(#newsprint-ink-2)"/>
+</svg>`)
+	got, ok := LitDaysFromPreview(svg, "2026-12-02")
+	if !ok || got != "v1:2026-11-30,2026-12-02" {
+		t.Fatalf("preview baseline %q %v", got, ok)
+	}
+	if _, ok := LitDaysFromPreview(svg, "not-a-date"); ok {
+		t.Fatal("bad date produced a baseline")
+	}
+	if _, ok := LitDaysFromPreview([]byte(`<svg></svg>`), "2026-12-02"); ok {
+		t.Fatal("empty preview produced a baseline")
+	}
+}
+
 func TestGitHubNoreplyUsesTheLinkedAccountOnly(t *testing.T) {
 	email, ok := GitHubNoreply(195641118, "rainhuang0220")
 	if !ok || email != "195641118+rainhuang0220@users.noreply.github.com" {

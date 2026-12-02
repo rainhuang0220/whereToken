@@ -127,7 +127,7 @@ func parseProxyLine(raw string) (*url.URL, error) {
 		return nil, nil
 	}
 	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" {
+	if err != nil || u.Host == "" || u.User != nil {
 		return nil, err
 	}
 	switch strings.ToLower(u.Scheme) {

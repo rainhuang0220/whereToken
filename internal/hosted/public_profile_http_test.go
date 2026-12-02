@@ -146,6 +146,18 @@ func (g *memGit) CommitFiles(_ context.Context, repo, branch, message string, fi
 		}
 		staged[key] = memGitFile{SHA: memDigest(file.Content), Body: append([]byte(nil), file.Content...)}
 	}
+	same := true
+	for key, file := range staged {
+		cur, ok := g.files[key]
+		if !ok || !bytes.Equal(cur.Body, file.Body) {
+			same = false
+			break
+		}
+	}
+	if same {
+		sum := sha256.Sum256([]byte("unchanged"))
+		return hex.EncodeToString(sum[:]), nil
+	}
 	for key, file := range staged {
 		g.files[key] = file
 	}

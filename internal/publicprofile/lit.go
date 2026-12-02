@@ -2,8 +2,10 @@ package publicprofile
 
 import (
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
+	"time"
 	"unicode"
 )
 
@@ -67,6 +69,53 @@ func GitHubNoreply(id int64, login string) (string, bool) {
 		return "", false
 	}
 	return fmt.Sprintf("%d+%s@users.noreply.github.com", id, login), true
+}
+
+var dayFillPattern = regexp.MustCompile(`class="day"[^>]*fill="([^"]+)"`)
+
+// LitDaysFromPreview reads active token cells from a verified preview SVG.
+// The last rectangle is asOf. Neutral empty, unknown, and future fills are
+// not lit. A preview that does not parse returns false and no baseline.
+func LitDaysFromPreview(svg []byte, asOf string) (string, bool) {
+	asOf = strings.TrimSpace(asOf)
+	end, err := time.Parse("2006-01-02", asOf)
+	if err != nil {
+		return "", false
+	}
+	fills := dayFillPattern.FindAllSubmatch(svg, -1)
+	if len(fills) == 0 || len(fills) > WallDays {
+		return "", false
+	}
+	start := end.AddDate(0, 0, 1-len(fills))
+	var lit []string
+	for i, match := range fills {
+		if neutralFill(string(match[1])) {
+			continue
+		}
+		lit = append(lit, start.AddDate(0, 0, i).Format("2006-01-02"))
+	}
+	sort.Strings(lit)
+	return LitDaysPrefix + strings.Join(lit, ","), true
+}
+
+func neutralFill(fill string) bool {
+	fill = strings.ToLower(strings.TrimSpace(fill))
+	if fill == "" || strings.HasPrefix(fill, "url(") {
+		return fill == ""
+	}
+	for _, theme := range previewThemes() {
+		if strings.EqualFold(fill, theme.Empty) || strings.EqualFold(fill, theme.Future) || strings.EqualFold(fill, theme.Unknown) {
+			return true
+		}
+	}
+	return false
+}
+
+func previewThemes() []Theme {
+	return []Theme{
+		ThemeLightGreen, ThemeLightCobalt, ThemeLightIndigo, ThemeLightMagenta, ThemeLightNewsprint,
+		ThemeDarkNewsprint, ThemeDarkCobalt, ThemeDarkMagenta,
+	}
 }
 
 func githubLogin(login string) bool {

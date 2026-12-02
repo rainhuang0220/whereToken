@@ -1,6 +1,7 @@
 package hosted
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/rand"
@@ -336,6 +337,15 @@ func (c *appContents) CommitFiles(ctx context.Context, repo, branch, message str
 	if strings.TrimSpace(message) == "" || len(files) == 0 {
 		return "", errors.New("github commit")
 	}
+	tok, err := c.installationToken(ctx)
+	if err != nil {
+		return "", err
+	}
+	head, err := c.gitSHA(ctx, tok, "GET", "/repos/"+repo+"/git/ref/heads/"+branch, nil, "object", "sha")
+	if err != nil {
+		return "", err
+	}
+	unchanged := true
 	for _, file := range files {
 		current, err := c.GetFile(ctx, repo, file.Path, branch)
 		if err != nil && !errors.Is(err, ErrGitMissing) {
@@ -345,15 +355,25 @@ func (c *appContents) CommitFiles(ctx context.Context, repo, branch, message str
 			if err == nil {
 				return "", ErrGitConflict
 			}
+			unchanged = false
 			continue
 		}
 		if err != nil || current.SHA != file.ExpectedSHA {
 			return "", ErrGitConflict
 		}
+		if !bytes.Equal(current.Content, file.Content) {
+			unchanged = false
+		}
 	}
-	tok, err := c.installationToken(ctx)
+	again, err := c.gitSHA(ctx, tok, "GET", "/repos/"+repo+"/git/ref/heads/"+branch, nil, "object", "sha")
 	if err != nil {
 		return "", err
+	}
+	if again != head {
+		return "", ErrGitConflict
+	}
+	if unchanged {
+		return head, nil
 	}
 	var committer *CommitIdentity
 	if author != nil {
@@ -362,10 +382,6 @@ func (c *appContents) CommitFiles(ctx context.Context, repo, branch, message str
 			return "", err
 		}
 		committer = &bot
-	}
-	head, err := c.gitSHA(ctx, tok, "GET", "/repos/"+repo+"/git/ref/heads/"+branch, nil, "object", "sha")
-	if err != nil {
-		return "", err
 	}
 	tree, err := c.gitSHA(ctx, tok, "GET", "/repos/"+repo+"/git/commits/"+head, nil, "tree", "sha")
 	if err != nil {

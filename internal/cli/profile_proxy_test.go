@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -17,6 +19,9 @@ func TestParseProxyLineAcceptsLocalProxySchemesOnly(t *testing.T) {
 	if u, _ := parseProxyLine("http://127.0.0.1:9\nhttp://evil"); u != nil {
 		t.Fatal("newline accepted")
 	}
+	if u, err := parseProxyLine("http://user:secret@127.0.0.1:9"); err == nil && u != nil {
+		t.Fatal("proxy credentials were accepted")
+	}
 }
 
 func TestProxyFileIsReadWithoutAHardcodedPort(t *testing.T) {
@@ -31,6 +36,15 @@ func TestProxyFileIsReadWithoutAHardcodedPort(t *testing.T) {
 	}
 	if proxyFromFile(filepath.Join(dir, "missing")) != nil {
 		t.Fatal("missing file produced a proxy")
+	}
+}
+
+func TestProxyDialFailureIsDistinctFromATimeout(t *testing.T) {
+	if !proxyDialFailed(errors.New("proxyconnect tcp: dial tcp 127.0.0.1:9: connect: connection refused")) {
+		t.Fatal("dead proxy was not detected")
+	}
+	if proxyDialFailed(context.DeadlineExceeded) {
+		t.Fatal("timeout looked like a proxy failure")
 	}
 }
 

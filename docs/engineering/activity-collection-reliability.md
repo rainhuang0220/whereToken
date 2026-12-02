@@ -8,7 +8,24 @@ The installed command is still `wheretoken 0.7.20` at `/opt/homebrew/bin/whereto
 
 December 2 is blank on the published wall because the 10:57 CST publication recorded that day as unknown, and the 16:43 CST check then skipped 1,214,571 new tokens under the 0.01B gate. November 30 has no local usage facts and no Grok CLI session file touched that day. Grok Bot does not keep a local token ledger, so that day cannot be reconstructed. GitHub contribution squares ignore these commits because the author is `wheretoken-profile[bot]`. The background job has no shell proxy, so GitHub and the hosted name fail intermittently, and the installed freshness script from November 10 classified an empty Actions response as `class=ok`.
 
-The branch separates a newly measured active day from the cumulative usage gate, writes the three profile files in one fast-forward commit, and reads a proxy from the environment, a captured URL file, or the macOS system proxy. Production does not show the new behavior until the CLI and the hosted server are both deployed. Commit attribution stays off until `WHERETOKEN_ATTRIBUTE_COMMITS=1`.
+The branch separates a newly measured active day from the cumulative usage gate, writes the three profile files in one fast-forward commit, and reads a proxy from the environment, a captured URL file, or the macOS system proxy. Production does not show the new behavior until the CLI and the hosted server are both deployed. Commit attribution stays bot-authored until that signed-in account runs `wheretoken profile refresh attribute-on`.
+
+## Release-candidate status
+
+| Item | State |
+| --- | --- |
+| Activity gate and one-commit publisher | Implemented |
+| `verified_lit_days` bootstrap from the verified snapshot only | Implemented. A newer projection is not the baseline. If the projection has moved, the verified preview SVG is the fallback. |
+| Upgrade test on MySQL 5.7, including a drifted projection | Tested. `TestVerifiedLitDaysUpgradeUsesTheVerifiedSnapshot` passed with `WHERETOKEN_REQUIRE_MYSQL=1`. |
+| Existing hosted publication suite | Tested. `TestPublishedSurfacesShareOneSnapshot` passed against the isolated Docker database. It had been skipped when Docker was down. |
+| Per-account author opt-in | Implemented and covered by the account route. Not enabled for rainhuang0220. |
+| GitHub signature on a live profile commit | Blocked. No empty commit was created. Docs say the noreply form `ID+login@users.noreply.github.com` is the account address GitHub uses for attribution. The verified badge is a signature, which this design keeps by leaving the GitHub App as committer. A live check waits for a real data publish after opt-in. |
+| Freshness installer isolation | Implemented. A plist path outside the profile home is ignored. |
+| `go test ./...` and `go vet ./...` on this commit | Recorded after the commands below. |
+| Hosted deploy, CLI replacement, tag v0.7.21 | Not deployed. `origin/main` moved to `ce5683a` (Pages mirror) and is merged only when that merge is in the branch history. |
+| December 2 on the public SVG | Not production-verified. The cell is still the 02:57Z unknown cell until both binaries are deployed and a publish is read back. |
+| November 30 | Blocked. No token ledger. Stays unknown. |
+| Cursor from 2026-11-23 | Blocked on foreground `wheretoken cursor connect`. Not run here. |
 
 ## Faults
 
@@ -26,9 +43,9 @@ Alternative: the 18:03 CST attempt failed with `NETWORK` before a decision. That
 
 Confidence: high.
 
-Fix: `NewlyLit` publishes when the verified lit-day list lacks a day the candidate measures as active. An empty list is unknown and does not bypass the gate. The hosted store records `verified_lit_days` when the verified snapshot is still the stored projection, and again when a publish is verified. Same-day growth of an already lit day still uses 0.01M / 0.01B. The four-hour midnight hold does not apply to a newly lit day.
+Fix: `NewlyLit` publishes when the verified lit-day list lacks a day the candidate measures as active. An empty list is unknown and does not bypass the gate. Migration records `verified_lit_days` only from the projection whose id is the verified snapshot id. A newer candidate is not written into that column. When the projection has already moved, the server reads the verified preview SVG instead. The maintenance loop then publishes that stored snapshot if a day is newly lit. Same-day growth of an already lit day still uses 0.01M / 0.01B. The four-hour midnight hold does not apply to a newly lit day.
 
-Regression risk: one extra commit when a real day lights. A missing baseline still throttles, so the first publish after deploy must record the current cells before a later snapshot arrives. The worker and the PUT path both do that when the stored snapshot id is the verified id.
+Regression risk: one extra commit when a real day lights. A preview that cannot be parsed leaves the baseline unknown and the usage gate in place. Rollback to v0.7.20 ignores the nullable column.
 
 ### November 30
 
@@ -48,9 +65,9 @@ Evidence for `1a4019bf`: author `wheretoken-profile[bot]` / `332889907+wheretoke
 
 GitHub counts a commit on the contribution graph only when the author email belongs to the account, the repository is not only a fork, and the commit is on the default branch or `gh-pages`. `Co-authored-by` can count on the profile graph when the trailer email is verified, and it does not count in `GET /repos/{owner}/{repo}/contributors`. Contents API commits default the author to the authenticated GitHub App.
 
-Chosen design: one Git Data API commit for `README.md`, `wheretoken/preview-light.svg`, and `wheretoken/preview-dark.svg`. The ref update is not forced. When `WHERETOKEN_ATTRIBUTE_COMMITS=1`, the author email is `{github_id}+{login}@users.noreply.github.com` from the OAuth user row, and the committer is the app bot looked up from `GET /app` and `GET /users/{slug}[bot]`. If that lookup fails, the publish fails instead of dropping the committer onto the user. The flag is off by default. No personal email is hard-coded.
+Chosen design: one Git Data API commit for `README.md`, `wheretoken/preview-light.svg`, and `wheretoken/preview-dark.svg`. The ref is read, the file SHAs are checked, the ref is read again, and the update is not forced. Identical contents do not create another commit. The author email is `{github_id}+{login}@users.noreply.github.com` only after that account calls `POST /api/v1/account/commit-author`. A process environment variable does not opt in every account. The committer is the app bot from `GET /app` and `GET /users/{slug}[bot]`. If that lookup fails, the publish fails instead of dropping the committer onto the user. GitHub's email reference says accounts created after 18 July 2017 use that ID form, and the contribution graph counts a commit when that email belongs to the account, the repository is not only a fork, and the commit is on the default branch. The verified badge is the signature, not the email. No personal email is hard-coded. Older commits are not rewritten.
 
-Not done: enabling the flag on the live host, and a live check that GitHub then draws the square. GitHub can also delay the graph.
+Not done: turning attribution on for rainhuang0220, and a live check that GitHub then draws the square. The command, after this CLI is installed and the hosted server is deployed, is `wheretoken profile refresh attribute-on` while logged in. GitHub can also delay the graph. The profile repository `rainhuang0220/rainhuang0220` is not a fork; its default branch is the branch the publisher already writes.
 
 ### Network and the false ok
 
@@ -76,10 +93,12 @@ Trae `SOURCE_UNAVAILABLE` / `LOCAL_READ` and Gemini `UNKNOWN` / `SOURCE_UNAVAILA
 
 | Command | Result |
 | --- | --- |
-| `go test ./... -count=1` | passed on 2026-12-02 |
-| `go vet ./...` | passed on 2026-12-02 |
-| `bash scripts/freshness_alert_test.sh` | passed, including an empty Actions response |
-| Hosted MySQL publication tests | skipped in that run because Docker was not running (`docker.sock` missing). `TestCommitFilesIsOneCommitAndKeepsTheAppAsCommitter` and `TestMemGitCommitFilesWritesEveryPathOrNone` passed without MySQL. |
+| `go test ./internal/publicprofile/ ./internal/cli/ -count=1` | passed after the baseline and installer fixes |
+| `WHERETOKEN_REQUIRE_MYSQL=1 go test ./internal/hosted/ -count=1` | passed. The suite used the repo's ephemeral `mysql:5.7` container, not the production database. |
+| `TestVerifiedLitDaysUpgradeUsesTheVerifiedSnapshot` | passed in 13s. A v0.7.20-shaped table gained the column, the matching snapshot became `v1:2026-12-01`, and the drifted candidate was not stored as the baseline. December 2 then decided `activity`. |
+| `TestPublishedSurfacesShareOneSnapshot` | passed against that MySQL. |
+| `bash scripts/freshness_alert_test.sh` | passed on the previous commit, including an empty Actions response |
+| `go test ./... -count=1` and `go vet ./...` | passed after merging `origin/main` at `ce5683a` |
 
 No Playwright run: this change does not alter the web bundle.
 
@@ -106,15 +125,17 @@ The proxy file is mode 0600 and is not written into the LaunchAgent plist. The a
 
 ## Release and rollback
 
-Do not tag v0.7.21 until `go test ./...` and `go vet ./...` pass and the hosted MySQL tests have run. Deploy the hosted server and the CLI together. Before the first new snapshot, let the worker record `verified_lit_days` for the current verified snapshot, or the first small update can still miss the activity gate. Set `WHERETOKEN_ATTRIBUTE_COMMITS=1` only when the contribution graph should use the linked account. Run `wheretoken profile refresh on` from a shell that already has the working proxy.
+Deploy the hosted server first, then the CLI. An old CLI keeps the 0.01B gate and will not upload December 2's 1.21M tokens. A new CLI against an old hosted server can upload the snapshot, and the old server will still skip the GitHub write. After the hosted upgrade, the maintenance loop reads the verified baseline and publishes a stored snapshot that lights a day, including one the old server already accepted and did not write. Run `wheretoken profile refresh on` from a shell that already has the working proxy. Attribution is a separate step: `wheretoken profile refresh attribute-on` after both sides are deployed and the device is logged in.
 
-Rollback is the previous hosted binary and CLI. `verified_lit_days` is nullable and ignored by v0.7.20. The usage gate behavior returns with that binary. Do not delete the ledger.
+Rollback is the previous hosted binary and CLI. `verified_lit_days` is nullable and ignored by v0.7.20. The usage gate behavior returns with that binary. Do not delete the ledger. `profile_commit_authors` can stay; v0.7.20 does not read it.
+
+Tag v0.7.21 only after `go test ./...` and `go vet ./...` pass on the merged branch. This round does not tag, push, or replace `/opt/homebrew/bin/wheretoken`. The Homebrew formula and npm package stay on the published v0.7.20 tag until that release exists.
 
 ## Remaining blockers
 
-- v0.7.20 is still the running CLI. The hosted publisher was not upgraded. December 2 stays unknown until both are deployed and a publish verifies.
-- Docker was down, so the MySQL publication suite did not run here.
-- `WHERETOKEN_ATTRIBUTE_COMMITS` is off. The contribution graph will not change until it is on and a new commit is verified.
-- November 30 has no token ledger to restore.
-- Cursor collection from November 23 onward still needs foreground `wheretoken cursor connect`.
+- v0.7.20 is still the running CLI. The hosted publisher was not upgraded. December 2 stays unknown until both are deployed and a publish is read back from the SVG.
+- Attribution is off for every account, including rainhuang0220. The contribution graph does not change until `attribute-on` and a later real publish. GitHub may delay the square after that.
+- November 30 has no token ledger. It stays unknown.
+- Cursor collection from 2026-11-23 still needs foreground `wheretoken cursor connect`. That command was not run.
 - Trae and Gemini remain unavailable on this machine, so collection health stays degraded after a successful Grok read.
+- Playwright was not run. The web bundle was not changed. Newsprint files in the original checkout were not touched.

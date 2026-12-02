@@ -78,7 +78,25 @@ func (a *App) refreshDo(req *http.Request) (*http.Response, error) {
 			return nil, err
 		}
 	}
+	if proxyDialFailed(last) {
+		direct := &http.Client{Timeout: profileRefreshTimeout, Transport: scopedProfileRefreshTransport(a.hostedBase())}
+		direct.Transport.(*http.Transport).Proxy = func(*http.Request) (*url.URL, error) { return nil, nil }
+		next := req.Clone(req.Context())
+		if body != nil {
+			next.Body = io.NopCloser(bytes.NewReader(body))
+			next.ContentLength = int64(len(body))
+		}
+		resp, err := direct.Do(next)
+		if err == nil {
+			return resp, nil
+		}
+		return nil, err
+	}
 	return nil, last
+}
+
+func proxyDialFailed(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "proxyconnect")
 }
 
 func retryableTransport(err error) bool {
@@ -117,6 +135,10 @@ func (a *App) runProfileRefreshCommand(flags Flags, home adapter.Home) int {
 		return a.profileRefreshRepair(home)
 	case "prepare-downgrade":
 		return a.profileRefreshPrepareDowngrade(home)
+	case "attribute-on":
+		return a.setCommitAuthor(home, true)
+	case "attribute-off":
+		return a.setCommitAuthor(home, false)
 	case "":
 		if os.Getenv(profileRefreshChildEnv) == "1" {
 			// A replaced or stopped watch may leave its own worker orphaned.
@@ -698,6 +720,44 @@ func refreshDetailSafe(s string) bool {
 		}
 	}
 	return true
+}
+
+func (a *App) setCommitAuthor(home adapter.Home, enabled bool) int {
+	token, _, err := a.profileRefreshCreds(home)
+	if err != nil {
+		fmt.Fprintln(a.Stderr, "not signed in; run wheretoken login")
+		return ExitFail
+	}
+	payload := []byte(`{"enabled":false}`)
+	if enabled {
+		payload = []byte(`{"enabled":true}`)
+	}
+	req, err := http.NewRequest(http.MethodPost, a.hostedBase()+"/api/v1/account/commit-author", bytes.NewReader(payload))
+	if err != nil {
+		fmt.Fprintln(a.Stderr, "public profile refresh failed; will retry")
+		return ExitFail
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := a.refreshDo(req)
+	if err != nil {
+		fmt.Fprintln(a.Stderr, "public profile refresh failed; will retry")
+		return ExitFail
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<14))
+	if resp.StatusCode >= 300 {
+		fmt.Fprintln(a.Stderr, "public profile refresh failed; will retry")
+		return ExitFail
+	}
+	if enabled {
+		fmt.Fprintln(a.Stdout, "commit_author=on")
+		fmt.Fprintln(a.Stdout, "GitHub profile commits use this account's noreply address as author. The app remains the committer. This does not rewrite older commits.")
+		return ExitOK
+	}
+	_ = body
+	fmt.Fprintln(a.Stdout, "commit_author=off")
+	return ExitOK
 }
 
 func (a *App) profileRefreshCreds(home adapter.Home) (token, login string, err error) {

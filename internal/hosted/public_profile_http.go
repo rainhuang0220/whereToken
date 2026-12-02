@@ -149,7 +149,7 @@ func tokenRegressed(prev, next publicprofile.Snapshot) bool {
 }
 
 func (s *server) considerPublication(ctx context.Context, user User, snap publicprofile.Snapshot, theme, fromWorker bool) string {
-	verified := s.rememberLitDays(ctx, user.ID, s.verifiedWall(ctx, user.ID), snap)
+	verified := s.wallForDecision(ctx, user.ID)
 	pending := s.pendingIntent(ctx, user.ID)
 	accepted := snap
 	decision := publicprofile.DecidePublication(publicprofile.PublicationInput{
@@ -297,6 +297,36 @@ func (s *server) verifiedWall(ctx context.Context, userID int64) publicprofile.V
 	return wall
 }
 
+// wallForDecision loads the verified activity baseline. It records that
+// baseline from the verified snapshot JSON when that snapshot is still the
+// projection, otherwise from the verified preview bytes. The candidate is
+// never stored as the baseline.
+func (s *server) wallForDecision(ctx context.Context, userID int64) publicprofile.VerifiedWall {
+	wall := s.verifiedWall(ctx, userID)
+	if wall.LitDays != "" || !wall.Proven || wall.SnapshotID == "" {
+		return wall
+	}
+	if row, err := s.opts.Store.Projection(ctx, userID); err == nil && row.SnapshotID == wall.SnapshotID {
+		var snap publicprofile.Snapshot
+		if json.Unmarshal(row.SnapshotJSON, &snap) == nil && snap.SnapshotID == wall.SnapshotID {
+			return s.rememberLitDays(ctx, userID, wall, snap)
+		}
+	}
+	pres, err := s.opts.Store.Presentation(ctx, userID)
+	if err != nil || !pres.VerifiedSnapshotID.Valid || pres.VerifiedSnapshotID.String != wall.SnapshotID {
+		return wall
+	}
+	lit, ok := publicprofile.LitDaysFromPreview(pres.PreviewLight, wall.AsOfDate)
+	if !ok {
+		return wall
+	}
+	if err := s.opts.Store.SaveVerifiedLitDays(ctx, userID, wall.SnapshotID, lit); err != nil {
+		return wall
+	}
+	wall.LitDays = lit
+	return wall
+}
+
 // rememberLitDays stores the cells of the snapshot that is already the
 // verified wall. A newer candidate must not be recorded as that baseline.
 func (s *server) rememberLitDays(ctx context.Context, userID int64, wall publicprofile.VerifiedWall, snap publicprofile.Snapshot) publicprofile.VerifiedWall {
@@ -330,6 +360,7 @@ func (s *server) retryFailedReadmes(ctx context.Context) {
 	if s.opts.Store == nil {
 		return
 	}
+	s.publishActivityGaps(ctx)
 	ids, err := s.opts.Store.DuePublicationUserIDs(ctx, s.now())
 	if err != nil {
 		return
@@ -360,6 +391,35 @@ func (s *server) retryFailedReadmes(ctx context.Context) {
 		// A stored corr: tag is not a permit. Replaying it would publish a
 		// drop the client declared, including one saved before GitHub
 		// verified the write.
+		s.considerPublication(ctx, user, snap, false, true)
+	}
+}
+
+// publishActivityGaps publishes a stored snapshot that lights a day on the
+// verified wall. The baseline comes from wallForDecision, never from the
+// newer snapshot itself.
+func (s *server) publishActivityGaps(ctx context.Context) {
+	ids, err := s.opts.Store.ActivityGapUserIDs(ctx)
+	if err != nil {
+		return
+	}
+	for _, id := range ids {
+		user, err := s.opts.Store.UserByID(ctx, id)
+		if err != nil {
+			continue
+		}
+		row, err := s.opts.Store.Projection(ctx, user.ID)
+		if err != nil {
+			continue
+		}
+		var snap publicprofile.Snapshot
+		if json.Unmarshal(row.SnapshotJSON, &snap) != nil || snap.SnapshotID == "" || snap.SnapshotID != row.SnapshotID {
+			continue
+		}
+		wall := s.wallForDecision(ctx, user.ID)
+		if !publicprofile.NewlyLit(wall.LitDays, snap) {
+			continue
+		}
 		s.considerPublication(ctx, user, snap, false, true)
 	}
 }

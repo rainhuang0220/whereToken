@@ -223,7 +223,7 @@ func (s *server) publishPalette(ctx context.Context, user User, palette, kind st
 	if err != nil {
 		return s.finish(ctx, job, phasePartialFailure, err.Error())
 	}
-	author, err := s.commitAuthor(user)
+	author, err := s.commitAuthor(ctx, user)
 	if err != nil {
 		return s.failPublish(ctx, user, palette, kind, &job, "commit author unavailable"), err
 	}
@@ -275,8 +275,12 @@ func blobSHA(err error, file ContentFile) string {
 	return file.SHA
 }
 
-func (s *server) commitAuthor(user User) (*CommitIdentity, error) {
-	if !s.opts.Config.Publish.AttributeCommits {
+func (s *server) commitAuthor(ctx context.Context, user User) (*CommitIdentity, error) {
+	on, err := s.opts.Store.CommitAuthorEnabled(ctx, user.ID)
+	if err != nil {
+		return nil, err
+	}
+	if !on {
 		return nil, nil
 	}
 	email, ok := publicprofile.GitHubNoreply(user.GitHubID, user.Login)
