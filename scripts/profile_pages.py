@@ -66,6 +66,25 @@ def identity(files):
 INVALID_BUNDLE = (json.JSONDecodeError, UnicodeError, ValueError, AttributeError, TypeError, KeyError, ET.ParseError)
 
 
+def alert_class(status):
+    """Map a mirror observation to an issue action.
+
+    ok closes a pages issue. pages_stale opens or keeps one. pending and
+    unreadable are not a confirmed failure and not a recovery, so the
+    caller must leave the existing issue alone. Anything else is a broken
+    check.
+    """
+    if status in ("verified", "superseded"):
+        return "ok"
+    if status in ("stale", "conflict"):
+        return "pages_stale"
+    if status in ("deploy_pending", "deploy_requested"):
+        return "pending"
+    if status == "unavailable":
+        return "unreadable"
+    return "execution_failed"
+
+
 def fetch(url, name, nonce):
     # Cache-Control alone is advisory to the Pages CDN.
     req = Request(f"{url.rstrip('/')}/{name}?verify={nonce}", headers={"Cache-Control": "no-cache"})
@@ -130,11 +149,18 @@ def dispatch_repair(repo):
     return "deploy_requested", "waiting_for_readback"
 
 
-def report(status, reason, deployed=None):
+def report(status, reason, deployed=None, expected=None):
     stamp = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
-    lines = [f"pages_mirror={status}", f"pages_checked_at={stamp}"]
+    lines = [
+        f"pages_mirror={status}",
+        f"pages_alert_class={alert_class(status)}",
+        f"pages_checked_at={stamp}",
+    ]
     if reason:
         lines.append(f"pages_reason={reason}")
+    if expected is not None:
+        lines.append(f"pages_expected_snapshot_id={expected.snapshot_id}")
+        lines.append(f"pages_expected_as_of_date={expected.as_of.isoformat()}")
     if deployed:
         lines.extend((f"pages_snapshot_id={deployed.snapshot_id}", f"pages_as_of_date={deployed.as_of}"))
     if status in ("verified", "superseded"):
@@ -172,7 +198,7 @@ def main():
         dispatch_status, dispatch_reason = dispatch_repair(repo)
         reason = f"{reason},{dispatch_reason}"
         status = dispatch_status
-    report(status, reason, deployed)
+    report(status, reason, deployed, expected)
     return 0 if status in ("verified", "superseded") else 1
 
 

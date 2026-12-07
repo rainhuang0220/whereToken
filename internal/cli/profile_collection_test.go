@@ -143,8 +143,9 @@ func TestPagesDoctorChecksThePublishedPreviewsAfterManifestMatch(t *testing.T) {
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(
 			`<svg><desc>Coding-agent token usage through 2026-11-16.</desc><metadata id="wheretoken-snapshot-id">` + id + `</metadata></svg>`))}, nil
 	}
-	if got := a.pagesMirrorStatus(p); got != "MISMATCH" {
-		t.Fatalf("pages = %s", got)
+	got, observed, asOf := a.pagesMirrorStatus(p)
+	if got != "MISMATCH" || observed != digest || asOf != "2026-11-16" {
+		t.Fatalf("pages = %s observed=%s as_of=%s", got, observed, asOf)
 	}
 }
 

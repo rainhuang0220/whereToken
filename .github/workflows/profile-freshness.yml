@@ -76,32 +76,31 @@ jobs:
           set +e
           git fetch --no-tags origin refs/heads/main
           git archive FETCH_HEAD public-profile | tar -x -C "$RUNNER_TEMP"
-          python3 scripts/profile_pages.py --dir "$RUNNER_TEMP/public-profile" \
-            --url 'https://rainhuang0220.github.io/whereToken/profile' --repair
+          out="$(python3 scripts/profile_pages.py --dir "$RUNNER_TEMP/public-profile" \
+            --url 'https://rainhuang0220.github.io/whereToken/profile' --repair)"
           code=$?
-          set -e
-          if [ "$code" -eq 0 ]; then
-            echo "class=ok" >> "$GITHUB_OUTPUT"
-          else
-            echo "class=pages_stale" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "$out"
+          alert="$(printf '%s\n' "$out" | sed -n 's/^pages_alert_class=//p' | head -n 1)"
+          status="$(printf '%s\n' "$out" | sed -n 's/^pages_mirror=//p' | head -n 1)"
+          if [ -z "$alert" ]; then
+            alert="execution_failed"
           fi
+          # A non-zero script status is not itself pages_stale. deploy_requested
+          # and a failed fetch must not reopen the pages issue.
+          echo "alert=${alert}" >> "$GITHUB_OUTPUT"
+          echo "status=${status:-unknown}" >> "$GITHUB_OUTPUT"
+          echo "exit_code=${code}" >> "$GITHUB_OUTPUT"
+          if [ "$alert" = "execution_failed" ]; then
+            exit 1
+          fi
+          exit 0
 
       - name: Open or close one alert issue
         if: always() && !cancelled() && (steps.wall.outputs.class != '' || steps.wall.outcome == 'failure')
         env:
           GH_TOKEN: ${{ github.token }}
           CLASS: ${{ steps.wall.outputs.class || 'check_failed' }}
-          PAGES: ${{ steps.pages.outputs.class || 'pages_stale' }}
+          PAGES_ALERT: ${{ steps.pages.outputs.alert || 'execution_failed' }}
         run: |
           set -euo pipefail
-          bash scripts/freshness-alert.sh --surface actions --classes "$CLASS"
-          bash scripts/freshness-alert.sh --surface pages --classes "$PAGES"
-
-      - name: Fail when the public wall check is not ok
-        if: always() && !cancelled() && (steps.wall.outputs.class != 'ok' || steps.pages.outputs.class != 'ok')
-        env:
-          CLASS: ${{ steps.wall.outputs.class || 'check_failed' }}
-          PAGES: ${{ steps.pages.outputs.class || 'pages_stale' }}
-        run: |
-          echo "profile freshness class=$CLASS pages=$PAGES"
-          exit 1
+          bash scripts/freshness_decide.sh --actions-class "$CLASS" --pages-alert "$PAGES_ALERT"
