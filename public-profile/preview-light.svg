@@ -2,12 +2,12 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 194" width="800" height="194" role="img">
 <title>whereToken public coding-agent usage preview</title>
 <desc>Coding-agent token usage through 2026-12-07. Partial source coverage. No prompts, paths, or identifiers.</desc>
-<metadata id="wheretoken-snapshot-id">sha256:d24a181dfe0c0c2e474dd2d768007a9234360136ae8b6d1240b15114433fb9eb</metadata>
+<metadata id="wheretoken-snapshot-id">sha256:167c59e6ab4c94c0cab779bce6fc42d6b7dc3cc9fe3a1a04e4d5c47efe540b3b</metadata>
 <text x="4.0" y="19.0" fill="#1F2328" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.0" font-weight="600" text-anchor="start">whereToken</text>
 <text x="86.0" y="19.0" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.0" font-weight="400" text-anchor="start">my coding-agent token usage</text>
 <text x="796.0" y="19.0" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.0" font-weight="400" text-anchor="end">partial coverage · updated Dec 7</text>
 <line x1="4" y1="31.5" x2="796" y2="31.5" stroke="#D1D9E0" stroke-width="1"/>
-<text x="4.0" y="65.0" fill="#1F2328" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="30.0" font-weight="600" text-anchor="start">23.39B tokens</text>
+<text x="4.0" y="65.0" fill="#1F2328" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="30.0" font-weight="600" text-anchor="start">23.59B tokens</text>
 <text class="month" x="28.0" y="82.0" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.0" font-weight="500" text-anchor="start">Dec</text>
 <text class="month" x="86.0" y="82.0" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.0" font-weight="500" text-anchor="start">Jan</text>
 <text class="month" x="144.0" y="82.0" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.0" font-weight="500" text-anchor="start">Feb</text>
@@ -374,7 +374,7 @@
 <rect class="day" x="738.5" y="146.0" width="13.0" height="13.0" rx="1.5" fill="#94BCFD"/>
 <rect class="day" x="738.5" y="160.5" width="13.0" height="13.0" rx="1.5" fill="#9CC1FD"/>
 <rect class="day" x="738.5" y="175.0" width="13.0" height="13.0" rx="1.5" fill="#5C93EF"/>
-<rect class="day" x="753.0" y="88.0" width="13.0" height="13.0" rx="1.5" fill="#699EF7"/>
+<rect class="day" x="753.0" y="88.0" width="13.0" height="13.0" rx="1.5" fill="#639AF4"/>
 <rect class="day" x="753.0" y="102.5" width="13.0" height="13.0" rx="1.5" fill="#4982E2"/>
 <rect class="day" x="753.0" y="117.0" width="13.0" height="13.0" rx="1.5" fill="#70A5FC"/>
 <rect class="day" x="753.0" y="131.5" width="13.0" height="13.0" rx="1.5" fill="#2060C7"/>
@@ -385,8 +385,8 @@
 <rect class="day" x="767.5" y="102.5" width="13.0" height="13.0" rx="1.5" fill="#79AAFC"/>
 <rect class="day" x="767.5" y="117.0" width="13.0" height="13.0" rx="1.5" fill="#659BF5"/>
 <rect class="day" x="767.5" y="131.5" width="13.0" height="13.0" rx="1.5" fill="#689DF7"/>
-<rect class="day" x="767.5" y="146.0" width="13.0" height="13.0" rx="1.5" fill="#70A4FC"/>
-<rect class="day" x="767.5" y="160.5" width="13.0" height="13.0" rx="1.5" fill="#6EA3FB"/>
-<rect class="day" x="767.5" y="175.0" width="13.0" height="13.0" rx="1.5" fill="#6298F3"/>
-<rect class="day" x="782.0" y="88.0" width="13.0" height="13.0" rx="1.5" fill="#699FF7"/>
+<rect class="day" x="767.5" y="146.0" width="13.0" height="13.0" rx="1.5" fill="#6AA0F8"/>
+<rect class="day" x="767.5" y="160.5" width="13.0" height="13.0" rx="1.5" fill="#6BA1F9"/>
+<rect class="day" x="767.5" y="175.0" width="13.0" height="13.0" rx="1.5" fill="#5F96F1"/>
+<rect class="day" x="782.0" y="88.0" width="13.0" height="13.0" rx="1.5" fill="#447EDF"/>
 </svg>
