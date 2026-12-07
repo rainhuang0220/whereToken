@@ -3,7 +3,7 @@
 
 import argparse
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 import http.client
 import json
 import os
@@ -21,6 +21,10 @@ DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 SCHEMA = "wheretoken.public-profile"
 PROVENANCE = "local_sanitized_snapshot"
 MAX_BYTES = 2 * 1024 * 1024
+# Same 90-minute slack the local schedule already allows for wake-up and
+# retries. A Pages run created after the snapshot that is still deployed
+# starts this clock. A later fallback commit does not move it.
+DEPLOY_WAIT = timedelta(minutes=90)
 
 
 @dataclass(frozen=True)
@@ -127,18 +131,73 @@ def inspect_pages(url, expected_files, expected):
     return "stale", f"{changed}_mismatch", deployed
 
 
-def dispatch_repair(repo):
+def parse_stamp(value):
+    if not isinstance(value, str) or not value:
+        return None
+    text = value.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
     try:
-        result = subprocess.run(
-            ["gh", "run", "list", "--repo", repo, "--branch", "main", "--workflow", "pages.yml",
-             "--limit", "10", "--json", "status"],
-            check=True, capture_output=True, text=True, timeout=20,
-        )
-        runs = json.loads(result.stdout)
-        if any(run["status"] != "completed" for run in runs):
-            return "deploy_pending", "active_pages_workflow"
+        stamp = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if stamp.tzinfo is None:
+        return None
+    return stamp.astimezone(timezone.utc)
+
+
+def page_runs(repo):
+    result = subprocess.run(
+        ["gh", "run", "list", "--repo", repo, "--branch", "main", "--workflow", "pages.yml",
+         "--limit", "10", "--json", "status,createdAt"],
+        check=True, capture_output=True, text=True, timeout=20,
+    )
+    runs = json.loads(result.stdout)
+    if not isinstance(runs, list):
+        raise ValueError("pages runs")
+    return runs
+
+
+def runs_after_deployed(deployed, runs):
+    floor = deployed.generated_at if deployed is not None else None
+    chosen = []
+    for run in runs:
+        if not isinstance(run, dict):
+            continue
+        created = parse_stamp(run.get("createdAt"))
+        if floor is not None and created is not None and created <= floor:
+            continue
+        chosen.append(run)
+    return chosen
+
+
+def deploy_wait_exceeded(now, deployed, runs):
+    """True when the first Pages attempt after the live snapshot is too old.
+
+    The clock is that first attempt, not the newest fallback commit. A schedule
+    that keeps publishing a new snapshot therefore cannot postpone the alert.
+    """
+    started = None
+    for run in runs_after_deployed(deployed, runs):
+        created = parse_stamp(run.get("createdAt"))
+        if created is None:
+            continue
+        if started is None or created < started:
+            started = created
+    if started is None:
+        return False
+    return now - started > DEPLOY_WAIT
+
+
+def dispatch_repair(repo, now, deployed):
+    try:
+        runs = page_runs(repo)
     except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError):
         return "dispatch_failed", "workflow_status_unavailable"
+    if deploy_wait_exceeded(now, deployed, runs):
+        return "stale", "deploy_wait_exceeded"
+    if any(run.get("status") != "completed" for run in runs_after_deployed(deployed, runs)):
+        return "deploy_pending", "active_pages_workflow"
     try:
         subprocess.run(
             ["gh", "workflow", "run", "pages.yml", "--repo", repo, "--ref", "main"],
@@ -177,7 +236,14 @@ def main():
     parser.add_argument("--url", required=True, help="deployed profile directory URL")
     parser.add_argument("--repair", action="store_true", help="request Pages deployment for confirmed drift")
     parser.add_argument("--attempts", type=int, choices=range(1, 6), default=1, help="bounded post-deploy readback attempts")
+    parser.add_argument("--now", help="check time for the deploy wait; tests pass this, production uses the runner clock")
     args = parser.parse_args()
+    now = datetime.now(timezone.utc)
+    if args.now:
+        now = parse_stamp(args.now)
+        if now is None:
+            report("check_failed", "invalid_check_time")
+            return 1
     repo = os.environ.get("GITHUB_REPOSITORY")
     if args.repair and not repo:
         parser.error("--repair requires GITHUB_REPOSITORY")
@@ -195,7 +261,7 @@ def main():
         if attempt + 1 < args.attempts:
             time.sleep(2 ** attempt)
     if status == "stale" and args.repair:
-        dispatch_status, dispatch_reason = dispatch_repair(repo)
+        dispatch_status, dispatch_reason = dispatch_repair(repo, now, deployed)
         reason = f"{reason},{dispatch_reason}"
         status = dispatch_status
     report(status, reason, deployed, expected)
