@@ -335,6 +335,16 @@ cd web && npm install && npm test && npm run build
 go run ./cmd/wheretoken serve
 ```
 
+## Toolkit
+
+| 工具 | 状态 | 简介 | GitHub |
+| --- | --- | --- | --- |
+| PlainList | 稳定发布 (v3.0.0) | 计划清单 | <https://github.com/rainhuang0220/PlainList> |
+| Flow | 🔨 进行中 (30%) | 在线会议 | <https://github.com/rainhuang0220/Flow> |
+| Untitled | 🔨 幻想中 (0%) | 私人网盘 | <https://github.com/rainhuang0220/Untitled> |
+| DocxEditor | 🔨 进行中 (35%) | 文档编辑器 | <https://github.com/rainhuang0220/docxeditor> |
+| ***whereToken*** | 🔨 进行中 (75%) | Token usage dashboard | <https://github.com/rainhuang0220/whereToken> |
+
 ## License
 
 [MIT](LICENSE).
