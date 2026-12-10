@@ -5,12 +5,14 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/rainhuang0220/whereToken/internal/adapter"
+	"github.com/rainhuang0220/whereToken/internal/adapter/cursor"
 	"github.com/rainhuang0220/whereToken/internal/adapter/testhome"
 	"github.com/rainhuang0220/whereToken/internal/credstore"
 	"github.com/rainhuang0220/whereToken/internal/event"
@@ -128,6 +130,100 @@ func TestSignedOutScheduledRefreshStillCollects(t *testing.T) {
 	}
 }
 
+func TestUnattendedRefreshReportsAcceptedCursorCoverage(t *testing.T) {
+	home := testhome.New(t.TempDir())
+	if err := cursor.WriteConsent(cursor.ConsentPath(home)); err != nil {
+		t.Fatal(err)
+	}
+	path, err := ledger.PathFor(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	lg, err := ledger.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observed := time.Date(2026, 12, 7, 3, 41, 58, 0, time.UTC)
+	nov := event.UsageEvent{
+		Source: "cursor", RequestID: "nov23", Timestamp: time.Date(2026, 11, 23, 12, 0, 0, 0, time.UTC),
+		Miss: 5, Quality: event.QualityAuthoritative, Derivation: event.DeriveProviderAPI,
+	}
+	if err := lg.NoteAuditedWindow("cursor", ledger.WindowAudit{
+		From: "2026-11-01", To: "2026-11-30", Validation: "ok",
+		Declared: 1, RawRows: 1, Deduped: 1, Days: 1, Miss: 5,
+	}, observed, []event.UsageEvent{nov}); err != nil {
+		t.Fatal(err)
+	}
+	day := event.UsageEvent{
+		Source: "cursor", RequestID: "dec6", Timestamp: time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC),
+		Miss: 10, Quality: event.QualityAuthoritative, Derivation: event.DeriveProviderAPI,
+	}
+	openWindow := ledger.WindowAudit{
+		From: "2026-12-01", To: "2026-12-07", Validation: "open",
+		Declared: 1, RawRows: 1, Deduped: 1, Days: 1, Miss: 10,
+	}
+	if err := lg.NoteAuditedWindow("cursor", openWindow, observed, []event.UsageEvent{day}); err != nil {
+		t.Fatal(err)
+	}
+	lower := openWindow
+	lower.Miss = 0
+	if err := lg.NoteAuditedWindow("cursor", lower, observed.Add(time.Minute), nil); !errors.Is(err, ledger.ErrObservationRegression) {
+		t.Fatalf("lower window returned %v", err)
+	}
+	lg.Close()
+
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	a, out, errb := testApp([]string{"profile", "refresh", "--quiet"})
+	a.Home = home
+	a.Now = func() time.Time { return now }
+	a.Scan = nil
+	a.Creds = &memCreds{}
+	if code := a.Run(); code != ExitOK {
+		t.Fatalf("refresh %d: %s %s", code, out, errb)
+	}
+	a.Args = []string{"profile", "refresh", "doctor"}
+	out.Reset()
+	if code := a.Run(); code == ExitUsage {
+		t.Fatalf("doctor usage: %s", errb)
+	}
+	text := out.String()
+	for _, want := range []string{
+		"source=cursor=AUTH_REQUIRED category=AUTH",
+		"last_observed=2026-12-07T03:41:58Z",
+		"coverage_through_utc=2026-12-06",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("doctor missing %q\n%s", want, text)
+		}
+	}
+	var gaps []string
+	for _, field := range strings.Fields(text) {
+		if value, ok := strings.CutPrefix(field, "gap_utc="); ok {
+			gaps = append(gaps, value)
+		}
+	}
+	covered := func(day string) bool {
+		for _, gap := range gaps {
+			from, to, ok := strings.Cut(gap, "..")
+			if ok && from <= day && day <= to {
+				return true
+			}
+		}
+		return false
+	}
+	if !covered("2026-10-01") || !covered("2026-10-23") {
+		t.Fatalf("october gap missing: %v\n%s", gaps, text)
+	}
+	for _, day := range []string{"2026-11-23", "2026-12-03", "2026-12-06", "2026-12-07"} {
+		if covered(day) {
+			t.Fatalf("%s still reported as a gap: %v\n%s", day, gaps, text)
+		}
+	}
+}
+
 func TestPagesDoctorChecksThePublishedPreviewsAfterManifestMatch(t *testing.T) {
 	a, _, _ := testApp(nil)
 	digest := "sha256:" + strings.Repeat("a", 64)
@@ -143,8 +239,9 @@ func TestPagesDoctorChecksThePublishedPreviewsAfterManifestMatch(t *testing.T) {
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(
 			`<svg><desc>Coding-agent token usage through 2026-11-16.</desc><metadata id="wheretoken-snapshot-id">` + id + `</metadata></svg>`))}, nil
 	}
-	if got := a.pagesMirrorStatus(p); got != "MISMATCH" {
-		t.Fatalf("pages = %s", got)
+	got, observed, asOf := a.pagesMirrorStatus(p)
+	if got != "MISMATCH" || observed != digest || asOf != "2026-11-16" {
+		t.Fatalf("pages = %s observed=%s as_of=%s", got, observed, asOf)
 	}
 }
 

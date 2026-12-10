@@ -132,7 +132,7 @@ func cleanCollection(in *CollectionEvidence) *CollectionEvidence {
 			continue
 		}
 		switch check.Category {
-		case "", "AUTH", "NETWORK", "RATE_LIMIT", "SCHEMA", "COVERAGE", "SOURCE_UNAVAILABLE", "LOCAL_READ", "LEDGER", "RECONCILIATION":
+		case "", "AUTH", "NETWORK", "RATE_LIMIT", "SCHEMA", "COVERAGE", "SOURCE_UNAVAILABLE", "LOCAL_READ", "LEDGER", "RECONCILIATION", "ABSENT", "NO_EVENTS":
 		default:
 			check.Category = "SOURCE_UNAVAILABLE"
 		}

@@ -104,6 +104,41 @@ match sys.argv[1:3]:
         self.assertEqual(run.returncode, code, run.stdout + run.stderr)
         self.assertIn("pages_mirror=" + status, run.stdout)
 
+    def test_alert_class_keeps_a_deploy_request_and_a_read_failure_out_of_pages_stale(self):
+        self.published = dict(self.old)
+        requested = self.run_check("--repair")
+        self.expect_result(requested, 1, "deploy_requested")
+        self.assertIn("pages_alert_class=pending", requested.stdout)
+        self.assertNotIn("pages_alert_class=pages_stale", requested.stdout)
+        self.assertIn("pages_expected_snapshot_id=sha256:" + "a" * 64, requested.stdout)
+        self.assertIn("pages_expected_as_of_date=2026-11-16", requested.stdout)
+        self.assertIn("pages_snapshot_id=sha256:" + "9" * 64, requested.stdout)
+
+        self.env["TEST_PAGE_RUN_STATUS"] = "in_progress"
+        pending = self.run_check("--repair")
+        self.expect_result(pending, 1, "deploy_pending")
+        self.assertIn("pages_alert_class=pending", pending.stdout)
+        self.env["TEST_PAGE_RUN_STATUS"] = "completed"
+
+        self.published = dict(self.old)
+        self.published["manifest.json"] = 503
+        if self.dispatches.exists():
+            self.dispatches.unlink()
+        unread = self.run_check("--repair")
+        self.expect_result(unread, 1, "unavailable")
+        self.assertIn("pages_alert_class=unreadable", unread.stdout)
+        self.assertFalse(self.dispatches.exists())
+
+        self.published = dict(self.old)
+        stale = self.run_check()
+        self.expect_result(stale, 1, "stale")
+        self.assertIn("pages_alert_class=pages_stale", stale.stdout)
+
+        self.published = dict(self.current)
+        fresh = self.run_check()
+        self.expect_result(fresh, 0, "verified")
+        self.assertIn("pages_alert_class=ok", fresh.stdout)
+
     def test_retries_failed_dispatch_with_unchanged_verified_commit(self):
         self.published = self.old
         self.env["TEST_DISPATCH_FAILURE"] = "1"

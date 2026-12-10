@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"encoding/xml"
@@ -110,6 +111,10 @@ type refreshHealth struct {
 	PublicationVerified bool                              `json:"publication_verified"`
 	PagesMirrorHealthy  *bool                             `json:"pages_mirror_healthy,omitempty"`
 	PagesMirror         string                            `json:"pages_mirror"`
+	PagesURL            string                            `json:"pages_url,omitempty"`
+	PagesCheckedAt      time.Time                         `json:"pages_checked_at,omitzero"`
+	PagesObservedID     string                            `json:"pages_observed_snapshot,omitempty"`
+	PagesObservedAsOf   string                            `json:"pages_observed_as_of,omitempty"`
 	Overall             string                            `json:"overall_health"`
 	Last                string                            `json:"last"`
 	CheckedAt           time.Time                         `json:"checked_at,omitzero"`
@@ -124,9 +129,9 @@ type refreshHealth struct {
 	DurationMS          int64                             `json:"last_duration_ms,omitempty"`
 }
 
-func (a *App) pagesMirrorStatus(p publicprofile.PublicationEvidence) string {
+func (a *App) pagesMirrorStatus(p publicprofile.PublicationEvidence) (string, string, string) {
 	if p.VerifiedSnapshotID == "" || p.VerifiedAsOfDate == "" {
-		return "UNKNOWN"
+		return "UNKNOWN", "", ""
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
@@ -136,36 +141,47 @@ func (a *App) pagesMirrorStatus(p publicprofile.PublicationEvidence) string {
 			return http.ErrUseLastResponse
 		}}).Do
 	}
+	var observedID, observedAsOf string
 	for _, file := range []string{"manifest.json", "profile.json", "preview-light.svg", "preview-dark.svg"} {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, defaultPagesProfile+file, nil)
 		if err != nil {
-			return "UNKNOWN"
+			return "UNKNOWN", observedID, observedAsOf
 		}
 		req.Header.Set("Cache-Control", "no-cache")
 		resp, err := do(req)
 		if err != nil {
-			return "SOURCE_UNAVAILABLE"
+			return "SOURCE_UNAVAILABLE", observedID, observedAsOf
 		}
-		matches := resp.StatusCode == http.StatusOK && pagesFileMatches(file, resp.Body, p)
+		matches, id, asOf := pagesFileMatches(file, resp.Body, p)
 		_ = resp.Body.Close()
+		if file == "manifest.json" && id != "" {
+			observedID, observedAsOf = id, asOf
+		}
 		if !matches {
 			if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusNotFound {
-				return "MISMATCH"
+				return "MISMATCH", observedID, observedAsOf
 			}
-			return "SOURCE_UNAVAILABLE"
+			return "SOURCE_UNAVAILABLE", observedID, observedAsOf
 		}
 	}
-	return "FRESH"
+	return "FRESH", observedID, observedAsOf
 }
 
-func pagesFileMatches(name string, body io.ReadCloser, p publicprofile.PublicationEvidence) bool {
+func pagesFileMatches(name string, body io.ReadCloser, p publicprofile.PublicationEvidence) (bool, string, string) {
 	body = http.MaxBytesReader(nil, body, 2<<20)
+	raw, err := io.ReadAll(body)
+	if err != nil {
+		return false, "", ""
+	}
 	if strings.HasSuffix(name, ".json") {
 		var obj struct {
 			SnapshotID string `json:"snapshot_id"`
 			AsOfDate   string `json:"as_of_date"`
 		}
-		return json.NewDecoder(body).Decode(&obj) == nil && obj.SnapshotID == p.VerifiedSnapshotID && obj.AsOfDate == p.VerifiedAsOfDate
+		if json.Unmarshal(raw, &obj) != nil {
+			return false, "", ""
+		}
+		return obj.SnapshotID == p.VerifiedSnapshotID && obj.AsOfDate == p.VerifiedAsOfDate, obj.SnapshotID, obj.AsOfDate
 	}
 	var svg struct {
 		XMLName xml.Name `xml:"svg"`
@@ -175,16 +191,16 @@ func pagesFileMatches(name string, body io.ReadCloser, p publicprofile.Publicati
 			Text string `xml:",chardata"`
 		} `xml:"metadata"`
 	}
-	if xml.NewDecoder(body).Decode(&svg) != nil ||
+	if xml.NewDecoder(bytes.NewReader(raw)).Decode(&svg) != nil ||
 		!strings.HasPrefix(svg.Desc, "Coding-agent token usage through "+p.VerifiedAsOfDate+".") {
-		return false
+		return false, "", ""
 	}
 	for _, m := range svg.Meta {
 		if m.ID == "wheretoken-snapshot-id" {
-			return m.Text == p.VerifiedSnapshotID
+			return m.Text == p.VerifiedSnapshotID, m.Text, ""
 		}
 	}
-	return false
+	return false, "", ""
 }
 
 func printRefreshCollection(checks []publicprofile.SourceCheck, doctor bool, print func(string, ...any)) {

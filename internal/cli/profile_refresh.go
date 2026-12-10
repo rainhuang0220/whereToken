@@ -174,7 +174,9 @@ func (a *App) writeRefreshHealth(home adapter.Home, doctor, machine bool) int {
 	if !h.Publication.PagesExpected && h.Publication.SnapshotGeneratedAt != nil {
 		h.PagesMirror = "UNCONFIGURED"
 	} else if doctor && h.Publication.PagesExpected {
-		h.PagesMirror = a.pagesMirrorStatus(h.Publication)
+		h.PagesMirror, h.PagesObservedID, h.PagesObservedAsOf = a.pagesMirrorStatus(h.Publication)
+		h.PagesURL = defaultPagesProfile
+		h.PagesCheckedAt = now.UTC()
 		if h.PagesMirror == "FRESH" || h.PagesMirror == "MISMATCH" {
 			ok := h.PagesMirror == "FRESH"
 			h.PagesMirrorHealthy = &ok
@@ -248,6 +250,18 @@ func (a *App) printRefreshHealth(home adapter.Home, h refreshHealth, doctor bool
 	print("publication_verified=%s\npages_mirror=%s\n", yn(h.PublicationVerified), h.PagesMirror)
 	if h.PagesMirrorHealthy != nil {
 		print("pages_mirror_healthy=%s\n", yn(*h.PagesMirrorHealthy))
+	}
+	if doctor && h.PagesURL != "" {
+		print("pages_url=%s\n", h.PagesURL)
+		if !h.PagesCheckedAt.IsZero() {
+			print("pages_checked_at=%s\n", h.PagesCheckedAt.UTC().Format(time.RFC3339))
+		}
+		if h.PagesObservedID != "" {
+			print("pages_observed_snapshot=%s\npages_observed_as_of=%s\n", h.PagesObservedID, h.PagesObservedAsOf)
+		}
+		if h.Publication.VerifiedSnapshotID != "" {
+			print("pages_verified_snapshot=%s\n", h.Publication.VerifiedSnapshotID)
+		}
 	}
 	if h.Publication.VerifiedAt != nil {
 		print("publication_verified_at=%s\npublication_date=%s\n", h.Publication.VerifiedAt.Format(time.RFC3339), h.Publication.VerifiedAsOfDate)

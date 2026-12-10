@@ -254,10 +254,18 @@ yml="$ROOT/.github/workflows/profile-freshness.yml"
 grep -q "issues: write" "$yml"
 grep -q "steps.wall.outcome == 'failure'" "$yml"
 grep -q "steps.wall.outputs.class || 'check_failed'" "$yml"
-grep -q 'steps.pages.outputs.class' "$yml"
+grep -q 'steps.pages.outputs.alert' "$yml"
 grep -q 'GH_TOKEN: ${{ github.token }}' "$yml"
-grep -q -- '--surface actions' "$yml"
-grep -q -- '--surface pages' "$yml"
+grep -q 'freshness_decide.sh' "$yml"
+grep -q 'pages_alert_class' "$yml"
+if grep -q "steps.pages.outputs.class || 'pages_stale'" "$yml"; then
+  echo "a pages script failure must not be relabeled pages_stale" >&2
+  exit 1
+fi
+if grep -q 'continue-on-error' "$yml"; then
+  echo "profile-freshness must not hide a failed check with continue-on-error" >&2
+  exit 1
+fi
 mirror_line="$(grep -n 'name: Verify and repair the deployed Pages fallback' "$yml" | cut -d: -f1)"
 alert_line="$(grep -n 'name: Open or close one alert issue' "$yml" | cut -d: -f1)"
 if ! [ "$mirror_line" -lt "$alert_line" ]; then

@@ -241,11 +241,26 @@ classify_local() {
   fi
   actions_mode="lookup_failed"
   actions_at=""
-  if runs="$(gh run list --repo "$REPO" --workflow profile-freshness.yml --limit 10 --json event,createdAt,status,conclusion 2>/dev/null)"; then
+  actions_id=""
+  if runs="$(gh run list --repo "$REPO" --workflow profile-freshness.yml --limit 10 --json databaseId,event,createdAt,status,conclusion 2>/dev/null)"; then
     parsed="$(printf '%s' "$runs" | python3 "$HERE/freshness_classify.py" --classify-actions)" || parsed="lookup_failed"
     actions_mode="${parsed%% *}"
+    rest=""
     if [ "$parsed" != "$actions_mode" ]; then
-      actions_at="${parsed#* }"
+      rest="${parsed#* }"
+    fi
+    actions_at="${rest%% *}"
+    if [ -n "$rest" ] && [ "$rest" != "$actions_at" ]; then
+      actions_id="${rest#* }"
+    fi
+  fi
+  # A failed run whose only failed step is the recorded-alert exit is the
+  # business condition itself. Do not add workflow_failed on top of it.
+  if [ "$actions_mode" = "failed" ] && [ -n "$actions_id" ]; then
+    if steps="$(gh run view "$actions_id" --repo "$REPO" --json jobs 2>/dev/null)"; then
+      if printf '%s' "$steps" | python3 "$HERE/freshness_classify.py" --recorded-business-failure | grep -qx yes; then
+        actions_mode="ok"
+      fi
     fi
   fi
   set -- python3 "$HERE/freshness_classify.py" --surface local --wall "$tmp/wall.json"

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Fixture tests for scripts/freshness_classify.py. No live GitHub calls."""
 
+import importlib.util
 import json
 import subprocess
 import sys
@@ -141,6 +142,27 @@ class ClassifyTest(unittest.TestCase):
                     input=json.dumps(payload), text=True, capture_output=True, check=True,
                 ).stdout.strip().split()[0]
                 self.assertEqual(out, expect[name])
+
+    def test_a_recorded_business_exit_is_not_a_second_failure(self):
+        spec = importlib.util.spec_from_file_location("freshness_classify_steps", SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        business = {"jobs": [{"steps": [
+            {"name": "Open or close one alert issue", "conclusion": "success"},
+            {"name": "Fail when the public wall check is not ok", "conclusion": "failure"},
+        ]}]}
+        crashed = {"jobs": [{"steps": [
+            {"name": "Open or close one alert issue", "conclusion": "failure"},
+            {"name": "Fail when the public wall check is not ok", "conclusion": "failure"},
+        ]}]}
+        self.assertTrue(mod.recorded_business_failure(business))
+        self.assertFalse(mod.recorded_business_failure(crashed))
+        self.assertFalse(mod.recorded_business_failure({"jobs": []}))
+        out = subprocess.run(
+            [sys.executable, str(SCRIPT), "--recorded-business-failure"],
+            input="not-json", text=True, capture_output=True, check=True,
+        )
+        self.assertEqual(out.stdout.strip(), "no")
 
     def test_future_stamp_is_not_stale(self):
         self.assertEqual(self.classify("actions", wall(timedelta(minutes=5))), "ok")
