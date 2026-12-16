@@ -44,6 +44,7 @@ type Adapter struct {
 	ProtectedThrough  string // UTC day of the last verified legacy snapshot
 	Unseal            func(string) (string, error)
 	AcceptSubject     func(string) error
+	ObserveQuota      func(string, float64, time.Time)
 	collectionContext context.Context
 }
 

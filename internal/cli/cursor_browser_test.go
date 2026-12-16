@@ -22,10 +22,12 @@ func TestBrowserBridge(t *testing.T) {
 	home := testhome.New(dir)
 	app, _, _ := testApp(nil)
 	app.Now = func() time.Time { return time.Date(2026, 12, 10, 1, 0, 0, 0, time.UTC) }
+	app.Loc = time.UTC
 	app.LookupEnv = func(string) string { return "" }
 	send := func(action, csv string) browserResponse {
 		var in, out bytes.Buffer
-		data, _ := json.Marshal(browserRequest{Action: action, CSV: csv})
+		plan := 60.5
+		data, _ := json.Marshal(browserRequest{Action: action, CSV: csv, Plan: &plan})
 		binary.Write(&in, binary.NativeEndian, uint32(len(data)))
 		in.Write(data)
 		app.Stdin = &in
@@ -94,6 +96,9 @@ func TestBrowserBridge(t *testing.T) {
 		t.Fatal("CSV certified")
 	}
 	lg.Close()
+	if d := app.formatDayDiagnosis(home, "2026-12-02"); !strings.Contains(d, "latest_cursor_plan_percent: 60.50%") || !strings.Contains(d, "zone_subset: source=grok_bot tokens=10") {
+		t.Fatal(d)
+	}
 	if app.cursorDisconnect(home) != ExitOK || send("sync", csv).Status != "off" {
 		t.Fatal("disconnect")
 	}

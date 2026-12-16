@@ -310,13 +310,7 @@ func restoreBoundCursorHistoryForReport(home adapter.Home, res *scan.Result) {
 			break
 		}
 	}
-	if !failed && !res.Offline {
-		for _, root := range res.Roots {
-			if root.ID == "cursor" {
-				return
-			}
-		}
-	}
+
 	for _, e := range res.Events {
 		if e.Source == "cursor" && (e.Derivation == event.DeriveProviderAPI || e.Derivation == event.DeriveRetained) {
 			return
@@ -332,6 +326,9 @@ func restoreBoundCursorHistoryForReport(home adapter.Home, res *scan.Result) {
 	}
 	defer lg.Close()
 	if !lg.BrowserOnly() {
+		if !failed && !res.Offline {
+			return
+		}
 		sub, err := lg.Meta(cursor.AccountSubjectMeta)
 		if err != nil || sub == "" {
 			return
@@ -359,7 +356,9 @@ func restoreBoundCursorHistoryForReport(home adapter.Home, res *scan.Result) {
 		res.Events[i].Reasoning = 0
 	}
 	res.Events = append(res.Events, old...)
-	if res.Offline {
+	if lg.BrowserOnly() {
+		res.Errors = append(res.Errors, "Cursor · 浏览器导出仅计有用量明细的记录，未覆盖的日期未知")
+	} else if res.Offline {
 		res.Errors = append(res.Errors, "Cursor · 当前仅展示明确关联账号的保留历史；离线未查询云端，未知日期不计入")
 	} else {
 		res.Errors = append(res.Errors, "Cursor · 已采用明确关联账号的保留历史；本次云端采集失败，未包含未知日期的新增量")

@@ -23,6 +23,11 @@ const attemptKey = "cursor_foreground_attempt_utc"
 // A scheduled profile scan may have run moments ago while the account
 // window is weeks old. Only the last audited current day advances this clock.
 func cursorDue(lg *ledger.Ledger, now time.Time) bool {
+	if last, err := lg.Meta("cursor_browser_last_sync"); err == nil {
+		if t, err := time.Parse(time.RFC3339, last); err == nil && !t.After(now) && now.Sub(t) < time.Hour {
+			return false
+		}
+	}
 	if last, err := lg.Meta(attemptKey); err == nil {
 		if t, err := time.Parse(time.RFC3339Nano, last); err == nil && !t.After(now) && now.Sub(t) < 15*time.Minute {
 			return false

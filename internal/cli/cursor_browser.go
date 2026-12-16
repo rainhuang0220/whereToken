@@ -104,8 +104,9 @@ func (a *App) cursorBrowser(h adapter.Home, f Flags) int {
 }
 
 type browserRequest struct {
-	Action string `json:"action"`
-	CSV    string `json:"csv"`
+	Action string   `json:"action"`
+	CSV    string   `json:"csv"`
+	Plan   *float64 `json:"plan"`
 }
 type browserResponse struct {
 	Status string `json:"status"`
@@ -113,7 +114,7 @@ type browserResponse struct {
 }
 
 // Chromium starts one native host per sendNativeMessage. Only a bounded CSV
-// is accepted. No URL, path, ledger key or command is controlled by the sender.
+// and optional plan percentage are accepted. No URL, path, ledger key or command is controlled by the sender.
 func (a *App) browserMessage(h adapter.Home, r browserRequest) browserResponse {
 	reply := browserResponse{Status: "off"}
 	if !browserEnabled(h) || a.envOffline() || a.LookupEnv("WHERETOKEN_NO_LEDGER") == "1" {
@@ -161,6 +162,9 @@ func (a *App) browserMessage(h adapter.Home, r browserRequest) browserResponse {
 			reply.Status = "mismatch"
 		}
 		return reply
+	}
+	if r.Plan != nil && *r.Plan >= 0 && *r.Plan <= 100 {
+		_ = lg.SetMeta(cursor.PlanQuotaMeta, fmt.Sprintf("%s %.4f", now.UTC().Format(time.RFC3339), *r.Plan))
 	}
 	if lg.SetMeta("cursor_browser_last_sync", now.UTC().Format(time.RFC3339)) != nil {
 		return reply

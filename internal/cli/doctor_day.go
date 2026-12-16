@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -40,7 +41,11 @@ func (a *App) formatDayDiagnosis(home adapter.Home, day string) string {
 	if err != nil {
 		fmt.Fprintf(&b, "cursor_account: unavailable\n")
 	} else {
-		fmt.Fprintf(&b, "cursor_account: %s\n", accountLabel(subject))
+		label := accountLabel(subject)
+		if lg.BrowserOnly() {
+			label = "browser_export"
+		}
+		fmt.Fprintf(&b, "cursor_account: %s\n", label)
 	}
 	if reason, err := lg.Meta(cursor.LastAttemptMeta); err == nil {
 		switch reason {
@@ -48,6 +53,17 @@ func (a *App) formatDayDiagnosis(home adapter.Home, day string) string {
 			fmt.Fprintln(&b, "cursor_last_fetch: FOREGROUND_REQUIRED (sealed session, stopped locally before network)")
 		case "HTTP_AUTH_REJECTED", cursor.KindOSPermission, cursor.KindTokenRejected, cursor.KindAccountMismatch, cursor.KindUnboundHistory, "OK", "AUTH", "NETWORK", "RATE_LIMIT", "SCHEMA", "COVERAGE", "SOURCE_UNAVAILABLE":
 			fmt.Fprintf(&b, "cursor_last_fetch: %s\n", reason)
+		}
+	}
+	for _, key := range []string{cursor.PlanQuotaMeta, cursor.BotQuotaMeta} {
+		value, err := lg.Meta(key)
+		at, pct, ok := strings.Cut(value, " ")
+		observed, errTime := time.Parse(time.RFC3339, at)
+		used, errPct := strconv.ParseFloat(pct, 64)
+		if err == nil && ok && errTime == nil && errPct == nil && used >= 0 && used <= 100 {
+			fmt.Fprintf(&b, "latest_%s: %.2f%% observed=%s (outside daily token totals)\n", key, used, observed.Format(time.RFC3339))
+		} else {
+			fmt.Fprintf(&b, "latest_%s: unavailable\n", key)
 		}
 	}
 	summary, err := lg.CursorAuditSummary()
@@ -67,15 +83,22 @@ func (a *App) formatDayDiagnosis(home adapter.Home, day string) string {
 	if confirmedCursorHistoryAccount(lg) || lg.BrowserOnly() {
 		if events, ok, err := lg.ChainedRetainedEvents("cursor"); err == nil && ok {
 			var n int
-			var tokens int64
+			var tokens, bot int64
 			for _, e := range events {
 				if e.Provenance != "history_unallocated" && !e.Timestamp.Before(utcStart) && e.Timestamp.Before(utcEnd) {
 					n++
-					tokens += e.Miss + e.CacheRead + e.CacheCreate + e.Output
+					total := e.Miss + e.CacheRead + e.CacheCreate + e.Output
+					tokens += total
+					if cursor.GrokBotModelLabel(e.Model) || strings.HasSuffix(e.Provenance, "_grokbot") {
+						bot += total
+					}
 				}
 			}
 			if n > 0 {
 				fmt.Fprintf(&b, "zone_account: source=cursor status=measured_details rows=%d tokens=%d\n", n, tokens)
+				if bot > 0 {
+					fmt.Fprintf(&b, "zone_subset: source=grok_bot tokens=%d (included in cursor)\n", bot)
+				}
 			}
 		}
 	}

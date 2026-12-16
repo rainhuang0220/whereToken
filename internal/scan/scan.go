@@ -485,6 +485,13 @@ func prepareCursor(home adapter.Home, adapters []adapter.Adapter, lg *ledger.Led
 				}
 			}
 		}
+		if c.AccountOnly && lg != nil && c.ObserveQuota == nil {
+			c.ObserveQuota = func(key string, value float64, stamp time.Time) {
+				if cursorSource != nil && *cursorSource == "cursor" {
+					_ = lg.SetMeta(key, fmt.Sprintf("%s %.4f", stamp.UTC().Format(time.RFC3339), value))
+				}
+			}
+		}
 		if c.AcceptSubject == nil && lg != nil {
 			bound := lg
 			c.AcceptSubject = func(sub string) error {

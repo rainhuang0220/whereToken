@@ -38,7 +38,16 @@ async function sync(clicked = false) {
     if (!res.ok || res.headers.get("content-type")?.includes("html")) throw Error();
     const csv = await res.text();
     if (csv.length > 32*1024*1024 || !csv.split("\n",1)[0].includes("Total Tokens")) throw Error();
-    const result = await chrome.runtime.sendNativeMessage(host, {action:clicked?"connect":"sync", csv});
+    // A quota endpoint failure must never discard a valid usage export.
+    let plan = null;
+    try {
+      const summary = await fetch("https://cursor.com/api/usage-summary", {
+        credentials:"include", redirect:"manual", cache:"no-store", signal:AbortSignal.timeout(3000)
+      });
+      const pct = summary.ok && (await summary.json()).individualUsage?.plan?.totalPercentUsed;
+      if (Number.isFinite(pct) && pct >= 0 && pct <= 100) plan = pct;
+    } catch {}
+    const result = await chrome.runtime.sendNativeMessage(host, {action:clicked?"connect":"sync", csv, plan});
     if (result.status === "ok") {
       await show("✓", "Synced " + new Date().toLocaleString() + " · " + result.added + " new measured rows");
     } else if (result.status === "mismatch") {

@@ -54,7 +54,11 @@ func (a Adapter) fetchAccountUsage(sourceRoot, access, refresh string) ([]event.
 		if subject := JWTSubject(access); subject == "" || JWTSubject(next) != subject {
 			return events, errAccountMismatch
 		}
-		return a.fetchUsageWithToken(sourceRoot, next)
+		events, err = a.fetchUsageWithToken(sourceRoot, next)
+		token = next
+	}
+	if err == nil {
+		a.collectQuota(token)
 	}
 	return events, err
 }

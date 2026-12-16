@@ -63,18 +63,19 @@ printf '%s  %s\n' "$sum" "$asset" > "$work/dist/checksums.txt"
 # accidentally send requests to an unrelated service on a developer machine.
 py -c '
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
-import os, sys
+import sys
+from functools import partial
 from pathlib import Path
 root = Path(sys.argv[1]).resolve()
-os.chdir(root / "dist")
-with ThreadingHTTPServer(("127.0.0.1",0),SimpleHTTPRequestHandler) as server:
+handler = partial(SimpleHTTPRequestHandler, directory=str(root / "dist"))
+with ThreadingHTTPServer(("127.0.0.1",0),handler) as server:
     (root / "port").write_text(str(server.server_port))
     server.timeout = 0.5
-    while root.exists():
+    while (root / "port").exists():
         server.handle_request()
 ' "$work" >"$work/http.log" 2>&1 &
 srv=$!
-trap 'rm -rf "$work"; wait "$srv" || true' EXIT
+trap 'rm -f "$work/port"; wait "$srv" || true; rm -rf "$work"' EXIT
 ready=0
 for _ in 1 2 3 4 5 6 7 8 9 10; do
   port=$(cat "$work/port" 2>/dev/null || true)

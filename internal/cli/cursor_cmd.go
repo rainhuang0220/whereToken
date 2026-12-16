@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/rainhuang0220/whereToken/internal/adapter"
 	"github.com/rainhuang0220/whereToken/internal/adapter/cursor"
@@ -55,6 +56,23 @@ func (a *App) cursorStatus(home adapter.Home) int {
 		on = "on"
 	}
 	fmt.Fprintf(a.Stdout, "cursor connect: %s\n", on)
+	if browserEnabled(home) {
+		fmt.Fprintln(a.Stdout, "browser: enabled (click the extension to start)")
+		if path, err := ledger.PathFor(home); err == nil {
+			if lg, err := ledger.OpenReadOnly(path); err == nil {
+				defer lg.Close()
+				last, _ := lg.Meta("cursor_browser_last_sync")
+				if stamp, err := time.Parse(time.RFC3339, last); err == nil {
+					fmt.Fprintf(a.Stdout, "browser last sync: %s (partial)\n", stamp.Format(time.RFC3339))
+				} else {
+					fmt.Fprintln(a.Stdout, "browser last sync: unavailable")
+				}
+			}
+		}
+		if on == "off" {
+			return ExitOK
+		}
+	}
 	fmt.Fprintf(a.Stdout, "session: %s\n", cursor.StoredSessionKind(home))
 	if on == "off" && cursor.StoredSessionKind(home) == "sealed" {
 		fmt.Fprintln(a.Stdout, "账号用量不可用：Cursor 把会话封存在系统密钥中，本程序不读取该密钥")
