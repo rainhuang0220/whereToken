@@ -2,7 +2,7 @@ module github.com/rainhuang0220/whereToken
 
 go 1.25.0
 
-toolchain go1.26.11
+toolchain go1.26.12
 
 require (
 	github.com/ebitengine/purego v0.8.4

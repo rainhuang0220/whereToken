@@ -6,7 +6,7 @@
 - Correct verified duplicate Grok resume records with reversible ledger revisions.
 - Read Qoder project usage and native Credits, and include committed OpenCode WAL rows and database overrides.
 - Fail clearly on release download errors and test upgrades from 0.7.21.
-
+- Build with Go 1.26.12 for standard library HTTP security fixes. Keep report renders reusable when a heatmap tooltip is visible.
 
 ## 0.7.21 — 2026-12-02 (Alpha)
 
