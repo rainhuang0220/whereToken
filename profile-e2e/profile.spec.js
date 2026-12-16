@@ -1512,6 +1512,11 @@ test("revisiting a report reuses its exact ink and stock within bounded caches",
   // document and the drawing buffer retain their integer dimensions.
   const clip = await page.locator("#wt-paper-stock").boundingBox();
   expect(Math.abs(clip.height - seven.sheetCssHeight)).toBeLessThan(1);
+  // A user may hover over a day between visits. The tooltip never prints.
+  await page.locator("#tip").evaluate(tip => {
+    tip.style.left = "71.25px";
+    tip.textContent = "Different transient hover";
+  });
   const revisited = await choose("All");
   expect(revisited.inkReused).toBe(true);
   expect(revisited.stockReused).toBe(true);
