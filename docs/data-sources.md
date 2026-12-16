@@ -262,11 +262,15 @@ events. Sibling trajectory + JSONL is not added together.
 
 ---
 
+## Qoder
+
+Read only `~/.qoder/projects/<project>/*.jsonl` and `<project>/<session>/subagents/*.jsonl`. Assistant records must have a timestamp, session ID and a usage request ID. Deduplicate by the latter. Billable releases may publish positive Credits and all-zero token placeholders. Show those as requests and local Credits with unavailable tokens. Do not convert the credit balance or context ratio to tokens. Ignore prompt content and request anchors.
+
 ## OpenCode
 
 ### Location
 
-`~/.local/share/opencode/opencode.db` or `opencode-stable.db` (XDG data). `~/.opencode` and `~/.config/opencode` are not ledgers.
+Use `OPENCODE_DB` when explicitly set, resolving relative names inside the tool's data folder. Otherwise check `~/.local/share/opencode/opencode.db` and the stable, beta, dev, nightly, preview and canary channel variants (XDG data). Read committed WAL transactions and reparse while a WAL is active. An isolated whereToken home ignores the environment override. `~/.opencode` and `~/.config/opencode` are not ledgers.
 
 Open SQLite read-only. Do not read `account` / `control_account` / `credential`.
 
@@ -520,7 +524,7 @@ bodies. Official leftover `consolidateTokenUsage` only sums
 
 The rebuilt **Kilo CLI 1.x** ledger is `~/.local/share/kilo/kilo.db`
 (`KILO_DB` override). Same `message.data.tokens` shape as OpenCode.
-OpenCode still only reads `opencode.db` — do not point it at `kilo/`.
+Keep Kilo and OpenCode database paths separate.
 Skip `auth.json` and credential tables.
 
 ### Token mapping

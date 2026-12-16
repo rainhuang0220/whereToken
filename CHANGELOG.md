@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.7.22 — 2026-12-16 (Alpha)
+
+- Add optional [Cursor browser export sync](docs/reliability.md#cursor-recovery), foreground recovery, offline CSV checks and per-day diagnostics. Sealed desktop sessions remain foreground only.
+- Correct verified duplicate Grok resume records with reversible ledger revisions.
+- Read Qoder project usage and native Credits, and include committed OpenCode WAL rows and database overrides.
+- Fail clearly on release download errors and test upgrades from 0.7.21.
+
+
 ## 0.7.21 — 2026-12-02 (Alpha)
 
 - Publish a public activity wall when a measured day changes from unknown or empty to active, including a first token below the 0.01M / 0.01B usage gate. Same-day growth of a day that is already lit still waits for that gate. The midnight merge window is unchanged. A lower total still requires an audited correction. The verified activity baseline comes from the verified snapshot, or from its preview when the stored projection has moved. A newer candidate is not recorded as that baseline.

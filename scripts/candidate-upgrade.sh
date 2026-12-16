@@ -1,5 +1,5 @@
 #!/bin/bash
-# Exercise wheretoken update from the published v0.7.19 binary to a
+# Exercise wheretoken update from the published v0.7.21 binary to a
 # locally built candidate. Does not tag, publish, or touch a Homebrew Cellar.
 # WHERETOKEN_HOME is an empty temp directory so macOS refresh rebootstrap
 # does not rewrite the owner's LaunchAgent.
@@ -30,8 +30,8 @@ else
   asset="wheretoken_${goos}_${goarch}.tar.gz"
   binname=wheretoken
 fi
-old_ver=0.7.19
-ver=0.7.20-rc.1
+old_ver=0.7.21
+ver=0.7.22-rc.1
 old_url="https://github.com/rainhuang0220/whereToken/releases/download/v${old_ver}/${asset}"
 
 py() {
@@ -59,13 +59,26 @@ fi
 sum=$(openssl dgst -sha256 "$work/dist/${asset}" | awk '{print $NF}')
 printf '%s  %s\n' "$sum" "$asset" > "$work/dist/checksums.txt"
 
-port=18765
-py -m http.server "$port" --bind 127.0.0.1 --directory "$work/dist" >"$work/http.log" 2>&1 &
+# Bind an ephemeral local port before advertising it. A fixed port could
+# accidentally send requests to an unrelated service on a developer machine.
+py -c '
+from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
+import os, sys
+from pathlib import Path
+root = Path(sys.argv[1]).resolve()
+os.chdir(root / "dist")
+with ThreadingHTTPServer(("127.0.0.1",0),SimpleHTTPRequestHandler) as server:
+    (root / "port").write_text(str(server.server_port))
+    server.timeout = 0.5
+    while root.exists():
+        server.handle_request()
+' "$work" >"$work/http.log" 2>&1 &
 srv=$!
-trap 'kill "$srv" 2>/dev/null || true; rm -rf "$work"' EXIT
+trap 'rm -rf "$work"; wait "$srv" || true' EXIT
 ready=0
 for _ in 1 2 3 4 5 6 7 8 9 10; do
-  if curl -fsS "http://127.0.0.1:${port}/checksums.txt" >/dev/null; then
+  port=$(cat "$work/port" 2>/dev/null || true)
+  if [[ "$port" =~ ^[0-9]+$ ]] && curl -fsS "http://127.0.0.1:${port}/checksums.txt" >/dev/null; then
     ready=1
     break
   fi

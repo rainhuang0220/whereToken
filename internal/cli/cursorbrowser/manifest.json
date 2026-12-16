@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "whereToken • Cursor usage",
+  "description": "Sync metered Cursor dashboard exports to the local whereToken ledger. Click to connect.",
+  "version": "0.7.22",
+  "minimum_chrome_version": "120",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAoUfHC9m/sIsFzRXkjFEhvpKv7YSbCkTCXCp4D+/4C/FRROf6JESVnGCt7kxYEUeDIhMaYMoaeY2W9pJS1+Qq4Qop1olD4hq+NsbhVXE3b33ivycPSx8xr/Q00BRmkAl3tw6nc6Sg+0/HnWy1f6sMKKHOknMbt6bVv4lXsv+8qZrZ4RnertWJR5sx50nfmKiCxzqn66x6HdRQASl6bcdN+H5OHTCNVGzeqLRmX3unIU+mFg/rxJ3WrG28DkfSFJpIpJ7GQ5fPlqtUhMdm598OWNW+u3UlCPSOAqr6wqw+0uGDiUfDc8m7mrn1lEfH1ZYrRI9jnawH0LB+HJQ6tEwSfwIDAQAB",
+  "permissions": ["alarms", "nativeMessaging", "storage"],
+  "host_permissions": ["https://cursor.com/*"],
+  "background": {"service_worker": "worker.js"},
+  "action": {"default_title": "Connect Cursor usage to whereToken"}
+}

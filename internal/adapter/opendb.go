@@ -1,8 +1,11 @@
 package adapter
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/rainhuang0220/whereToken/internal/event"
@@ -25,27 +28,31 @@ func ParseOpenDB(source, path string, root SourceRoot) ([]event.UsageEvent, []ev
 }
 
 func scanOpenDB(source, path string, root SourceRoot, emit func(event.UsageEvent), emitTurn func(event.TurnEvent)) error {
-	db, err := OpenRO(path)
+	// immutable=1 ignores uncheckpointed commits in an active WAL.
+	db, err := sql.Open("sqlite", SQLiteURI(path, "mode=ro&_pragma=busy_timeout(2000)"))
 	if err != nil {
-		return err
+		return errors.New("message ledger unavailable")
 	}
 	defer db.Close()
 
 	rows, err := db.Query(`SELECT session_id, data FROM message`)
 	if err != nil {
-		return err
+		return errors.New("message ledger unavailable")
 	}
 	defer rows.Close()
 	i := 0
 	for rows.Next() {
 		var sessionID, raw string
 		if err := rows.Scan(&sessionID, &raw); err != nil {
-			return err
+			return errors.New("message ledger unavailable")
 		}
 		i++
 		handleOpenDBRow(source, raw, sessionID, path, i, root, emit, emitTurn)
 	}
-	return rows.Err()
+	if rows.Err() != nil {
+		return errors.New("message scan incomplete")
+	}
+	return nil
 }
 
 type openDBMsg struct {
@@ -81,12 +88,22 @@ func handleOpenDBRow(source, raw, sessionID, path string, seq int, root SourceRo
 	if m.Tokens == nil {
 		return
 	}
+	if m.Role != "assistant" {
+		return
+	}
+	var total int64
+	for _, n := range []int64{m.Tokens.Input, m.Tokens.Output, m.Tokens.Reasoning, m.Tokens.Cache.Read, m.Tokens.Cache.Write} {
+		if n < 0 || n > math.MaxInt64-total {
+			return
+		}
+		total += n
+	}
 	out := m.Tokens.Output + m.Tokens.Reasoning
 	emit(event.UsageEvent{
-		Source:      source,
-		Vendor:      vendor.Lookup(m.ModelID, m.ProviderID),
-		SourceRoot:  root.Path,
-		RequestID:   fmt.Sprintf("%s:%d", path, seq),
+		Source: source,
+		Vendor: vendor.Lookup(m.ModelID, m.ProviderID),
+
+		RequestID:   fmt.Sprintf("%s\x1f%d", sessionID, seq),
 		SessionID:   sessionID,
 		Model:       m.ModelID,
 		Provider:    m.ProviderID,

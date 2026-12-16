@@ -14,6 +14,7 @@ USAGE
   wheretoken [flags] uninstall   remove this binary
   wheretoken [flags] community [status|on|off|serve]
   wheretoken [flags] cursor [status|connect|disconnect]
+  wheretoken cursor browser             register optional browser export sync
   wheretoken cursor collect             collect linked usage in this terminal
   wheretoken cursor watch               retry and collect hourly in the foreground
   wheretoken cursor check < usage.csv    preview matching account rows offline
@@ -79,10 +80,10 @@ FLAGS
   --from DATE          inclusive start (YYYY-MM-DD or RFC3339, local timezone)
   --to DATE            inclusive end date (YYYY-MM-DD or RFC3339, local timezone)
   --date DATE          doctor: explain one local day; a hole is not printed as zero
-  --tool NAME          slice by tool (claude, kimi, grok, minimax, openclaw, opencode, codex, cursor, trae, gemini, qwen, cline, roo, kilo, zcode)
+  --tool NAME          slice by tool (claude, kimi, grok, minimax, openclaw, opencode, codex, cursor, trae, gemini, qoder, qwen, cline, roo, kilo, zcode)
   --vendor NAME        slice by vendor (anthropic, moonshot, minimax, xai, …)
   --model NAME         slice by model id (user turns are per-tool, so that KPI is —)
-  --claude --kimi --grok --minimax --openclaw --codex --opencode --cursor --trae
+  --claude --kimi --grok --minimax --openclaw --codex --opencode --qoder --cursor --trae
                        same as --tool=that-id
   --json               JSON on stdout (schema 1; docs/cli-json.schema.json). scan is a different dump
   --ascii              ASCII box drawing (also auto on old Windows consoles)

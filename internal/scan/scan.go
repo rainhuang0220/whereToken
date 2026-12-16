@@ -23,6 +23,7 @@ import (
 	"github.com/rainhuang0220/whereToken/internal/adapter/minimax"
 	"github.com/rainhuang0220/whereToken/internal/adapter/openclaw"
 	"github.com/rainhuang0220/whereToken/internal/adapter/opencode"
+	"github.com/rainhuang0220/whereToken/internal/adapter/qoder"
 	"github.com/rainhuang0220/whereToken/internal/adapter/qwen"
 	"github.com/rainhuang0220/whereToken/internal/adapter/roo"
 	"github.com/rainhuang0220/whereToken/internal/adapter/testhome"
@@ -117,7 +118,7 @@ func Adapters(offline bool) []adapter.Adapter {
 		cursor.Adapter{Offline: offline},
 		trae.Adapter{Offline: offline},
 		gemini.Adapter{},
-		qwen.Adapter{},
+		qoder.Adapter{}, qwen.Adapter{},
 		cline.Adapter{},
 		roo.Adapter{},
 		kilo.Adapter{},

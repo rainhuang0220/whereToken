@@ -275,7 +275,7 @@ func checkPort(port int) error {
 	return nil
 }
 
-var shorthandIDs = []string{"claude", "kimi", "grok", "minimax", "openclaw", "codex", "opencode", "trae", "cursor"}
+var shorthandIDs = []string{"claude", "kimi", "grok", "minimax", "openclaw", "codex", "opencode", "trae", "cursor", "qoder"}
 
 type toolFlags struct {
 	tool, vendor, model string
@@ -474,7 +474,7 @@ func applyCommandWord(f *Flags, word string) bool {
 func finishCursor(f *Flags, extra []string) (Flags, error) {
 	if f.CursorAction == "" && len(extra) > 0 && !strings.HasPrefix(extra[0], "-") {
 		switch extra[0] {
-		case "status", "connect", "disconnect", "backfill", "import", "check", "collect", "watch":
+		case "status", "connect", "disconnect", "browser", "backfill", "import", "check", "collect", "watch":
 			f.CursorAction = extra[0]
 			extra = extra[1:]
 		default:

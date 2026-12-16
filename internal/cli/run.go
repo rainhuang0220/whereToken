@@ -124,6 +124,9 @@ func (a *App) Run() int {
 		a.PortraitSeed = profile.IdentityFor
 	}
 
+	if len(a.Args) > 0 && a.Args[0] == browserOrigin {
+		return a.runNativeBrowser(a.resolveHome(""))
+	}
 	flags, err := Parse(a.Args)
 	if err != nil {
 		fmt.Fprintln(a.Stderr, err.Error())
@@ -308,7 +311,11 @@ func restoreBoundCursorHistoryForReport(home adapter.Home, res *scan.Result) {
 		}
 	}
 	if !failed && !res.Offline {
-		return
+		for _, root := range res.Roots {
+			if root.ID == "cursor" {
+				return
+			}
+		}
 	}
 	for _, e := range res.Events {
 		if e.Source == "cursor" && (e.Derivation == event.DeriveProviderAPI || e.Derivation == event.DeriveRetained) {
@@ -324,13 +331,15 @@ func restoreBoundCursorHistoryForReport(home adapter.Home, res *scan.Result) {
 		return
 	}
 	defer lg.Close()
-	sub, err := lg.Meta(cursor.AccountSubjectMeta)
-	if err != nil || sub == "" {
-		return
-	}
-	decision, err := lg.Meta(cursor.HistoryDecisionMeta)
-	if err != nil || decision != cursor.HistoryConfirmed {
-		return
+	if !lg.BrowserOnly() {
+		sub, err := lg.Meta(cursor.AccountSubjectMeta)
+		if err != nil || sub == "" {
+			return
+		}
+		decision, err := lg.Meta(cursor.HistoryDecisionMeta)
+		if err != nil || decision != cursor.HistoryConfirmed {
+			return
+		}
 	}
 	old, ok, err := lg.ChainedRetainedEvents("cursor")
 	if err != nil || !ok {

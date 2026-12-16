@@ -135,6 +135,13 @@ Rollback of the host is the previous release directory. Do not delete ledger row
 
 ## Cursor recovery
 
+For optional browser sync run `wheretoken cursor browser`. The command registers a per-user native host for Chrome, Chromium and Edge (Chrome and Edge on Windows) and prints a directory. In the browser extensions manager, enable developer mode and load that directory as an unpacked extension. Check the Cursor account in the browser and click the whereToken extension. A signed-out browser opens the login page. Click again after signing in. No browser store package or publisher secret is required.
+
+The extension requests host access on cursor.com, alarms, local settings and native messaging. It only requests the personal dashboard CSV. It has no cookie API, content scripts, local HTTP listener or persistent usage storage. The browser manages its own sign-in. The extension checks for consent before each fetch, syncs hourly and catches up on browser startup over a rolling 31 UTC dates. A closed browser cannot run alarms. A badge indicates login or reconciliation problems. A provider change can break this private endpoint. It does not refresh expired desktop credentials.
+
+An explicit first click can start an independent CSV history on an empty ledger. Existing histories still require safe overlap. No inferred ownership, public submission or automatic account switching. To stop, run `wheretoken cursor disconnect` and remove the extension. Re-run browser setup after moving the executable or upgrading the extension. Standard tools work without this optional integration.
+
+
 Use `wheretoken doctor --date YYYY-MM-DD` to read the ledger without fetching credentials or scanning. Compare the local date with both overlapping UTC days. An open end, an absent window and a verified quiet day have different meanings. The latest fetch reason describes the last recorded attempt, independently of the date requested. FOREGROUND_REQUIRED means local policy prevented opening a sealed session. HTTP_AUTH_REJECTED means an authentication error response. Neither proves expiry.
 
 Run `wheretoken cursor connect` in the foreground to opt in. On an empty ledger this associates the new measurements with the account. Legacy unbound history requires a separate answer. With macOS cached reports enabled, a normal interactive report can attempt a bounded foreground account refresh when today's UTC audit is over an hour old or missing. Failures have a 15-minute cooldown. Redirected input, offline mode and JSON output disable that shortcut. The scheduled watcher still cannot open a sealed session.

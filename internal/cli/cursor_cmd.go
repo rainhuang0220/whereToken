@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 
@@ -21,6 +22,8 @@ import (
 
 func (a *App) runCursor(flags Flags, home adapter.Home) int {
 	switch flags.CursorAction {
+	case "browser":
+		return a.cursorBrowser(home, flags)
 	case "connect":
 		if a.wantOffline(flags) {
 			fmt.Fprintln(a.Stderr, "cursor connect requires network access")
@@ -60,6 +63,10 @@ func (a *App) cursorStatus(home adapter.Home) int {
 }
 
 func (a *App) cursorDisconnect(home adapter.Home) int {
+	if err := os.Remove(filepath.Join(browserDir(home), "enabled")); err != nil && !os.IsNotExist(err) {
+		fmt.Fprintln(a.Stderr, "cursor browser: disconnect failed")
+		return ExitFail
+	}
 	if err := cursor.RemoveConsent(cursor.ConsentPath(home)); err != nil {
 		fmt.Fprintln(a.Stderr, err.Error())
 		return ExitFail

@@ -59,7 +59,12 @@ func (a *App) formatDayDiagnosis(home adapter.Home, day string) string {
 	}
 	// Reconstruct the local day from timestamped details. UTC-only
 	// snapshots have a synthetic noon timestamp and cannot prove a local day.
-	if confirmedCursorHistoryAccount(lg) {
+	if last, err := lg.Meta("cursor_browser_last_sync"); err == nil {
+		if stamp, err := time.Parse(time.RFC3339, last); err == nil {
+			fmt.Fprintf(&b, "cursor_browser_sync: %s (partial)\n", stamp.Format(time.RFC3339))
+		}
+	}
+	if confirmedCursorHistoryAccount(lg) || lg.BrowserOnly() {
 		if events, ok, err := lg.ChainedRetainedEvents("cursor"); err == nil && ok {
 			var n int
 			var tokens int64

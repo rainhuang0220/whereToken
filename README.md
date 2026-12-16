@@ -10,7 +10,7 @@
 
 <p align="center">
   Track token usage across Claude Code, Kimi Code, Codex, Cursor,<br>
-  OpenCode, Grok CLI, Trae, and other supported tools.
+  OpenCode, Qoder, Grok CLI, Trae, and other supported tools.
 </p>
 
 <p align="center">
@@ -228,6 +228,7 @@ whereToken reads usage information from data made available by supported coding 
 | MiniMax Agent | Full | Not required |
 | OpenClaw | Full | Not required |
 | Gemini CLI | Full | Not required |
+| Qoder | Partial, reported token counters or local Credits | Not required |
 | Qwen Code | Full | Not required |
 | Cline | Full | Not required |
 | Roo Code | Full | Not required |
@@ -235,6 +236,8 @@ whereToken reads usage information from data made available by supported coding 
 | ZCode (Z.ai ADE) | Full | Not required |
 | Cursor | Partial; fresh account tokens can be blocked by upstream API | Local requests require no login; sealed account token requires `cursor connect` |
 | Trae / Trae CN / TRAE SOLO | Partial | Required |
+
+[Cursor browser sync](docs/reliability.md#cursor-recovery) is optional. Run `wheretoken cursor browser` for setup. It syncs personal usage exports while Chrome or Edge is running without copying login tokens. Check a gap with `wheretoken doctor --date YYYY-MM-DD`. Qoder Credits are shown separately when actual token fields are unavailable.
 
 Cursor account tokens need a session Cursor has already stored. A plaintext JWT is used directly. A `cursor-safe-storage` envelope stays unread until `wheretoken cursor connect`. That command records the choice and asks the operating system once: macOS through Security.framework in this process. Windows sealed unwrap uses the account DPAPI secret Cursor already stored and is experimental, not full support, because a real Windows login has not been accepted. A sealed macOS session can be collected in the foreground after system approval. The unattended watcher reports `AUTH_REQUIRED` for a sealed session. macOS can ask again after an upgrade or restart. Linux sealed sessions stay unavailable. Disconnect deletes the choice and stops later reads. It does not remove an allow the operating system already remembered. A Cursor observation stored before an account subject was recorded is not claimed by the first account that connects. In a terminal, `cursor connect` shows the historical total, dates, and recorded days, and it says when that snapshot is not enough to prove the association. `yes` binds the account and continues the filtered collection. `no` keeps the old history separate. A normal scan does not claim it. The install does not create a certificate and does not grant a helper broad access to Cursor's secret. Zero-config Cursor collection is local requests and turns. A complete account token total exists only after a full filtered observation. Rereading `state.vscdb` from the start is the file index mode `full`. A retained observation keeps the earlier account measurement on its own window, separate from local `tokenCount`. Encrypted Trae storage is reported, not decrypted. Cline, Roo Code, and leftover Kilo Code VS Code tasks are read from `ui_messages.json` metrics only; settings and transcripts are skipped.
 

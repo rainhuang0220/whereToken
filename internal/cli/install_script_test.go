@@ -45,6 +45,9 @@ func TestInstallScriptMentionsReleaseAssets(t *testing.T) {
 			t.Errorf("install.sh missing %q", want)
 		}
 	}
+	if strings.Contains(s, "go install") || strings.Contains(s, "go_fallback") {
+		t.Fatal("failed releases must not run Go")
+	}
 	if strings.Contains(s, "GOPATH") || strings.Contains(s, "go env GOPATH") {
 		t.Fatal("install.sh must not print a GOPATH lecture")
 	}

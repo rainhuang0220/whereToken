@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install wheretoken from GitHub Releases. No Go required.
+# Install binaries from https://github.com/rainhuang0220/whereToken/releases. No Go required.
 #   curl -fsSL https://raw.githubusercontent.com/rainhuang0220/whereToken/main/scripts/install.sh | bash
 # Optional: PREFIX=$HOME/.local WHERETOKEN_VERSION=0.1.0 bash scripts/install.sh
 set -euo pipefail
@@ -107,40 +107,22 @@ finish() {
   if ! path_has "$BIN_DIR"; then
     remember_path "$BIN_DIR"
   fi
-  ver=$("${BIN_DIR}/wheretoken" --version 2>/dev/null || true)
+  ver=$("${BIN_DIR}/wheretoken" --version) || { echo "wheretoken: installed binary did not start" >&2; exit 1; }
   if [ -n "$ver" ]; then
     echo "wheretoken: installed ${ver}" >&2
   else
-    echo "wheretoken: installed" >&2
-  fi
-  echo "${BIN_DIR}/wheretoken" >&2
-}
-
-go_fallback() {
-  if ! command -v go >/dev/null 2>&1; then
-    echo "wheretoken: download failed (${url})" >&2
+    echo "wheretoken: version unavailable" >&2
     exit 1
   fi
-  echo "wheretoken: no GitHub Release; installing with go install" >&2
-  mkdir -p "$BIN_DIR"
-  local ref=latest
-  if [ -n "$version" ]; then
-    ref="v${version}"
-  fi
-  GOBIN="$BIN_DIR" go install "github.com/rainhuang0220/whereToken/cmd/wheretoken@${ref}"
-  finish
-  exit 0
+  echo "${BIN_DIR}/wheretoken" >&2
 }
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 echo "wheretoken: downloading ${url}" >&2
 if ! curl -fsSL -A wheretoken-install -o "$tmp/$asset" "$url"; then
-  if [ -n "${WHERETOKEN_RELEASE_URL:-}" ]; then
-    echo "wheretoken: download failed" >&2
-    exit 1
-  fi
-  go_fallback
+  echo "wheretoken: download failed" >&2
+  exit 1
 fi
 if ! curl -fsSL -A wheretoken-install -o "$tmp/checksums.txt" "$sums_url"; then
   echo "wheretoken: no checksums.txt; refusing to install" >&2

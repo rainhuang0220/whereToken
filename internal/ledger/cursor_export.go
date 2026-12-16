@@ -26,6 +26,23 @@ var ErrExportInvalid = errors.New("cursor export has invalid or ambiguous measur
 // account/request IDs, so require exact prior rows down to the millisecond,
 // model and each meter. Never merge two partial versions of one UTC day.
 func (l *Ledger) ImportCursorExport(events []event.UsageEvent, now time.Time, apply bool) (ExportResult, error) {
+	return l.importCursorExport(events, now, apply, false)
+}
+
+// BrowserOnly identifies an explicit initial import on an empty installation.
+// It never invents a provider account ID or binds pre-existing usage.
+func (l *Ledger) BrowserOnly() bool {
+	mode, err := l.Meta("cursor_browser_initial")
+	if err != nil || mode != "yes" {
+		return false
+	}
+	subject, err := l.Meta(cursorSubjectKey)
+	return err == nil && subject == ""
+}
+func (l *Ledger) ImportBrowserExport(events []event.UsageEvent, now time.Time, clicked bool) (ExportResult, error) {
+	return l.importCursorExport(events, now, true, clicked)
+}
+func (l *Ledger) importCursorExport(events []event.UsageEvent, now time.Time, apply, clicked bool) (ExportResult, error) {
 	var result ExportResult
 	var total int64
 	timestamps := map[int64]bool{}
@@ -59,6 +76,21 @@ func (l *Ledger) ImportCursorExport(events []event.UsageEvent, now time.Time, ap
  WHERE s.key='cursor_account_subject' AND s.value<>'' AND d.key='cursor_history_decision_subject'
  AND (SELECT value FROM meta WHERE key='cursor_history_decision')='confirmed')`).Scan(&linked); err != nil {
 		return result, err
+	}
+	initial := false
+	if !linked {
+		var browser, empty bool
+		if err := tx.QueryRow(`SELECT
+ EXISTS(SELECT 1 FROM meta WHERE key='cursor_browser_initial' AND value='yes'),
+ NOT EXISTS(SELECT 1 FROM api_observations WHERE source='cursor')`).Scan(&browser, &empty); err != nil {
+			return result, err
+		}
+		var unbound bool
+		if err := tx.QueryRow(`SELECT NOT EXISTS(SELECT 1 FROM meta WHERE key IN ('cursor_account_subject','cursor_history_decision','cursor_history_decision_subject','cursor_history_account_hint') AND value<>'')`).Scan(&unbound); err != nil {
+			return result, err
+		}
+		initial = clicked && unbound && empty && !browser
+		linked = initial || (browser && unbound && !empty)
 	}
 	if !linked {
 		return result, ErrExportMismatch
@@ -128,13 +160,18 @@ func (l *Ledger) ImportCursorExport(events []event.UsageEvent, now time.Time, ap
 		pending = append(pending, d)
 		result.Added += added
 	}
-	if result.Matched < 3 {
+	if !initial && result.Matched < 3 {
 		return ExportResult{}, ErrExportMismatch
 	}
 	result.Through = days[len(days)-1].Day
 	result.Days = len(pending)
 	if !apply || len(pending) == 0 {
 		return result, nil
+	}
+	if initial {
+		if err := putMetaTx(tx, "cursor_browser_initial", "yes"); err != nil {
+			return ExportResult{}, err
+		}
 	}
 	for _, d := range pending {
 		one := []dayComp{d}
