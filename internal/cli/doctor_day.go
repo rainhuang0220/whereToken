@@ -26,6 +26,10 @@ func (a *App) formatDayDiagnosis(home adapter.Home, day string) string {
 	fmt.Fprintf(&b, "date: %s\n", day)
 	fmt.Fprintf(&b, "zone: %s\n", loc.String())
 	fmt.Fprintf(&b, "utc: %s .. %s\n", utcStart.Format(time.RFC3339), utcEnd.Add(-time.Second).Format(time.RFC3339))
+	if browserEnabled(home) {
+		code, stamp := readBrowserAttempt(home)
+		fmt.Fprintf(&b, "cursor_browser_attempt: %s observed=%s\n", code, showTime(stamp))
+	}
 	path, err := ledger.PathFor(home)
 	if err != nil {
 		fmt.Fprintf(&b, "ledger: unavailable\n\n")
@@ -106,7 +110,7 @@ func (a *App) formatDayDiagnosis(home adapter.Home, day string) string {
 	if err != nil {
 		fmt.Fprintf(&b, "local: unavailable\n")
 	} else if len(facts) == 0 {
-		fmt.Fprintf(&b, "local: no measured facts in this zone day\n")
+		fmt.Fprintf(&b, "local: no measured facts in this zone day tokens=unavailable\n")
 	} else {
 		for _, fact := range facts {
 			fmt.Fprintf(&b, "local: source=%s status=measured events=%d tokens=%d\n", fact.Source, fact.Events, fact.Tokens)

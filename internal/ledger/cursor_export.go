@@ -26,7 +26,7 @@ var ErrExportInvalid = errors.New("cursor export has invalid or ambiguous measur
 // account/request IDs, so require exact prior rows down to the millisecond,
 // model and each meter. Never merge two partial versions of one UTC day.
 func (l *Ledger) ImportCursorExport(events []event.UsageEvent, now time.Time, apply bool) (ExportResult, error) {
-	return l.importCursorExport(events, now, apply, false)
+	return l.importCursorExport(events, now, apply, false, false)
 }
 
 // BrowserOnly identifies an explicit initial import on an empty installation.
@@ -40,9 +40,9 @@ func (l *Ledger) BrowserOnly() bool {
 	return err == nil && subject == ""
 }
 func (l *Ledger) ImportBrowserExport(events []event.UsageEvent, now time.Time, clicked bool) (ExportResult, error) {
-	return l.importCursorExport(events, now, true, clicked)
+	return l.importCursorExport(events, now, true, clicked, true)
 }
-func (l *Ledger) importCursorExport(events []event.UsageEvent, now time.Time, apply, clicked bool) (ExportResult, error) {
+func (l *Ledger) importCursorExport(events []event.UsageEvent, now time.Time, apply, clicked, fromBrowser bool) (ExportResult, error) {
 	var result ExportResult
 	var total int64
 	timestamps := map[int64]bool{}
@@ -77,7 +77,7 @@ func (l *Ledger) importCursorExport(events []event.UsageEvent, now time.Time, ap
  AND (SELECT value FROM meta WHERE key='cursor_history_decision')='confirmed')`).Scan(&linked); err != nil {
 		return result, err
 	}
-	initial := false
+	initial, isolated := false, false
 	if !linked {
 		var browser, empty bool
 		if err := tx.QueryRow(`SELECT
@@ -90,7 +90,8 @@ func (l *Ledger) importCursorExport(events []event.UsageEvent, now time.Time, ap
 			return result, err
 		}
 		initial = clicked && unbound && empty && !browser
-		linked = initial || (browser && unbound && !empty)
+		isolated = browser && unbound && !empty
+		linked = initial || isolated
 	}
 	if !linked {
 		return result, ErrExportMismatch
@@ -161,7 +162,23 @@ func (l *Ledger) importCursorExport(events []event.UsageEvent, now time.Time, ap
 		result.Added += added
 	}
 	if !initial && result.Matched < 3 {
-		return ExportResult{}, ErrExportMismatch
+		// A brand new, isolated browser ledger may contain only one or two
+		// readings. Only a single snapshot reproducing *every* old reading
+		// can replace that provisional view. Never splice fragmentary
+		// histories, use this for manual imports, or claim an API account.
+		if !fromBrowser || !isolated || result.Matched == 0 {
+			return ExportResult{}, ErrExportMismatch
+		}
+		var recorded int
+		var foreign bool
+		if err := tx.QueryRow(`SELECT
+            (SELECT count(DISTINCT ts) FROM api_observation_details WHERE source='cursor'),
+            EXISTS(SELECT 1 FROM api_observations WHERE source='cursor' AND origin!='dashboard_csv')`).Scan(&recorded, &foreign); err != nil {
+			return ExportResult{}, err
+		}
+		if foreign || recorded != result.Matched {
+			return ExportResult{}, ErrExportMismatch
+		}
 	}
 	result.Through = days[len(days)-1].Day
 	result.Days = len(pending)
@@ -181,4 +198,20 @@ func (l *Ledger) importCursorExport(events []event.UsageEvent, now time.Time, ap
 		}
 	}
 	return result, tx.Commit()
+}
+
+// BrowserOverlapDay is a fetch hint only. Multiple revisions of the same
+// reading must never satisfy the three-distinct-timestamps rule.
+func (l *Ledger) BrowserOverlapDay() (string, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var nanos sql.NullInt64
+	err := l.db.QueryRow(`SELECT min(ts) FROM (
+   SELECT DISTINCT ts FROM api_observation_details
+   WHERE source='cursor' AND ts>0 ORDER BY ts DESC LIMIT 3
+ )`).Scan(&nanos)
+	if err != nil || !nanos.Valid {
+		return "", err
+	}
+	return time.Unix(0, nanos.Int64).UTC().Format(time.DateOnly), nil
 }

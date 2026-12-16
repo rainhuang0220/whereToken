@@ -12,9 +12,10 @@ import (
 const collectionDay = "2006-01-02"
 
 type collectionRun struct {
-	at     time.Time
-	now    func() time.Time
-	checks []publicprofile.SourceCheck
+	local, failed bool
+	at            time.Time
+	now           func() time.Time
+	checks        []publicprofile.SourceCheck
 }
 
 func (r *collectionRun) add(id string, roots int, category string) {
@@ -211,6 +212,7 @@ func (r *collectionRun) ledgerFailure() {
 	if r == nil {
 		return
 	}
+	r.failed = true
 	for i := range r.checks {
 		check := &r.checks[i]
 		if check.Category == "" {

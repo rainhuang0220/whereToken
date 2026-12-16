@@ -17,6 +17,7 @@ import (
 const (
 	CommandReport     = "report"
 	CommandServe      = "serve"
+	CommandCollect    = "collect"
 	CommandScan       = "scan"
 	CommandSources    = "sources"
 	CommandDoctor     = "doctor"
@@ -60,6 +61,7 @@ type Flags struct {
 	NoCommunity          bool
 	CommunityAction      string
 	CursorAction         string
+	CollectAction        string
 	NoSync               bool
 	CardPath             string
 	ProfileAction        string
@@ -135,6 +137,9 @@ func Parse(args []string) (Flags, error) {
 		}
 	}
 
+	if f.Command == CommandCollect {
+		return finishCollect(&f, fs.Args())
+	}
 	if f.Command == CommandCompletion {
 		if err := parseCompletionTail(&f, fs.Args()); err != nil {
 			return Flags{}, err
@@ -172,6 +177,9 @@ func Parse(args []string) (Flags, error) {
 		leftover, err := applyTrailingCommand(&f, extra)
 		if err != nil {
 			return Flags{}, err
+		}
+		if f.Command == CommandCollect {
+			return finishCollect(&f, leftover)
 		}
 		if f.Command == CommandCommunity {
 			return finishCommunity(&f, leftover)
@@ -434,6 +442,8 @@ func applyCommandWord(f *Flags, word string) bool {
 		f.Version = true
 	case "serve":
 		f.Command = CommandServe
+	case "collect":
+		f.Command = CommandCollect
 	case "scan":
 		f.Command = CommandScan
 		f.JSON = true
@@ -820,4 +830,37 @@ func unique(in []string) []string {
 		out = append(out, s)
 	}
 	return out
+}
+
+func finishCollect(f *Flags, args []string) (Flags, error) {
+	f.CollectAction = "status"
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		f.CollectAction, args = args[0], args[1:]
+	}
+	var tf toolFlags
+	fs := newFlagSet(f, &tf)
+	if err := parseFlagSet(fs, f, args); err != nil {
+		return Flags{}, err
+	}
+	bad := usageError{msg: "use wheretoken collect [status|once|on|off]"}
+	if len(fs.Args()) != 0 {
+		return Flags{}, bad
+	}
+	switch f.CollectAction {
+	case "status", "once", "tick", "on", "off":
+	default:
+		return Flags{}, bad
+	}
+	for k := range f.seen {
+		switch k {
+		case "help", "h":
+		case "home", "json":
+			if f.CollectAction != "status" && f.CollectAction != "once" {
+				return Flags{}, bad
+			}
+		default:
+			return Flags{}, bad
+		}
+	}
+	return *f, nil
 }

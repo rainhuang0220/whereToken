@@ -67,6 +67,9 @@ jobs:
             profile-e2e/package-lock.json
             profile-paper/package-lock.json
 
+      - name: Browser collection tests
+        run: node --test scripts/cursor-browser.test.cjs
+
       - name: Web tests
         working-directory: web
         run: npm ci && npm test

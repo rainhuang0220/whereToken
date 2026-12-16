@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.23 — 2026-12-16 (Alpha)
+
+- Recover isolated Cursor browser histories that began with just one or two rows. Require every prior reading to match in a single export. Extend the normal 31-day window to recover an older overlap, up to 366 UTC dates.
+- Add `wheretoken collect status` and optional hourly local log collection on macOS, Windows and Linux. Collection works independently of public profile publishing.
+- Report browser sync errors, unavailable sources and stale scheduled runs. Distinguish rate limiting and denied access from sign-in failures.
+- Existing browser users should run `wheretoken cursor browser` and reload the extension once after upgrading.
+
 ## 0.7.22 — 2026-12-16 (Alpha)
 
 - Add optional [Cursor browser export sync](docs/reliability.md#cursor-recovery), foreground recovery, offline CSV checks and per-day diagnostics. Sealed desktop sessions remain foreground only.

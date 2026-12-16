@@ -204,6 +204,18 @@ before truncating names.
 does the same.
 .SH COMMANDS
 .TP
+.B collect [status|once] [--json]
+Show local scheduler and source health, or scan local logs once. Recent UTC dates
+are split into audited, partial and unknown. Missing readings cannot certify a zero.
+.TP
+.B collect on|off
+Enable or remove an hourly per-user local log scan. This task skips the Cursor
+and Trae adapters. It does not post a public profile. Browser sync is separate.
+.TP
+.B cursor browser
+Register the native host and print the extension directory. Load the unpacked
+extension and click it while signed in. Reload the extension after upgrades.
+.TP
 .B doctor
 Source detect / usage / quality, plus whether Community Rank is configured.
 Does not upload.

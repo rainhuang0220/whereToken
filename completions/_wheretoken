@@ -3,7 +3,7 @@ _wheretoken() {
   local cmd w
   for w in $words; do
     case $w in
-      serve|scan|sources|doctor|rebuild|update|upgrade|uninstall|community|pricing|login|logout|sync|completion|card|profile|cursor|help|version) cmd=$w ;;
+      serve|scan|collect|sources|doctor|rebuild|update|upgrade|uninstall|community|pricing|login|logout|sync|completion|card|profile|cursor|help|version) cmd=$w ;;
     esac
   done
   case $cmd in
@@ -32,6 +32,9 @@ _wheretoken() {
         '(-q --quiet)'{-q,--quiet}'[no progress on stderr]' \
         '--offline[skip Cursor/Trae account APIs]' \
         '--home[fake home]:dir:_files -/'
+      ;;
+    collect)
+      _arguments '--json[structured health]' '--home[fixture home]:home:_directories' '1:action:(status on off once)'
       ;;
     doctor)
       _arguments -s \
@@ -75,7 +78,7 @@ _wheretoken() {
         '--from[inclusive UTC start for backfill]:date:' \
         '--to[inclusive UTC end for backfill]:date:' \
         '--json[JSON output]' \
-        '1:action:(status connect disconnect backfill)'
+        '1:action:(status connect disconnect browser collect watch check import backfill)'
       ;;
     update|upgrade|uninstall)
       _arguments -s \
@@ -162,7 +165,7 @@ _wheretoken() {
         '--no-sync[skip initial hosted sync after login]' \
         '--port[serve port]:port:' \
         '--width[table width]:cols:' \
-        '1:command:(serve scan sources doctor rebuild update uninstall community pricing login logout sync completion card profile cursor help version)'
+        '1:command:(serve scan collect sources doctor rebuild update uninstall community pricing login logout sync completion card profile cursor help version)'
       ;;
   esac
 }
