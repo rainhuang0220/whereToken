@@ -71,6 +71,9 @@ type Breakdown struct {
 }
 
 type fact struct {
+	// Used on insertion only. Existing facts advance via versioned revisions.
+	inclusiveCodex                     bool
+	grokCalls                          int64
 	ID, Source, SessionID, RequestKey  string
 	Model, Vendor, Quality, Derivation string
 	TS                                 int64
@@ -177,6 +180,9 @@ func (l *Ledger) migrate() error {
 		}
 	}
 	_, err = l.db.Exec(`
+CREATE TABLE IF NOT EXISTS grok_call_counts (
+  fact_id TEXT PRIMARY KEY, payload_hash TEXT NOT NULL, calls INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS facts (
   id TEXT PRIMARY KEY,
@@ -229,6 +235,24 @@ CREATE TABLE IF NOT EXISTS revisions (
   next_derivation TEXT NOT NULL,
   created_at TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS revisions_fact ON revisions(fact_id);
+-- Old binaries and per-file checkpoints may replay the exact v1 payload.
+-- Do not undo a reviewed correction through the ordinary max merge.
+CREATE TRIGGER IF NOT EXISTS codex_replay_guard BEFORE UPDATE ON facts
+WHEN OLD.source='codex' AND OLD.parser_version>=2 AND NEW.parser_version=OLD.parser_version
+AND ((OLD.parser_version=2 AND OLD.ts=NEW.ts AND OLD.model=NEW.model
+     AND OLD.vendor=NEW.vendor AND OLD.miss=NEW.miss AND OLD.cache_read=NEW.cache_read
+     AND OLD.cache_create=NEW.cache_create AND OLD.reasoning=NEW.reasoning
+     AND NEW.output=OLD.output+OLD.reasoning)
+ OR EXISTS (SELECT 1 FROM revisions WHERE fact_id=OLD.id
+  AND reason IN ('codex-inclusive-output','codex-inherited-prefix')
+  AND (prev_hash=NEW.payload_hash OR
+    (reason='codex-inherited-prefix' AND prev_ts=NEW.ts AND prev_model=NEW.model
+     AND prev_vendor=NEW.vendor AND prev_miss=NEW.miss AND prev_cache_read=NEW.cache_read
+     AND prev_cache_create=NEW.cache_create AND prev_reasoning=NEW.reasoning
+     AND ((prev_parser_version=1 AND prev_output=NEW.output+NEW.reasoning)
+       OR (prev_parser_version=2 AND NEW.output=prev_output+prev_reasoning))))))
+BEGIN SELECT RAISE(IGNORE); END;
 CREATE TABLE IF NOT EXISTS api_observations (
   source TEXT NOT NULL,
   payload_hash TEXT NOT NULL,
@@ -520,7 +544,18 @@ func (l *Ledger) Unseen(emitted []event.UsageEvent) ([]event.UsageEvent, error) 
 		return nil, err
 	}
 	orows.Close()
-	rows, err := l.db.Query(`SELECT id, source, session_id, request_key, model, vendor, ts, miss, cache_read, cache_create, output, reasoning, quality, derivation, skip_request FROM facts`)
+	// Read-only callers can still be on a ledger created before call evidence.
+	var hasCalls bool
+	if err := l.db.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='grok_call_counts')").Scan(&hasCalls); err != nil {
+		return nil, err
+	}
+	query := `SELECT id, source, session_id, request_key, model, vendor, ts, miss, cache_read, cache_create, output, reasoning, quality, derivation, skip_request, `
+	if hasCalls {
+		query += `coalesce(c.calls,0) FROM facts f LEFT JOIN grok_call_counts c ON c.fact_id=f.id AND c.payload_hash=f.payload_hash`
+	} else {
+		query += "0 FROM facts"
+	}
+	rows, err := l.db.Query(query)
 	if err != nil {
 		return nil, err
 	}
@@ -529,7 +564,7 @@ func (l *Ledger) Unseen(emitted []event.UsageEvent) ([]event.UsageEvent, error) 
 	for rows.Next() {
 		var f fact
 		var skip int
-		if err := rows.Scan(&f.ID, &f.Source, &f.SessionID, &f.RequestKey, &f.Model, &f.Vendor, &f.TS, &f.Miss, &f.CacheRead, &f.CacheCreate, &f.Output, &f.Reasoning, &f.Quality, &f.Derivation, &skip); err != nil {
+		if err := rows.Scan(&f.ID, &f.Source, &f.SessionID, &f.RequestKey, &f.Model, &f.Vendor, &f.TS, &f.Miss, &f.CacheRead, &f.CacheCreate, &f.Output, &f.Reasoning, &f.Quality, &f.Derivation, &skip, &f.grokCalls); err != nil {
 			return nil, err
 		}
 		f.Skip = skip != 0
@@ -825,7 +860,9 @@ func factFrom(e event.UsageEvent, id string) fact {
 	source, session, req, _ := splitKey(id)
 	f := fact{
 		ID: id, Source: source, SessionID: session, RequestKey: req,
-		Model: e.Model, Vendor: e.Vendor,
+		grokCalls:      e.GrokCalls,
+		inclusiveCodex: source == "codex" && e.Codex != nil && e.Codex.Inclusive && e.Output == e.Codex.Delta.OutputTokens,
+		Model:          e.Model, Vendor: e.Vendor,
 		TS:   e.Timestamp.UnixNano(),
 		Miss: e.Miss, CacheRead: e.CacheRead, CacheCreate: e.CacheCreate,
 		Output: e.Output, Reasoning: e.Reasoning,
@@ -852,6 +889,9 @@ func hashFact(f fact) string {
 }
 
 func maxFact(a, b fact) fact {
+	if a.grokCalls != b.grokCalls || a.Hash != b.Hash {
+		a.grokCalls = 0
+	}
 	if b.Miss > a.Miss {
 		a.Miss = b.Miss
 	}
@@ -880,6 +920,7 @@ func (f fact) event() event.UsageEvent {
 		req = f.SessionID + "\x1f" + f.RequestKey
 	}
 	return event.UsageEvent{
+		GrokCalls:   f.grokCalls,
 		Source:      f.Source,
 		Vendor:      f.Vendor,
 		SessionID:   f.SessionID,
@@ -898,6 +939,20 @@ func (f fact) event() event.UsageEvent {
 }
 
 func upsertFact(tx *sql.Tx, f fact, origin string) error {
+	// Pricing evidence never changes a fact or its identity. A correction
+	// or newer observation invalidates it by changing the payload hash.
+	if f.Source == "grok" && f.grokCalls > 0 {
+		if _, err := tx.Exec(`INSERT INTO grok_call_counts(fact_id,payload_hash,calls) VALUES (?,?,?)
+		 ON CONFLICT(fact_id) DO UPDATE SET payload_hash=excluded.payload_hash,
+		 calls=CASE WHEN payload_hash=excluded.payload_hash AND calls<>excluded.calls THEN -1 ELSE excluded.calls END
+		 WHERE payload_hash<>excluded.payload_hash OR calls<>excluded.calls`, f.ID, f.Hash, f.grokCalls); err != nil {
+			return err
+		}
+	}
+	version := ParserVersion
+	if f.inclusiveCodex {
+		version = 2
+	}
 	res, err := tx.Exec(`INSERT OR IGNORE INTO facts(
 		id, source, session_id, request_key, model, vendor, ts,
 		miss, cache_read, cache_create, output, reasoning,
@@ -905,7 +960,7 @@ func upsertFact(tx *sql.Tx, f fact, origin string) error {
 	) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		f.ID, f.Source, f.SessionID, f.RequestKey, f.Model, f.Vendor, f.TS,
 		f.Miss, f.CacheRead, f.CacheCreate, f.Output, f.Reasoning,
-		f.Quality, f.Derivation, boolInt(f.Skip), ParserVersion, f.Hash, origin)
+		f.Quality, f.Derivation, boolInt(f.Skip), version, f.Hash, origin)
 	if err != nil {
 		return err
 	}

@@ -266,6 +266,8 @@ func foldSessions(in []SessionSlice) []SessionSlice {
 		rest.CacheReadCostMicro = satAdd(rest.CacheReadCostMicro, s.CacheReadCostMicro)
 		rest.CacheCreateCostMicro = satAdd(rest.CacheCreateCostMicro, s.CacheCreateCostMicro)
 		rest.OutputCostMicro = satAdd(rest.OutputCostMicro, s.OutputCostMicro)
+		rest.StandardTierTokens = satAdd(rest.StandardTierTokens, s.StandardTierTokens)
+		rest.LongTierTokens = satAdd(rest.LongTierTokens, s.LongTierTokens)
 		rest.PricedTokens = satAdd(rest.PricedTokens, s.PricedTokens)
 		rest.UnpricedTokens = satAdd(rest.UnpricedTokens, s.UnpricedTokens)
 	}

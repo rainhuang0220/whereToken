@@ -57,6 +57,7 @@ func (a Adapter) Parse(root adapter.SourceRoot, emit func(event.UsageEvent), emi
 }
 
 type grokUsage struct {
+	ModelCalls          int64                `json:"modelCalls"`
 	InputTokens         int64                `json:"inputTokens"`
 	OutputTokens        int64                `json:"outputTokens"`
 	CachedReadTokens    int64                `json:"cachedReadTokens"`
@@ -153,6 +154,11 @@ func completedEvents(rec updateLine, root adapter.SourceRoot, ws, sess string, t
 	var out []event.UsageEvent
 	if len(u.ModelUsage) == 1 {
 		for model, part := range u.ModelUsage {
+			if part.ModelCalls == 0 && part.InputTokens == u.InputTokens && part.OutputTokens == u.OutputTokens {
+				part.ModelCalls = u.ModelCalls
+			} else if part.ModelCalls == 1 && u.ModelCalls > 1 {
+				part.ModelCalls = -1 // contradictory single-model totals
+			}
 			out = append(out, usageEvent(root, ws, sess, grokRequestID(sess, prompt, model, false), model, ts, part))
 		}
 		return out
@@ -164,7 +170,11 @@ func completedEvents(rec updateLine, root adapter.SourceRoot, ws, sess string, t
 }
 
 func usageEvent(root adapter.SourceRoot, ws, sess, req, model string, ts time.Time, u grokUsage) event.UsageEvent {
+	if u.ModelCalls <= 0 {
+		u.ModelCalls = -1
+	}
 	return event.UsageEvent{
+		GrokCalls:   u.ModelCalls,
 		Source:      "grok",
 		Vendor:      vendor.Lookup(model, ""),
 		SourceRoot:  root.Path,

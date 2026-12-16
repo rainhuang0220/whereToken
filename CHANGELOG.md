@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.24 — 2026-12-17 (Alpha)
+
+- Correct inclusive Codex reasoning and uniquely matched inherited counters with reversible, versioned ledger revisions. Preserve ambiguous historical usage.
+- Refresh public model prices and distinguish Grok Build and Cursor product rates from direct API rates. Use single-call evidence for long context and label base-rate estimates for aggregates.
+- Show priced-token coverage in the dashboard, terminal, and JSON. Carry fractional charges across small requests.
+
 ## 0.7.23 — 2026-12-16 (Alpha)
 
 - Recover isolated Cursor browser histories that began with just one or two rows. Require every prior reading to match in a single export. Extend the normal 31-day window to recover an older overlap, up to 366 UTC dates.

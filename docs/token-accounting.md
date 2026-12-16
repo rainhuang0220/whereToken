@@ -144,6 +144,7 @@ guarantee for every row.
 | Grok CLI | `cachedReadTokens` | Cache Read | raw | authoritative | |
 | Grok CLI | `cacheCreationTokens` | Cache Create | raw | authoritative | |
 | Grok CLI | `outputTokens` | Output | raw | authoritative | |
+| Grok CLI | `modelCalls` | Pricing evidence | raw | optional | Only for tier selection. Does not change token or turn counts. |
 | Grok CLI | `reasoningTokens` | Reasoning | raw | authoritative | Not added into Total. |
 | MiniMax Agent | `input_tokens` | Miss | raw | authoritative | `local_runtime_token_usage` only. Each row is one request; same `turn_id` stays distinct. |
 | MiniMax Agent | `cache_read_tokens` | Cache Read | raw | authoritative | Per-request cache hit, not a running total. |
@@ -159,7 +160,7 @@ guarantee for every row.
 | Codex | Δ `input_tokens` − Δ `cached_input_tokens` | Miss | derived | authoritative | Deltas of `total_token_usage` (or `last_token_usage` if no running total). A rollout this machine already parsed, which Codex later deletes, stays in the normalized scan cache so a published total is not forgotten. |
 | Codex | Δ `cached_input_tokens` | Cache Read | derived | authoritative | |
 | Codex | Δ `cache_write_input_tokens` | Cache Create | derived | authoritative | CLI 0.145+; often 0 on older logs. |
-| Codex | Δ `output_tokens` + Δ `reasoning_output_tokens` | Output | derived | authoritative | Reasoning is folded into Output. |
+| Codex | Δ `output_tokens` when inclusive | Output | derived | authoritative | Count reasoning once when declared totals prove inclusion. Retain the legacy sum where evidence is missing or ambiguous. |
 | Codex | Δ `reasoning_output_tokens` | Reasoning | derived | authoritative | Also included in Output; not added again. |
 | Qoder | `message.usage.input_tokens`, `output_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens` | Miss, Output, Cache Read, Cache Create | raw | authoritative when populated | Require all four nonnegative meters and a positive sum. Redacted rows remain degraded. Credits are separate. |
 | OpenCode | `tokens.input` | Miss | raw | authoritative | From `message.data`. |
@@ -319,3 +320,11 @@ re-estimate cost.
 Total is not USD, not a provider invoice, and not “context window used”.
 Optional API-equivalent USD is a separate field (`docs/cost.md`), never folded
 into Total, and never written as `$0` when the price is unknown.
+
+## Codex cumulative counters and corrections
+
+For inclusive output the declared total equals input plus output, cache read fits within input, cache write is zero, and reasoning fits within output. Check the cumulative counters and delta, including the previous observation when present. Only publish reasoning as a separate diagnostic. Keep the legacy output plus reasoning when the evidence is incomplete.
+
+For a first cumulative observation, subtract the last call only to test for inheritance. The resulting prefix must match a unique earlier cumulative observation in another session with the same model, including nonzero input, cache read, output and reasoning. Record just the last call on a proven match. Subsequent deltas still start at the full cumulative count. Size alone never proves inheritance.
+
+The scan index retains numerical evidence. The ledger checks the old payload hash before applying a downward change. Version 2 records inclusive output and version 3 removes a proven inherited prefix. Historical corrections, before/after values and the correction permit commit together. Exact checkpoint replays cannot restore a corrected prefix. Reverted records and conflicting payloads are protected. Missing rollouts retain previously confirmed facts.

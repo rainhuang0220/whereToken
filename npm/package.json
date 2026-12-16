@@ -1,6 +1,6 @@
 {
   "name": "wheretoken",
-  "version": "0.7.23",
+  "version": "0.7.24",
   "description": "Local coding-agent token usage as a character table",
   "license": "MIT",
   "bin": {

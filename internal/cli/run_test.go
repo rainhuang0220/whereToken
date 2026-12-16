@@ -30,7 +30,7 @@ func fixtureResult() scan.Result {
 	}
 	events := []event.UsageEvent{
 		{Source: "claude", Vendor: "anthropic", Model: "claude-opus-4.6", RequestID: "a", Timestamp: ts(15, 10), Miss: 1_000_000, CacheRead: 9_000_000, Output: 100_000, Quality: event.QualityAuthoritative},
-		{Source: "claude", Vendor: "minimax", Model: "MiniMax-M3", RequestID: "b", Timestamp: ts(16, 11), Miss: 500_000, Output: 50_000, Quality: event.QualityAuthoritative},
+		{Source: "claude", Vendor: "minimax", Model: "MiniMax-Unlisted", RequestID: "b", Timestamp: ts(16, 11), Miss: 500_000, Output: 50_000, Quality: event.QualityAuthoritative},
 		{Source: "kimi", Vendor: "moonshot", Model: "k3", RequestID: "c", Timestamp: ts(16, 12), Miss: 200_000, CacheRead: 800_000, Output: 30_000, Quality: event.QualityAuthoritative},
 	}
 	turns := []event.TurnEvent{

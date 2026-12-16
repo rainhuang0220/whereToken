@@ -1,3 +1,4 @@
+import { costCoverage } from './format'
 import { describe, expect, it } from 'vitest'
 import { columnsFrom, costCaption, costHonestyNote, costKPI, derivationCaption, formatCost2, formatCount, hitBand, qualityCaption, sourceVendorCell, tokenCell } from './format'
 import type { SliceView } from './types'
@@ -104,10 +105,10 @@ describe('costKPI', () => {
 describe('costHonestyNote', () => {
   it('footnotes complete 估价 as not a bill', () => {
     expect(costHonestyNote({ cost_usd: '$12.0000', cost_status: 'complete', total: 10 })).toBe(
-      '估价 $12.0000 · API 标价等价，不是订阅账单',
+      '估价 $12.0000 · 公开标价估算，不是订阅账单',
     )
     expect(costHonestyNote({ cost_usd: '$1.0000', cost_status: 'partial', total: 10 })).toBe(
-      '估价 $1.0000 · 部分无标价 · API 标价等价，不是订阅账单',
+      '估价 $1.0000 · 部分无标价 · 公开标价估算，不是订阅账单',
     )
     expect(costHonestyNote({ cost_status: 'unavailable', total: 10 })).toBe('估价不可用 · 不会写成 $0')
     expect(costHonestyNote({ cost_usd: '$0.0000', cost_status: 'complete', total: 10 })).toBe('')
@@ -138,5 +139,15 @@ describe('formatCount', () => {
     expect(formatCount(1000)).toBe('1,000')
     expect(formatCount(52927)).toBe('52,927')
     expect(formatCount(2323430000)).toBe('2,323,430,000')
+  })
+})
+
+describe('cost coverage', () => {
+  it('distinguishes missing, partial, unpriced and complete volumes', () => {
+    expect(costCoverage({ total: 0 })).toBe('—')
+    expect(costCoverage({ total: 10, cost_status: 'unavailable' })).toBe('0.00%')
+    expect(costCoverage({ total: 6, unpriced_tokens: 5 })).toBe('16.67%')
+    expect(costCoverage({ total: 10, cost_status: 'complete' })).toBe('100.00%')
+    expect(costCoverage({ total: 1000000, cost_status: 'partial', unpriced_tokens: 1 })).toBe('>99.99%')
   })
 })

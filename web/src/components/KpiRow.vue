@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import EstimateModal from './EstimateModal.vue'
-import { costHonestyNote, formatCost2, formatCount, hitBand, tokenCell } from '../format'
+import { costCoverage, costHonestyNote, formatCost2, formatCount, hitBand, tokenCell } from '../format'
 import type { ModelView, SliceView, UsagePortrait } from '../types'
 
 const props = defineProps<{
@@ -76,12 +76,12 @@ const portraitTitle = computed(() =>
       type="button"
       class="read-cell read-btn"
       :disabled="!hasModels"
-      title="当前周期总估价 · API 等价估算，非实际账单"
+      title="当前周期总估价 · 公开标价估算，非实际账单"
       @click="estOpen = true"
     >
       <span class="read-k">估价</span>
       <strong>{{ estimateText }}</strong>
-      <span class="read-sub">价目与来源见 wheretoken pricing</span>
+      <span class="read-sub" title="价目与来源见 wheretoken pricing">估价覆盖率 {{ costCoverage(all) }}</span>
     </button>
     <div class="read-cell">
       <span class="read-k">当前连烧</span>
@@ -105,13 +105,14 @@ const portraitTitle = computed(() =>
       <span v-if="portraitTags" class="read-sub">{{ portraitTags }}</span>
     </div>
     <p v-if="compareText" class="read-compare">{{ compareText }}</p>
-    <p v-if="honesty" class="read-compare">{{ honesty }}</p>
+    <p v-if="honesty" class="read-compare">{{ honesty }}<template v-if="all.standard_fallback_tokens"> · 含基础档估算</template></p>
   </section>
   <EstimateModal
     v-if="estOpen"
     :models="byModel ?? []"
     :vendors="byVendor ?? []"
     :total="estimateText"
+    :all="all"
     @close="estOpen = false"
   />
 </template>

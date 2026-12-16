@@ -134,7 +134,7 @@ describe('kpi 2×5 grid', () => {
   it('估价 opens the model detail modal and never invents #0 or $0', () => {
     expect(vue).toMatch(/wheretoken pricing/)
     expect(vue).toMatch(/formatCost2/)
-    expect(vue).toMatch(/当前周期总估价 · API 等价估算，非实际账单/)
+    expect(vue).toMatch(/当前周期总估价 · 公开标价估算，非实际账单/)
     expect(vue).toMatch(/EstimateModal/)
     expect(vue).toMatch(/costHonestyNote/)
     expect(vue).not.toMatch(/#0/)
@@ -145,7 +145,7 @@ describe('kpi 2×5 grid', () => {
     expect(modal).toMatch(/@click\.self/)
     expect(modal).toMatch(/Escape/)
     expect(modal).toMatch(/Tab/)
-    expect(modal).toMatch(/部分用量无价/)
+    expect(modal).toMatch(/未匹配型号或缺单价/)
     expect(fmt).toMatch(/formatCost2/)
     expect(fmt).toMatch(/\$0\.0000/)
     expect(fmt).toMatch(/case 'unavailable'/)

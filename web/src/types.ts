@@ -19,6 +19,10 @@ export type SliceView = {
   derivation?: string
   quality: string
   error?: string
+  priced_tokens?: number
+  standard_fallback_tokens?: number
+  long_tier_tokens?: number
+  cost_coverage_pct?: number
   cost_status?: string
   cost_usd?: string
   unpriced_tokens?: number
@@ -69,6 +73,10 @@ export type SourceVendorView = {
   total_m: string
   requests: number
   quality?: string
+  priced_tokens?: number
+  standard_fallback_tokens?: number
+  long_tier_tokens?: number
+  cost_coverage_pct?: number
   cost_status?: string
   cost_usd?: string
 }
@@ -90,6 +98,7 @@ export type UnitPriceView = {
 
 export type ModelView = SliceView & {
   vendor: string
+  mixed_rates?: boolean
   unit_prices: UnitPriceView
 }
 

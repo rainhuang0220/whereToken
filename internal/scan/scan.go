@@ -369,6 +369,10 @@ func runWithProgress(home adapter.Home, adapters []adapter.Adapter, report func(
 		if err := lg.CommitUsage(events); err != nil {
 			collection.ledgerFailure()
 		}
+		if err := lg.ReconcileCodex(events, true); err != nil {
+			errs = append(errs, "codex: LEDGER")
+			collection.ledgerFailure()
+		}
 		if len(cursorWindows) > 0 {
 			store := cursorSource
 			if store == "" {
@@ -739,24 +743,30 @@ func pad(s string, n int) string {
 }
 
 type sourceVendorView struct {
-	Source       string `json:"source"`
-	Vendor       string `json:"vendor"`
-	SourceLabel  string `json:"source_label"`
-	VendorLabel  string `json:"vendor_label"`
-	Miss         int64  `json:"miss"`
-	CacheRead    int64  `json:"cache_read"`
-	CacheCreate  int64  `json:"cache_create"`
-	Output       int64  `json:"output"`
-	Total        int64  `json:"total"`
-	MissM        string `json:"miss_m"`
-	CacheReadM   string `json:"cache_read_m"`
-	CacheCreateM string `json:"cache_create_m"`
-	OutputM      string `json:"output_m"`
-	TotalM       string `json:"total_m"`
-	Requests     int64  `json:"requests"`
-	Quality      string `json:"quality"`
-	CostStatus   string `json:"cost_status,omitempty"`
-	CostUSD      string `json:"cost_usd,omitempty"`
+	StandardTierTokens int64 `json:"standard_fallback_tokens,omitempty"`
+	LongTierTokens     int64 `json:"long_tier_tokens,omitempty"`
+
+	Source         string   `json:"source"`
+	Vendor         string   `json:"vendor"`
+	SourceLabel    string   `json:"source_label"`
+	VendorLabel    string   `json:"vendor_label"`
+	Miss           int64    `json:"miss"`
+	CacheRead      int64    `json:"cache_read"`
+	CacheCreate    int64    `json:"cache_create"`
+	Output         int64    `json:"output"`
+	Total          int64    `json:"total"`
+	MissM          string   `json:"miss_m"`
+	CacheReadM     string   `json:"cache_read_m"`
+	CacheCreateM   string   `json:"cache_create_m"`
+	OutputM        string   `json:"output_m"`
+	TotalM         string   `json:"total_m"`
+	Requests       int64    `json:"requests"`
+	Quality        string   `json:"quality"`
+	PricedTokens   int64    `json:"priced_tokens"`
+	CostCoverage   *float64 `json:"cost_coverage_pct,omitempty"`
+	UnpricedTokens int64    `json:"unpriced_tokens,omitempty"`
+	CostStatus     string   `json:"cost_status,omitempty"`
+	CostUSD        string   `json:"cost_usd,omitempty"`
 }
 
 type drillJSON struct {
@@ -886,24 +896,26 @@ func buildSummaryJSON(r Result) summaryJSON {
 	for _, s := range r.Summary.BySourceVendor {
 		total := s.Total()
 		row := sourceVendorView{
-			Source:       s.Source,
-			Vendor:       s.Vendor,
-			SourceLabel:  s.SourceLabel,
-			VendorLabel:  s.VendorLabel,
-			Miss:         s.Miss,
-			CacheRead:    s.CacheRead,
-			CacheCreate:  s.CacheCreate,
-			Output:       s.Output,
-			Total:        total,
-			MissM:        crossTokenText(s.Miss, s.Quality, total),
-			CacheReadM:   crossTokenText(s.CacheRead, s.Quality, total),
-			CacheCreateM: crossTokenText(s.CacheCreate, s.Quality, total),
-			OutputM:      crossTokenText(s.Output, s.Quality, total),
-			TotalM:       crossTokenText(total, s.Quality, total),
-			Requests:     s.Requests,
-			Quality:      string(s.Quality),
-			CostStatus:   s.CostStatus,
-			CostUSD:      metric.FormatCostUSD(s.CostStatus, s.CostMicro),
+			Source:             s.Source,
+			Vendor:             s.Vendor,
+			SourceLabel:        s.SourceLabel,
+			VendorLabel:        s.VendorLabel,
+			Miss:               s.Miss,
+			CacheRead:          s.CacheRead,
+			CacheCreate:        s.CacheCreate,
+			Output:             s.Output,
+			Total:              total,
+			MissM:              crossTokenText(s.Miss, s.Quality, total),
+			CacheReadM:         crossTokenText(s.CacheRead, s.Quality, total),
+			CacheCreateM:       crossTokenText(s.CacheCreate, s.Quality, total),
+			OutputM:            crossTokenText(s.Output, s.Quality, total),
+			TotalM:             crossTokenText(total, s.Quality, total),
+			Requests:           s.Requests,
+			Quality:            string(s.Quality),
+			StandardTierTokens: s.StandardTierTokens, LongTierTokens: s.LongTierTokens,
+			PricedTokens: s.PricedTokens, UnpricedTokens: s.UnpricedTokens, CostCoverage: metric.CostCoverage(s.PricedTokens, s.Total()),
+			CostStatus: s.CostStatus,
+			CostUSD:    metric.FormatCostUSD(s.CostStatus, s.CostMicro),
 		}
 		out.BySourceVendor = append(out.BySourceVendor, row)
 	}

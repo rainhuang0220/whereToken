@@ -285,3 +285,15 @@ func TestParseDoesNotKeepUSD(t *testing.T) {
 		t.Fatalf("usd/cost leaked: %s", raw)
 	}
 }
+
+func TestPerModelCallCounts(t *testing.T) {
+	var rec updateLine
+	rec.Params.Update.PromptID = "turn"
+	for _, tc := range []struct{ parent, part, want int64 }{{1, 0, 1}, {4, 0, 4}, {0, 0, -1}, {1, 1, 1}, {3, 1, -1}} {
+		rec.Params.Update.Usage = &grokUsage{InputTokens: 300000, ModelCalls: tc.parent, ModelUsage: map[string]grokUsage{"grok-4.7-build": {InputTokens: 300000, ModelCalls: tc.part}}}
+		rows := completedEvents(rec, adapter.SourceRoot{}, "", "session", time.Time{})
+		if len(rows) != 1 || rows[0].GrokCalls != tc.want || rows[0].Miss != 300000 {
+			t.Fatal(tc, rows)
+		}
+	}
+}

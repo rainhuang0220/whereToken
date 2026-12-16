@@ -91,7 +91,7 @@ func TestZaiCacheWriteIsListedFree(t *testing.T) {
 
 func TestDeepSeekPeakCard(t *testing.T) {
 	c := Event(event.UsageEvent{Vendor: "deepseek", Model: "deepseek-v4-flash", Miss: 1_000_000, CacheRead: 1_000_000, Output: 1_000_000})
-	if !c.OK || c.Micro != 1_774_000 { // $0.44+$0.014+$1.32
+	if !c.OK || c.Micro != 1_506_000 { // $0.30+$0.006+$1.20
 		t.Fatalf("deepseek-v4-flash %+v", c)
 	}
 	pro := Event(event.UsageEvent{Vendor: "deepseek", Model: "DeepSeek-V4-Pro", Output: 1_000_000})
@@ -99,7 +99,7 @@ func TestDeepSeekPeakCard(t *testing.T) {
 		t.Fatalf("deepseek-v4-pro %+v", pro)
 	}
 	vision := Event(event.UsageEvent{Vendor: "deepseek", Model: "deepseek-v4-flash-vision-exp", Miss: 1_000_000})
-	if !vision.OK || vision.Micro != 440_000 {
+	if !vision.OK || vision.Micro != 300_000 {
 		t.Fatalf("vision-exp must use its own row %+v", vision)
 	}
 }
@@ -152,11 +152,11 @@ func TestGrok4BareAndHyphenSlugsStayUnpriced(t *testing.T) {
 	}
 }
 
-func TestGrok46AndBuildStayOnShortContextCard(t *testing.T) {
-	for _, model := range []string{"grok-4.6", "grok-4.6-build"} {
+func TestGrokPublicAPILongTier(t *testing.T) {
+	for _, model := range []string{"grok-4.6", "grok-4.7"} {
 		c := Event(event.UsageEvent{Vendor: "xai", Model: model, Miss: 1_000_000, Output: 1_000_000})
-		if !c.OK || c.Micro != 8_000_000 { // $2+$6
-			t.Fatalf("%s must stay $2+$6: %+v", model, c)
+		if !c.OK || c.Micro != 16_000_000 { // $4+$12
+			t.Fatalf("%s long tier must use $4+$12: %+v", model, c)
 		}
 	}
 }
@@ -231,7 +231,7 @@ func TestGrokCacheCreateWithoutWriteRateIsUnpriced(t *testing.T) {
 		Vendor: "xai", Model: "grok-4.6",
 		Miss: 1_000_000, Output: 1_000_000,
 	})
-	if !priced.OK || priced.Micro != 8_000_000 {
+	if !priced.OK || priced.Micro != 16_000_000 {
 		t.Fatalf("Grok without cache write still prices input/output: %+v", priced)
 	}
 }
@@ -276,7 +276,7 @@ func TestReasoningNotChargedTwice(t *testing.T) {
 		t.Fatalf("output-only $10, got %+v", c)
 	}
 	grok := Event(event.UsageEvent{
-		Vendor: "xai", Model: "grok-4.6-build",
+		Source: "grok", Vendor: "xai", Model: "grok-4.6-build",
 		Output: 1_000_000, Reasoning: 1_000_000,
 	})
 	if !grok.OK || grok.Micro != 6_000_000 {
@@ -317,9 +317,9 @@ func TestZeroTokensKnownModelIsZeroCost(t *testing.T) {
 	}
 }
 
-func TestGrokShortContextCard(t *testing.T) {
-	c := Event(event.UsageEvent{Vendor: "xai", Model: "grok-4.6-build", Miss: 1_000_000, CacheRead: 1_000_000, Output: 1_000_000})
-	if !c.OK || c.Micro != 8_500_000 { // 2+0.5+6
+func TestGrokBuild46FlatProductCard(t *testing.T) {
+	c := Event(event.UsageEvent{Source: "grok", Vendor: "xai", Model: "grok-4.6-build", Miss: 1_000_000, CacheRead: 1_000_000, Output: 1_000_000})
+	if !c.OK || c.Micro != 8_500_000 { // Build 4.6 has a flat product card.
 		t.Fatalf("%+v", c)
 	}
 }
@@ -353,20 +353,20 @@ func TestMiniMaxM21ListPrice(t *testing.T) {
 	}
 }
 
-func TestMiniMaxM3StaysUnavailable(t *testing.T) {
+func TestMiniMaxM3LongTier(t *testing.T) {
 	c := Event(event.UsageEvent{Vendor: "minimax", Model: "minimax/MiniMax-M3", Miss: 1_000_000, Output: 1_000_000})
-	if c.OK {
-		t.Fatal("M3 context-tiered list must not invent one rate")
+	if !c.OK || c.Micro != 3_000_000 {
+		t.Fatal("M3 above 512k uses long rates")
 	}
 }
 
 func TestGPT56CacheWriteIsPriced(t *testing.T) {
-	c := Event(event.UsageEvent{Vendor: "openai", Model: "gpt-5.6-sol", CacheCreate: 1_000_000})
-	if !c.OK || c.Micro != 6_250_000 {
+	c := Event(event.UsageEvent{Vendor: "openai", Model: "gpt-5.6-sol", CacheCreate: 100_000})
+	if !c.OK || c.Micro != 625_000 {
 		t.Fatalf("sol cache write %+v", c)
 	}
-	terra := Event(event.UsageEvent{Vendor: "openai", Model: "gpt-5.6-terra", CacheCreate: 1_000_000})
-	if !terra.OK || terra.Micro != 2_500_000 {
+	terra := Event(event.UsageEvent{Vendor: "openai", Model: "gpt-5.6-terra", CacheCreate: 100_000})
+	if !terra.OK || terra.Micro != 250_000 {
 		t.Fatalf("terra cache write %+v", terra)
 	}
 }
@@ -569,5 +569,109 @@ func TestEventPricesVersionFirstID(t *testing.T) {
 	want := int64(1_000_000*5 + 2_000_000*0.5 + 100_000*25)
 	if ch.Micro != want {
 		t.Fatalf("Micro = %d, want %d", ch.Micro, want)
+	}
+}
+
+func TestRequestRateBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		v, m        string
+		threshold   int64
+		short, long float64
+	}{
+		{"openai", "gpt-6.3-astra", 272001, 8, 16},
+		{"openai", "gpt-6.1-sol", 272001, 2, 4},
+		{"xai", "grok-4.7", 200000, 2, 4},
+		{"anthropic", "claude-haiku-5-5", 100001, .1, .5},
+		{"minimax", "MiniMax-M3", 512001, .3, .6},
+	} {
+		e := event.UsageEvent{Vendor: tc.v, Model: tc.m, Miss: 1, CacheRead: tc.threshold - 2, Output: 100000}
+		if r, _, ok := ResolveEvent(e); !ok || r.Miss != tc.short {
+			t.Errorf("short %s %+v", tc.m, r)
+		}
+		e.CacheRead++
+		if r, _, ok := ResolveEvent(e); !ok || r.Miss != tc.long {
+			t.Errorf("long %s %+v", tc.m, r)
+		}
+		e.SkipRequest = true
+		if c := Event(e); !c.OK || !c.StandardFallback || c.LongTier {
+			t.Errorf("expected labeled base rate for %s", tc.m)
+		}
+	}
+	if Event(event.UsageEvent{Source: "codex", RequestID: "session\x1f1", Vendor: "openai", Model: "gpt-6.3-astra", Miss: 10000000}).LongTier {
+		t.Error("unverified first cumulative observation priced as long")
+	}
+}
+
+func TestVerifiedAliasesAndHistoricalRates(t *testing.T) {
+	for _, model := range []string{"kimi-code/k3", "kimi-code/k3.1-pro", "kimi-code/k3.1-pro-highspeed"} {
+		if !Event(event.UsageEvent{Vendor: "moonshot", Model: model, Miss: 100}).OK {
+			t.Error(model)
+		}
+	}
+	for _, e := range []event.UsageEvent{
+		{Vendor: "xai", Model: "grok-4.7-build-fast"}, {Vendor: "cursor", Model: "composer-2.5"},
+		{Vendor: "anthropic", Model: "claude-opus-5-5-fast"}, {Vendor: "openai", Model: "gpt-6.3-astra-max"},
+		{Vendor: "zhipu", Model: "glm-4.6v"}, {Vendor: "moonshot", Model: "other/k3"},
+	} {
+		if Event(e).OK {
+			t.Error(e.Model)
+		}
+	}
+	at := time.Date(2026, 9, 10, 4, 0, 0, 0, time.UTC)
+	for _, d := range []time.Duration{0, -time.Second, 0} {
+		e := event.UsageEvent{Vendor: "deepseek", Model: "deepseek-v4-flash", Miss: 1000000, Timestamp: at.Add(d)}
+		r, _, ok := ResolveEvent(e)
+		if !ok || (d < 0 && r.Miss != .44) || (d == 0 && r.Miss != .3) {
+			t.Error(r)
+		}
+	}
+}
+
+func TestAdditionalInternationalCards(t *testing.T) {
+	for _, tt := range []struct {
+		vendor, model      string
+		input, cache, want int64
+	}{
+		{"google", "gemini-3.1-pro-preview", 200000, 0, 400012},
+		{"google", "gemini-3.1-pro-preview", 200001, 0, 800022},
+		{"alibaba", "qwen3.7-max-2026-05-20", 500000, 0, 1250007},
+		{"alibaba", "qwen3.8-max", 500000, 0, 1000006},
+		{"alibaba", "qwen3.8-max", 500000, 1, 0},
+		{"alibaba", "qwen4-max", 500000, 0, 0},
+		{"xiaomi", "mimo-v2.6-flash", 1000000, 1000000, 142800},
+	} {
+		got := Event(event.UsageEvent{Vendor: tt.vendor, Model: tt.model, Miss: tt.input, CacheRead: tt.cache, Output: 1})
+		if got.OK != (tt.want > 0) || got.Micro != tt.want {
+			t.Errorf("%s got %+v want %d", tt.model, got, tt.want)
+		}
+	}
+}
+
+func TestBuildAndAPIUseDistinctTiers(t *testing.T) {
+	for _, tc := range []struct {
+		source, model  string
+		input, calls   int64
+		rate           float64
+		fallback, long bool
+	}{
+		{"grok", "grok-4.7-build", 256000, 1, 2, false, false},
+		{"grok", "grok-4.7-build", 256001, 1, 4, false, true},
+		{"grok", "grok-4.7-build-fast", 256001, 1, 6, false, true},
+		{"grok", "grok-4.7-build-fast", 600000, 3, 4, true, false},
+		{"grok", "grok-4.7-build", 600000, 0, 2, true, false},
+		{"grok", "grok-4.7-build", 250000, 3, 2, false, false},
+		{"cursor", "cursor-grok-4.6-xhigh-fast", 10000, 0, 4, false, false},
+		{"cursor", "grok-4.7-high-fast", 240000, 0, 4, false, false},
+		{"cursor", "grok-4.5-fast-xhigh", 170000, 0, 4, false, false},
+		{"api", "grok-4.7", 200000, 0, 4, false, true},
+	} {
+		e := event.UsageEvent{Vendor: "xai", Source: tc.source, Model: tc.model, Miss: tc.input - 1, CacheRead: 1, Output: 40000, GrokCalls: tc.calls}
+		c := Event(e)
+		if !c.OK || c.StandardFallback != tc.fallback || c.LongTier != tc.long || c.Miss != Micro(e.Miss, tc.rate) {
+			t.Errorf("case %+v charge %+v", tc, c)
+		}
+	}
+	if Event(event.UsageEvent{Vendor: "xai", Source: "cursor", Model: "grok-bot-automation", Miss: 30000}).OK {
+		t.Fatal("bot route received a price")
 	}
 }

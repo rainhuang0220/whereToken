@@ -534,11 +534,14 @@ func unavailableCost() Cost {
 func costVerifiedAt(events []event.UsageEvent) *string {
 	latest := ""
 	for _, e := range events {
-		rate, _, ok := price.Resolve(e.Vendor, e.Model, e.Timestamp)
+		rate, _, ok := price.ResolveEvent(e)
 		if !ok || !price.Event(e).OK {
 			continue
 		}
 		meta, ok := price.SourceFor(rate.Source)
+		if rate.Verified != "" {
+			meta.Verified = rate.Verified
+		}
 		if ok && meta.Verified > latest {
 			latest = meta.Verified
 		}

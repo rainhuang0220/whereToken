@@ -60,6 +60,9 @@ func (a *App) cachedReport(home adapter.Home) (scan.Result, bool) {
 			return scan.Result{}, false
 		}
 		defer lg.Close()
+		if err := lg.ReconcileCodex(events, false); err != nil {
+			return scan.Result{}, false
+		}
 		extra, err := lg.Unseen(events)
 		if err != nil {
 			return scan.Result{}, false

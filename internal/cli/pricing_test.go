@@ -17,29 +17,29 @@ func TestPricingRendersCardWithSources(t *testing.T) {
 	code, out, _ := runPricing(t, "pricing")
 	if code != ExitOK {
 		t.Fatalf("exit %d", code)
-		for _, want := range []string{
-			"whereToken pricing",
-			"价目卡 2026-08-19",
-			"USD / 1M tokens",
-			"Anthropic（anthropic）",
-			"来源 https://platform.claude.com/docs/en/about-claude/pricing · 核验 2026-08-19",
-			"xAI（xai）",
-			"OpenAI（openai）",
-			"Moonshot（moonshot）",
-			"MiniMax（minimax）",
-			"Zhipu（zhipu）",
-			"Google（google）",
-			"DeepSeek（deepseek）",
-			"模型", "输入", "缓存读", "缓存写", "输出",
-			"opus-4.1",
-			"$15.00",
-			"$75.00",
-			"不是订阅账单",
-			"不是运行日期",
-		} {
-			if !strings.Contains(out, want) {
-				t.Fatalf("pricing output missing %q:\n%s", want, out)
-			}
+	}
+	for _, want := range []string{
+		"whereToken pricing",
+		"价目卡 2026-12-17",
+		"USD / 1M tokens",
+		"Anthropic（anthropic）",
+		"来源 https://platform.claude.com/docs/en/about-claude/pricing · 核验 2026-12-17",
+		"xAI（xai）",
+		"OpenAI（openai）",
+		"Moonshot（moonshot）",
+		"MiniMax（minimax）",
+		"Zhipu（zhipu）",
+		"Google（google）",
+		"DeepSeek（deepseek）",
+		"模型", "输入", "缓存读", "缓存写", "输出",
+		"opus-4.1",
+		"$15.00",
+		"$75.00",
+		"不是订阅账单",
+		"不是运行日期",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("pricing output missing %q:\n%s", want, out)
 		}
 	}
 }
@@ -138,10 +138,10 @@ func TestPricingJSONSchema(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &raw); err != nil {
 		t.Fatal(err)
 	}
-	if payload.Card != "2026-08-19" || payload.Unit != "usd_per_1m_tokens" {
+	if payload.Card != "2026-12-17" || payload.Unit != "usd_per_1m_tokens" {
 		t.Fatalf("card/unit: %+v", payload)
 	}
-	if len(raw.Providers) != 8 {
+	if len(raw.Providers) != 11 {
 		t.Fatalf("providers: %d", len(raw.Providers))
 	}
 	var zhipuRow, flashLite map[string]any

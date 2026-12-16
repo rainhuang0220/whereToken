@@ -52,7 +52,9 @@ echo "$out"
 echo "$out" | grep -q '0.0012 M'
 echo "$out" | grep -q 'Kimi'
 echo "$out" | grep -q '占比'
-echo "$out" | grep -q '估价'
+echo "$out" | grep -q '估价覆盖率 100.00%'
+# The fixture bills a positive fraction of one cent. Reject only exact zeros.
+echo "$out" | grep -Fq '$0.0010'
 # The bottom-right KPI is the usage portrait; community rank never prints in
 # the default report (it lives in `wheretoken community` and --json).
 echo "$out" | grep -q '用户画像'
@@ -68,7 +70,7 @@ if echo "$out" | grep -q '#0'; then
   echo "table printed #0" >&2
   exit 1
 fi
-if echo "$out" | grep -E '\$0\.00' >/dev/null; then
+if echo "$out" | grep -E '\$0\.00[0]*([^0-9]|$)' >/dev/null; then
   echo "table printed \$0.00" >&2
   exit 1
 fi
@@ -96,7 +98,7 @@ if echo "$json" | grep -q '#0'; then
   echo "json printed #0" >&2
   exit 1
 fi
-if echo "$json" | grep -E '\$0\.00' >/dev/null; then
+if echo "$json" | grep -E '\$0\.00[0]*([^0-9]|$)' >/dev/null; then
   echo "json printed \$0.00" >&2
   exit 1
 fi
@@ -107,7 +109,7 @@ if echo "$st" | grep -q '#0'; then
   echo "community status printed #0" >&2
   exit 1
 fi
-if echo "$st" | grep -E '\$0\.00' >/dev/null; then
+if echo "$st" | grep -E '\$0\.00[0]*([^0-9]|$)' >/dev/null; then
   echo "community status printed \$0.00" >&2
   exit 1
 fi
@@ -122,7 +124,7 @@ if echo "$nc" | grep -q '#0'; then
   echo "--no-community printed #0" >&2
   exit 1
 fi
-if echo "$nc" | grep -E '\$0\.00' >/dev/null; then
+if echo "$nc" | grep -E '\$0\.00[0]*([^0-9]|$)' >/dev/null; then
   echo "--no-community printed \$0.00" >&2
   exit 1
 fi
@@ -134,7 +136,7 @@ if echo "$doc" | grep -q '#0'; then
   echo "doctor --no-community printed #0" >&2
   exit 1
 fi
-if echo "$doc" | grep -E '\$0\.00' >/dev/null; then
+if echo "$doc" | grep -E '\$0\.00[0]*([^0-9]|$)' >/dev/null; then
   echo "doctor --no-community printed \$0.00" >&2
   exit 1
 fi
@@ -187,7 +189,7 @@ if echo "$zeros" | grep -q '#0'; then
   echo "empty home printed #0" >&2
   exit 1
 fi
-if echo "$zeros" | grep -E '\$0\.00' >/dev/null; then
+if echo "$zeros" | grep -E '\$0\.00[0]*([^0-9]|$)' >/dev/null; then
   echo "empty home printed \$0.00" >&2
   exit 1
 fi
@@ -215,7 +217,7 @@ if grep -q eyJ "$card_svg"; then
   echo "card SVG leaked JWT" >&2
   exit 1
 fi
-if grep -E '\$0\.00' "$card_svg" >/dev/null; then
+if grep -E '\$0\.00[0]*([^0-9]|$)' "$card_svg" >/dev/null; then
   echo "card SVG printed \$0.00" >&2
   exit 1
 fi
@@ -238,7 +240,7 @@ if grep -q 'data-state="empty"' "$empty_card"; then
   echo "empty-home card painted measured empty zeros" >&2
   exit 1
 fi
-if grep -E '\$0\.00' "$empty_card" >/dev/null; then
+if grep -E '\$0\.00[0]*([^0-9]|$)' "$empty_card" >/dev/null; then
   echo "empty-home card printed \$0.00" >&2
   exit 1
 fi

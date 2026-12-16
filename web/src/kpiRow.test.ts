@@ -124,7 +124,7 @@ describe('KpiRow', () => {
     expect(html).toContain('4.21 M')
     expect(html).toContain('18.40 M')
     expect(html).toContain('2026-08-11')
-    expect(html).toContain('当前周期总估价 · API 等价估算，非实际账单')
+    expect(html).toContain('当前周期总估价 · 公开标价估算，非实际账单')
     // The KPI cell is a button so Enter/Space open the detail modal.
     expect(html).toMatch(/<button[^>]*class="[^"]*read-cell read-btn/)
   })
@@ -220,10 +220,10 @@ describe('EstimateModal', () => {
     expect(html).toContain('合计')
     expect(html).toContain(total)
     expect(total).toBe('$2,291.41')
-    expect(html).toContain('API 等价估算，非实际账单')
+    expect(html).toContain('API 或产品公开标价估算，非实际账单')
   })
 
-  it('marks unpriced models with — and a 部分用量无价 note, never $0', async () => {
+  it('marks unpriced models with — and a 未匹配型号或缺单价 note, never $0', async () => {
     const unpriced = model({
       id: '',
       label: '(未知模型)',
@@ -234,7 +234,29 @@ describe('EstimateModal', () => {
     })
     const html = await render(EstimateModal, { models: [unpriced], vendors: [], total: '—' })
     expect(html).toContain('(未知模型)')
-    expect(html).toContain('部分用量无价')
+    expect(html).toContain('未匹配型号或缺单价')
     expect(html).not.toContain('$0')
   })
+})
+
+it('shows partial coverage in the headline and preserves sub-cent rates', async () => {
+  const partial = { ...all, cost_status: 'partial', cost_coverage_pct: 16.66667, unpriced_tokens: 12345 }
+  const kpi = await render(KpiRow, { ...fullProps, all: partial })
+  expect(kpi).toContain('估价覆盖率 16.67%')
+  const modal = await render(EstimateModal, {
+    all: partial, total: '$1.00', vendors: [partial],
+    models: [model({ unit_prices: { cache_read: 0.0036 } })],
+  })
+  expect(modal).toContain('$0.0036')
+  expect(modal).toContain('12,345 tokens')
+})
+
+it('distinguishes standard fallback from confirmed long context', async () => {
+  const html = await render(EstimateModal, {
+    all: { ...all, standard_fallback_tokens: 654321, long_tier_tokens: 432100 },
+    total: '$3.00', vendors: [], models: [model({ standard_fallback_tokens: 654321 })],
+  })
+  expect(html).toContain('含基础档估算')
+  expect(html).toContain('654,321 tokens 缺少逐次明细')
+  expect(html).toContain('已确认长档 432,100 tokens')
 })

@@ -28,50 +28,54 @@ type Filter struct {
 }
 
 type Row struct {
-	ID, Label    string
-	Total        int64
-	TotalM       string
-	TokensKnown  bool
-	Coverage     string
-	ShareText    string
-	HitRateText  string
-	Requests     int64
-	UserTurns    int64
-	RequestsText string
-	TurnsText    string
-	Quality      event.Quality
-	CostStatus   string
-	CostUSD      string
+	ID, Label                          string
+	Total                              int64
+	TotalM                             string
+	TokensKnown                        bool
+	Coverage                           string
+	ShareText                          string
+	HitRateText                        string
+	Requests                           int64
+	UserTurns                          int64
+	RequestsText                       string
+	TurnsText                          string
+	Quality                            event.Quality
+	StandardTierTokens, LongTierTokens int64
+	PricedTokens                       int64
+	CostStatus                         string
+	CostUSD                            string
 }
 
 type Snapshot struct {
-	Period, Scope string
-	Total         int64
-	TotalM        string
-	TokensKnown   bool
-	Coverage      string
-	HitRate       *float64
-	HitRateText   string
-	MaxStreak     int
-	CurrentStreak int
-	Requests      int64
-	UserTurns     int64
-	ShowStreaks   bool
-	HideTurns     bool
-	Last7         []int64
-	TodayTotal    int64
-	TodayM        string
-	PeakDay       int64
-	PeakDayM      string
-	Tools         []Row
-	Vendors       []Row
-	Models        []Row
-	Notes         []string
-	Quality       event.Quality
-	CostStatus    string
-	CostUSD       string
-	Portrait      profile.Portrait
-	Community     community.View
+	Period, Scope                      string
+	Total                              int64
+	TotalM                             string
+	TokensKnown                        bool
+	Coverage                           string
+	HitRate                            *float64
+	HitRateText                        string
+	MaxStreak                          int
+	CurrentStreak                      int
+	Requests                           int64
+	UserTurns                          int64
+	ShowStreaks                        bool
+	HideTurns                          bool
+	Last7                              []int64
+	TodayTotal                         int64
+	TodayM                             string
+	PeakDay                            int64
+	PeakDayM                           string
+	Tools                              []Row
+	Vendors                            []Row
+	Models                             []Row
+	Notes                              []string
+	Quality                            event.Quality
+	StandardTierTokens, LongTierTokens int64
+	PricedTokens                       int64
+	CostStatus                         string
+	CostUSD                            string
+	Portrait                           profile.Portrait
+	Community                          community.View
 }
 
 type usageErr struct{ msg string }
@@ -133,22 +137,24 @@ func Build(events []event.UsageEvent, turns []event.TurnEvent, errs []string, f 
 	view := metric.View(sum.All)
 	cal := sum.Calendar
 	snap := Snapshot{
-		Period:        period(f, now),
-		Scope:         scope(f),
-		Total:         sum.All.Total(),
-		TotalM:        view.TotalM,
-		HitRate:       view.HitRate,
-		HitRateText:   view.HitRateText,
-		MaxStreak:     cal.All.Stats.LongestStreak,
-		CurrentStreak: cal.All.Stats.CurrentStreak,
-		Requests:      sum.All.Requests,
-		UserTurns:     sum.All.UserTurns,
-		ShowStreaks:   !windowed(f),
-		HideTurns:     f.Model != "",
-		Quality:       sum.All.Quality,
-		CostStatus:    view.CostStatus,
-		CostUSD:       view.CostUSD,
-		Portrait:      profile.Evaluate(sum, f.Seed),
+		Period:             period(f, now),
+		Scope:              scope(f),
+		Total:              sum.All.Total(),
+		TotalM:             view.TotalM,
+		HitRate:            view.HitRate,
+		HitRateText:        view.HitRateText,
+		MaxStreak:          cal.All.Stats.LongestStreak,
+		CurrentStreak:      cal.All.Stats.CurrentStreak,
+		Requests:           sum.All.Requests,
+		UserTurns:          sum.All.UserTurns,
+		ShowStreaks:        !windowed(f),
+		HideTurns:          f.Model != "",
+		Quality:            sum.All.Quality,
+		StandardTierTokens: view.StandardTierTokens, LongTierTokens: view.LongTierTokens,
+		PricedTokens: view.PricedTokens,
+		CostStatus:   view.CostStatus,
+		CostUSD:      view.CostUSD,
+		Portrait:     profile.Evaluate(sum, f.Seed),
 	}
 
 	for _, s := range sum.BySource {
@@ -378,12 +384,15 @@ func tokenlessModels(rows []Row) bool {
 }
 
 func appendCostNotes(notes []string, view metric.SliceView) []string {
+	if view.StandardTierTokens > 0 {
+		notes = appendUniqueNote(notes, "其中 "+metric.FormatM(view.StandardTierTokens)+" 无法逐次分档，按对应模型基础档估算。")
+	}
 	switch view.CostStatus {
 	case "complete":
 		if view.CostUSD == "" {
 			return notes
 		}
-		return appendUniqueNote(notes, "估价 "+view.CostUSD+" · API 标价等价，不是订阅账单")
+		return appendUniqueNote(notes, "估价 "+view.CostUSD+" · 公开标价估算，不是订阅账单")
 	case "partial":
 		if view.CostUSD == "" {
 			if view.Total == 0 {
@@ -410,18 +419,20 @@ func rowFrom(s metric.Slice) Row {
 	}
 	known, coverage := tokenFacts(s.Quality, s.Total())
 	return Row{
-		ID:           s.ID,
-		Label:        s.Label,
-		Total:        s.Total(),
-		TotalM:       totalM,
-		TokensKnown:  known,
-		Coverage:     coverage,
-		HitRateText:  v.HitRateText,
-		Requests:     s.Requests,
-		UserTurns:    s.UserTurns,
-		RequestsText: metric.FormatCount(s.Requests),
-		TurnsText:    metric.FormatCount(s.UserTurns),
-		Quality:      s.Quality,
+		ID:                 s.ID,
+		Label:              s.Label,
+		Total:              s.Total(),
+		TotalM:             totalM,
+		TokensKnown:        known,
+		Coverage:           coverage,
+		HitRateText:        v.HitRateText,
+		Requests:           s.Requests,
+		UserTurns:          s.UserTurns,
+		RequestsText:       metric.FormatCount(s.Requests),
+		TurnsText:          metric.FormatCount(s.UserTurns),
+		Quality:            s.Quality,
+		StandardTierTokens: v.StandardTierTokens, LongTierTokens: v.LongTierTokens,
+		PricedTokens: v.PricedTokens,
 		CostStatus:   v.CostStatus,
 		CostUSD:      v.CostUSD,
 	}

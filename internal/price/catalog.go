@@ -14,14 +14,17 @@ type SourceMeta struct {
 // sources pins every Rate.Source id used by the table to its official
 // pricing page. Official vendor documentation only — no aggregators.
 var sources = []SourceMeta{
-	{"anthropic_api_list", "anthropic", "https://platform.claude.com/docs/en/about-claude/pricing", "2026-08-19"},
-	{"xai_api_list", "xai", "https://docs.x.ai/developers/pricing", "2026-08-19"},
-	{"openai_api_list", "openai", "https://developers.openai.com/api/docs/pricing", "2026-08-19"},
-	{"moonshot_api_list", "moonshot", "https://platform.kimi.ai/docs/pricing", "2026-08-20"},
-	{"minimax_api_list", "minimax", "https://platform.minimax.io/docs/guides/pricing-paygo", "2026-08-19"},
-	{"zai_api_list", "zhipu", "https://docs.z.ai/guides/overview/pricing", "2026-08-25"},
-	{"google_api_list", "google", "https://ai.google.dev/gemini-api/docs/pricing", "2026-08-13"},
-	{"deepseek_api_list", "deepseek", "https://api-docs.deepseek.com/quick_start/pricing", "2026-08-25"},
+	{"anthropic_api_list", "anthropic", "https://platform.claude.com/docs/en/about-claude/pricing", "2026-12-17"},
+	{"xai_api_list", "xai", "https://docs.grok.com/developers/pricing", "2026-12-17"},
+	{"openai_api_list", "openai", "https://developers.openai.com/api/docs/pricing.md", "2026-12-17"},
+	{"moonshot_api_list", "moonshot", "https://platform.kimi.ai/", "2026-12-17"},
+	{"minimax_api_list", "minimax", "https://platform.minimax.io/docs/pricing/overview", "2026-12-17"},
+	{"zai_api_list", "zhipu", "https://docs.z.ai/guides/overview/pricing", "2026-12-17"},
+	{"google_api_list", "google", "https://aistudio.google.com/docs/pricing", "2026-12-17"},
+	{"deepseek_api_list", "deepseek", "https://api-docs.deepseek.com/quick_start/pricing", "2026-12-17"},
+	{"alibaba_international", "alibaba", "https://www.alibabacloud.com/help/en/model-studio/model-pricing", "2026-12-17"},
+	{"mimo_api_list", "xiaomi", "https://mimo.mi.com/platform/docs/zh-CN/price/pay-as-you-go", "2026-12-17"},
+	{"composer_product", "cursor", "https://docs.grok.com/build/agents-window/models-and-pricing", "2026-12-17"},
 }
 
 // Sources returns provenance for every vendor card, in table order.

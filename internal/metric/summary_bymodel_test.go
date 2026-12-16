@@ -180,12 +180,12 @@ func TestViewModelUnlistedComponentNil(t *testing.T) {
 func TestByModelKeepsDistinctMeasuredModelsWithoutPrice(t *testing.T) {
 	events := []event.UsageEvent{
 		{Source: "cursor", Vendor: "xai", Model: "grok-bot-automation", RequestID: "measured-a", Miss: 10, CacheRead: 100, Output: 1},
-		{Source: "cursor", Vendor: "xai", Model: "cursor-grok-4.6-xhigh-fast", RequestID: "measured-b", Miss: 20, CacheRead: 200, Output: 2},
+		{Source: "cursor", Vendor: "xai", Model: "cursor-grok-4.6-xhigh-unlisted", RequestID: "measured-b", Miss: 20, CacheRead: 200, Output: 2},
 		{Source: "cursor", Vendor: "unknown", Model: "default", RequestID: "unresolved-route", Miss: 30, Output: 3},
 		{Source: "cursor", Vendor: "unknown", RequestID: "history", Miss: 40, Output: 4},
 	}
 	sum := Aggregate(events, nil)
-	want := map[string]int64{"xai\x00grok-bot-automation": 111, "xai\x00cursor-grok-4.6-xhigh-fast": 222, "unknown\x00default": 33, "unknown\x00": 44}
+	want := map[string]int64{"xai\x00grok-bot-automation": 111, "xai\x00cursor-grok-4.6-xhigh-unlisted": 222, "unknown\x00default": 33, "unknown\x00": 44}
 	for _, m := range sum.ByModel {
 		key := m.Vendor + "\x00" + m.Model
 		n, ok := want[key]
@@ -250,7 +250,7 @@ func TestByModelAxesConserveTokensAcrossVendorsAndOrder(t *testing.T) {
 			priced += m.PricedTokens
 			unpriced += m.UnpricedTokens
 			seen[m.Vendor+"\x00"+m.Model] = m.Total()
-			if m.Model == "kimi-code/k3" && (m.Label != "kimi-code/k3" || m.Rate != nil) {
+			if m.Model == "kimi-k3" && (m.Label != "kimi-k3" || m.Rate == nil) {
 				t.Fatalf("slash identity lost: %+v", m)
 			}
 		}
@@ -260,7 +260,7 @@ func TestByModelAxesConserveTokensAcrossVendorsAndOrder(t *testing.T) {
 		if modelSum != vendorSum || modelSum != sum.All.Total() || priced+unpriced != sum.All.Total() {
 			t.Fatalf("order %d broke conservation model=%d vendor=%d all=%d priced=%d unpriced=%d", i, modelSum, vendorSum, sum.All.Total(), priced, unpriced)
 		}
-		if seen["moonshot\x00k3"] != 9 || seen["xai\x00k3"] != 11 || seen["moonshot\x00kimi-code/k3"] != 7 || seen["unknown\x00default"] != 3 || seen["unknown\x00"] != 5 {
+		if seen["moonshot\x00k3"] != 9 || seen["xai\x00k3"] != 11 || seen["moonshot\x00kimi-k3"] != 7 || seen["unknown\x00default"] != 3 || seen["unknown\x00"] != 5 {
 			t.Fatalf("identity mix order %d: %+v", i, seen)
 		}
 		// Same request id keeps the max component, not the sum.
@@ -281,4 +281,50 @@ func reverseEvents(in []event.UsageEvent) []event.UsageEvent {
 		out[i] = in[len(in)-1-i]
 	}
 	return out
+}
+
+func TestMixedContextRatesAndCostCoverage(t *testing.T) {
+	a := event.UsageEvent{Vendor: "openai", Model: "gpt-6.3-astra", Miss: 100000, RequestID: "a"}
+	b := a
+	b.RequestID = "b"
+	b.Miss = 300000
+	c := a
+	c.RequestID = "c"
+	c.Model = "unknown"
+	s := Aggregate([]event.UsageEvent{a, b, c}, nil)
+	m := ViewModel(s.ByModel[0])
+	if !m.MixedRates || m.UnitPrices.Miss != nil || m.CostUSD != "$5.6000" {
+		t.Fatal(m)
+	}
+	v := View(s.All)
+	if v.PricedTokens != 400000 || v.UnpricedTokens != 100000 || v.CostCoverage == nil || *v.CostCoverage != 80 {
+		t.Fatal(v)
+	}
+	if CoverageText(0, 0) != "—" || CoverageText(1, 6) != "16.67%" {
+		t.Fatal("coverage")
+	}
+}
+
+func TestCachePriceIndependentOfRequestSplitting(t *testing.T) {
+	var rows []event.UsageEvent
+	for i := range 1000 {
+		rows = append(rows, event.UsageEvent{Source: "codex", Vendor: "openai", Model: "gpt-6.1-sol", RequestID: string(rune(i + 100)), CacheRead: 1})
+	}
+	s := Aggregate(rows, nil)
+	if s.All.CacheReadCostMicro != 100 || s.All.CostMicro != 100 || s.ByModel[0].CostMicro != 100 || s.BySourceVendor[0].CostMicro != 100 {
+		t.Fatalf("fractional cache charges lost: %+v", s.All)
+	}
+}
+
+func TestFallbackCoverageKeepsActualVolume(t *testing.T) {
+	a := event.UsageEvent{Source: "grok", Vendor: "xai", Model: "grok-4.7-build-fast", RequestID: "one", GrokCalls: 1, Miss: 300000, Output: 100}
+	b := a
+	b.RequestID = "many"
+	b.GrokCalls = 2
+	s := Aggregate([]event.UsageEvent{a, b}, nil)
+	for _, v := range []SliceView{View(s.All), View(s.BySource[0]), View(s.ByVendor[0]), ViewModel(s.ByModel[0]).SliceView} {
+		if v.Total != 600200 || v.PricedTokens != 600200 || v.StandardTierTokens != 300100 || v.LongTierTokens != 300100 || v.CostUSD != "$3.0030" {
+			t.Fatalf("%+v", v)
+		}
+	}
 }

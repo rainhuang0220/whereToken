@@ -52,6 +52,10 @@
     "vendors": { "type": "array", "items": { "$ref": "#/$defs/row" } },
     "models": { "type": "array", "items": { "$ref": "#/$defs/row" } },
     "notes": { "type": "array", "items": { "type": "string" } },
+    "standard_fallback_tokens": { "type": "integer", "minimum": 0 },
+    "long_tier_tokens": { "type": "integer", "minimum": 0 },
+    "priced_tokens": { "type": "integer", "minimum": 0 },
+    "cost_coverage_pct": { "type": "number", "minimum": 0, "maximum": 100 },
     "cost_status": { "type": "string", "enum": ["complete", "partial", "unavailable"] },
     "cost_usd": { "type": "string" },
     "community": { "$ref": "#/$defs/community" }
@@ -75,6 +79,10 @@
         "hit_rate_text": { "type": "string" },
         "requests": { "type": "integer", "minimum": 0 },
         "user_turns": { "type": "integer", "minimum": 0 },
+        "standard_fallback_tokens": { "type": "integer", "minimum": 0 },
+        "long_tier_tokens": { "type": "integer", "minimum": 0 },
+        "priced_tokens": { "type": "integer", "minimum": 0 },
+        "cost_coverage_pct": { "type": "number", "minimum": 0, "maximum": 100 },
         "cost_status": { "type": "string", "enum": ["complete", "partial", "unavailable"] },
         "cost_usd": { "type": "string" }
       }

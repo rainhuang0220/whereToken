@@ -36,8 +36,10 @@
       "hit_rate_text": "85.7%",
       "requests": 2,
       "user_turns": 2,
-      "cost_status": "partial",
-      "cost_usd": "$12.0000"
+      "priced_tokens": 10650000,
+      "cost_coverage_pct": 100,
+      "cost_status": "complete",
+      "cost_usd": "$12.2100"
     },
     {
       "id": "kimi",
@@ -50,6 +52,8 @@
       "hit_rate_text": "80.0%",
       "requests": 1,
       "user_turns": 1,
+      "priced_tokens": 0,
+      "cost_coverage_pct": 0,
       "cost_status": "unavailable"
     }
   ],
@@ -64,6 +68,8 @@
       "share": "86.5%",
       "hit_rate_text": "90.0%",
       "requests": 1,
+      "priced_tokens": 10100000,
+      "cost_coverage_pct": 100,
       "cost_status": "complete",
       "cost_usd": "$12.0000"
     },
@@ -77,6 +83,8 @@
       "share": "8.8%",
       "hit_rate_text": "80.0%",
       "requests": 1,
+      "priced_tokens": 0,
+      "cost_coverage_pct": 0,
       "cost_status": "unavailable"
     },
     {
@@ -89,12 +97,17 @@
       "share": "4.7%",
       "hit_rate_text": "0.0%",
       "requests": 1,
-      "cost_status": "unavailable"
+      "priced_tokens": 550000,
+      "cost_coverage_pct": 100,
+      "cost_status": "complete",
+      "cost_usd": "$0.2100"
     }
   ],
   "notes": [
-    "估价 $12.0000 · 部分模型没有标价，未计入；不是订阅账单"
+    "估价 $12.2100 · 部分模型没有标价，未计入；不是订阅账单"
   ],
+  "priced_tokens": 10650000,
+  "cost_coverage_pct": 91.18150684931507,
   "cost_status": "partial",
-  "cost_usd": "$12.0000"
+  "cost_usd": "$12.2100"
 }

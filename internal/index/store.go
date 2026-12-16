@@ -191,11 +191,29 @@ func (s *Store) load(source, path string, parse ParseFunc, incremental bool) ([]
 	if mode == ModeIncremental && !incremental {
 		mode = ModeFull
 	}
+	// Older Grok checkpoints only have turn totals. Refresh the call count
+	// once, including the unchanged prefix of an appended file. A failed
+	// upgrade must still emit the last successful checkpoint.
+	if source == "grok" && (mode == ModeUnchanged || mode == ModeIncremental) {
+		old, turns, readErr := s.getBlobs(path)
+		if readErr == nil && len(old) > 0 && old[0].GrokCalls == 0 {
+			fresh, newTurns, mode, parseErr := s.full(source, path, cur, parse, false)
+			if parseErr != nil {
+				return old, turns, mode, parseErr
+			}
+			return fresh, newTurns, mode, nil
+		}
+	}
 	switch mode {
 	case ModeUnchanged:
 		evs, turns, err := s.getBlobs(path)
 		if err != nil {
 			return s.full(source, path, cur, parse, !incremental)
+		}
+		// Old Codex blobs lack the counters needed to prove a correction.
+		// Only reparse live files. Missing rollouts retain their old usage.
+		if source == "codex" && len(evs) > 0 && evs[0].Codex == nil {
+			return s.full(source, path, cur, parse, true)
 		}
 		note(source, ModeUnchanged, 0)
 		return evs, turns, ModeUnchanged, nil

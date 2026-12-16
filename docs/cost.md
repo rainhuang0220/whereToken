@@ -1,4 +1,4 @@
-# Cost (API-equivalent estimate)
+# Cost (public list estimates)
 
 whereToken can attach a **USD estimate** to priced models. This is **not** a
 provider invoice and **not** what a subscription or bundled credit actually
@@ -45,7 +45,7 @@ price against the `opus-4.6` / `sonnet-4.5` / `gpt-5` rows. Trailing
 effort/thinking suffixes (`-high`, `-low`, `-medium`, `-thinking`) are
 stripped. The raw id stays on the event for drill-down display; only pricing
 sees the normalized form, and resolution is memoized per
-vendor/model/day so the aggregation cost does not scale with event count.
+vendor/model/day except for cards with sub-day cutovers.
 
 ## Inspect the card
 
@@ -76,110 +76,41 @@ free component renders as `$0.00 限免`. In JSON those are `null` and
 normalization: `claude-opus-4-1` finds the `opus-4.1` row, while a dated
 suffix like `claude-opus-4-1-20250805` intentionally matches nothing.
 
-## Status
+## Coverage and status
 
-| `cost_status` | Meaning | Display |
-| ------------- | ------- | ------- |
-| `complete` | Every token matched a row on the open 2026-08-19 card (including older timestamps). Not a 2025 invoice, cache-TTL, or long-context tier | `cost_usd` |
-| `partial` | Some tokens priced, some not | `cost_usd` of the priced part + `unpriced_tokens` |
-| `unavailable` | No priced tokens | **omit** `cost_usd` — never `$0.00` |
+Coverage is `100 × priced_tokens / total` for the selected window, vendor or model. The denominator includes unknown models and tokens whose price tier cannot be determined. A zero denominator gives no percentage. A positive total with no priced tokens gives 0% and no dollar amount. The dashboard, terminal report and `pricing --usage` show coverage. JSON exposes `priced_tokens`, `unpriced_tokens` and `cost_coverage_pct`.
 
-An amount that rounds to `$0.0000` is omitted (not written as a zero bill).
-Zero tokens with no priced work is `unavailable`. Missing price is
-`unavailable`. Neither is `$0`.
+| `cost_status` | Meaning | Amount |
+| --- | --- | --- |
+| `complete` | All measured tokens priced | Public list equivalent |
+| `partial` | Some tokens priced | Subtotal of priced events only |
+| `unavailable` | No priced tokens | Omitted |
 
-## Card
+Each nonempty component must have an applicable rate for the event to count. A listed free cache write is allowed. The estimator carries fractional microdollars across requests for each component. Amounts rounding to $0.0000 are omitted. Coverage describes price availability and cannot establish how complete collection was.
 
-`internal/price` ships card `2026-08-19` (public API list prices). Events use
-the rate whose `[From, To)` contains the timestamp. Undated events use the
-open-ended current card.
+## Card and scope
 
-**Limitation:** this repository does not keep a full historical archive of
-every vendor price change. Re-scanning last year's Claude usage with only the
-2026-08-19 card applies that card, not the 2025 invoice. Retired Claude Opus 4
-/ 4.1 rates on this card are the current list for those model ids, not what
-they cost in 2025.
+The 2026-12-17 card compares usage against standard public USD prices. A row with a specific validity window applies in `[from, to)`. Undated events use an open-ended row. Earlier verification dates and alternate source URLs on individual rows override vendor defaults. Most historical events use the current reference price. Reconstructing past invoices requires provider billing records.
 
-Anthropic cache writes use the **5-minute** list rate. The ledger does not say
-whether a write was 5 minutes or 1 hour.
+Input length for tier selection is the sum of miss, cached read and cache write for one request. The entire request uses the selected rate. Aggregates under the threshold fit the short tier. When the input reaches a higher tier but the record may combine calls, use the model's published base rate on its measured volumes. This includes Cursor account aggregates, ambiguous first Codex observations and Grok turns without single-call evidence. The estimate can understate long-context usage. A window size is never a minimum token charge.
 
-xAI uses the **short-context** tier. Long-context rates (≥200k prompt) are not
-applied: the ledger does not store prompt length. `grok-4`, `grok-4-fast`, and
-`grok-4-latest` stay unpriced: the public list has no grok-4 row. A card with
-no cache-write rate does not treat cache-write tokens as `$0`; that event
-stays unavailable.
+The terminal and dashboard mark this fallback separately. JSON includes `standard_fallback_tokens` for those records and `long_tier_tokens` for confirmed long requests. Both fields count all components of priced records, including output. Both are subsets of `priced_tokens`. A mixed-tier or partial model row omits a single unit price. Raw unpriced model names remain distinct. An exact raw `--model` filter runs before alias grouping.
 
-OpenAI `o4-mini` uses the **standard** list, not Batch or Flex.
+| Official source | Scope |
+| --- | --- |
+| [OpenAI](https://developers.openai.com/api/docs/pricing.md) | Standard text prices. Eligible models switch above 272,000 input tokens. Listed cache writes use the 30-minute rate. |
+| [Anthropic](https://platform.claude.com/docs/en/about-claude/pricing) | Five-minute cache write reference. Haiku 5.5 switches above 100,000. |
+| [xAI](https://docs.grok.com/developers/pricing) | Eligible models switch at 200,000. Bot, default and unknown Fast variants have no assumed API rate. |
+| [Google](https://aistudio.google.com/docs/pricing) | Standard paid text tier. Gemini 3.1 Pro Preview switches above 200,000. Hourly cache storage has no write-token rate. |
+| [Moonshot](https://platform.kimi.ai/docs/pricing/chat) | Default write TTL for K3. [Kimi Code](https://www.kimi.com/code/docs/en/kimi-code/models.html) IDs map only for documented routes. Bare k3 stays unpriced. |
+| [MiniMax](https://platform.minimax.io/docs/pricing/overview) | Standard M3 switches above 512,000. Older M2 rows retain earlier verification dates. |
+| [Z.ai](https://docs.z.ai/guides/overview/pricing) | Cache write storage listed as temporarily free. |
+| [DeepSeek](https://api-docs.deepseek.com/quick_start/pricing) | Peak reference, no time-of-day discounts. Legacy Flash IDs switch at the [September 10 change](https://api-docs.deepseek.com/news/news260910/) at 04:00 UTC. |
+| [Xiaomi](https://mimo.mi.com/platform/docs/zh-CN/price/pay-as-you-go) | MiMo 2.6 USD prices and a dated [2.5 Pro](https://mimo.mi.com/models/zh-CN/mimo-v2.5-pro) row. |
+| [Alibaba](https://www.alibabacloud.com/help/en/model-studio/model-pricing) | Model Studio International for listed Qwen Max IDs. Ambiguous regions and cache modes stay unpriced. |
+| [Cursor and Grok Build](https://docs.grok.com/build/agents-window/models-and-pricing) | Use the published add-on price for recognized product IDs from their matching tool. Build 4.5 and 4.6 have flat rows. [Build 4.7](https://docs.grok.com/build/agents-window/models/grok-4-7) switches above 256,000 input tokens for both regular and Fast. Composer 2.5 and Fast have separate rows. |
 
-MiniMax **M2.1** / **M2.5** / **M2.7** (and their highspeed ids) use the
-international pay-as-you-go list (not Token Plan credits). MiniMax **M3** stays
-unpriced: the public page splits ≤512k / >512k and prints strikethrough promo
-pairs.
+Cursor account usage is valued by the recognized underlying API model where supported. A subscription fee, a toolkit bill, non-USD pricing such as Doubao, and unknown rates never supply missing USD components. The estimator does not infer discounts, special service tiers, tool calls, or cache lifetime from a token count.
 
-Google Gemini **2.5 Flash / Lite**, **2.0 Flash / Lite**, and **3.5 Flash /
-Lite** use the standard paid list (cache write is hourly storage, so
-`CacheCreate>0` stays unpriced). Gemini **2.5 Pro** and other ≤200k / >200k
-splits stay unpriced.
 
-Qwen / DashScope coder models are context-tiered (`qwen3-coder-plus` steps
-at 32k / 128k / 256k) and stay unpriced.
-
-Moonshot **kimi-k3**, **kimi-k2.7-code** (+ highspeed), **kimi-k2.6**, and
-**kimi-k2.5** use the official USD list (no cache-write token rate). Bare
-`k3` stays unpriced.
-
-Z.ai **glm-5.x** / **glm-4.7** (and 4.6 / 4.5) use the public USD list,
-plus **glm-4.7-flashx**, **glm-4.5-x**, **glm-4.5-air**, and
-**glm-4.5-airx**. Cache-write storage is listed as limited-time free, so
-`CacheCreate` bills $0 there. List-free Flash rows stay unpriced rather
-than rendering as $0.
-
-DeepSeek **v4-flash** / **v4-pro** (and flash-vision-exp) use the public
-USD list at **peak** rates. The off-peak half-price windows (01:00-04:00,
-06:00-10:00 UTC Mon-Fri) are not applied; context caching has no write
-charge, so `CacheCreate>0` stays unpriced.
-
-ByteDance / Doubao (CNY / length bands) stays
-unavailable. There is no Anthropic **Haiku 4** list row (only 4.5). xAI
-coding list id is **`grok-build-0.1`**.
-
-## Cursor reconciliation
-
-Cursor's usage API exposes token columns per model but **no spend field**:
-the amount Cursor actually billed is unavailable through the current API
-surface. whereToken's Cursor estimate is therefore API-equivalent list cost
-only — what the same tokens would cost on the public API card, not what the
-subscription or plan charged.
-
-The v0.6.0 normalization matters most here. v0.5.0 matched Cursor's
-version-first ids against family-first card rows and priced almost nothing:
-on the maintainer's own ~7.9B-token Cursor ledger the estimate moved from
-**$6.90** (v0.5.0, ids unmatched) to **$864.00** (v0.6.0, model-level) on
-the same ledger and the same card. A pinned synthetic fixture (3.6B tokens
-of version-first ids) computes **$14,190.50** so this cannot silently
-regress.
-
-## What is not priced
-
-Moonshot / Kimi Code, MiniMax-M3, Doubao, Alibaba, and any
-unknown model stay `unavailable` until a verifiable public API list price is
-added. Coding-agent subscriptions are not treated as API list prices.
-
-## Sources
-
-- Anthropic: https://platform.claude.com/docs/en/about-claude/pricing (verified 2026-08-19)
-- xAI short-context tier: https://docs.x.ai/developers/pricing (verified 2026-08-19)
-- OpenAI: https://developers.openai.com/api/docs/pricing (verified 2026-08-19)
-- Moonshot: https://platform.kimi.ai/docs/pricing (verified 2026-08-20)
-- MiniMax pay-as-you-go: https://platform.minimax.io/docs/guides/pricing-paygo (verified 2026-08-19)
-- Z.ai: https://docs.z.ai/guides/overview/pricing (verified 2026-08-25)
-- Google: https://ai.google.dev/gemini-api/docs/pricing (verified 2026-08-13)
-- DeepSeek (peak rates): https://api-docs.deepseek.com/quick_start/pricing (verified 2026-08-25)
-
-Official vendor pages only — no aggregators. A 2026-09-01 re-audit against
-public snapshots of those pages found no conflicting official prices; the
-few component rates that snapshots did not re-confirm (MiniMax cache write,
-DeepSeek cache read) were kept unchanged rather than guessed. The CLI prints
-the same metadata: `wheretoken pricing`.
-
-Measured models without a matching public card retain their original names as separate usage rows, with unavailable cost and no inferred rate. Only missing names use the unknown-model bucket. Priced aliases continue to share normalized card identities. An exact original `pricing --usage --model` match filters events before alias aggregation. Otherwise a priced card id keeps the existing family match, while an unpriced id matches only its full raw name. A partial row does not display that card rate against unpriced tokens.
+Grok CLI reports a turn by model. Use `modelCalls` for that model or an agreeing single-model turn. A count of one allows long pricing. Never multiply a whole turn by the long rate based on average or summed input. The local index stores call counts, and the ledger associates them with the exact usage payload. No provider cost counters, quota balances, or transcripts enter the price calculation.

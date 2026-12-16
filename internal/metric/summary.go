@@ -14,6 +14,7 @@ import (
 )
 
 type Slice struct {
+	costFraction                          price.Fractions
 	ID, Label                             string
 	Miss, CacheRead, CacheCreate, Output  int64
 	Requests, UserTurns                   int64
@@ -23,8 +24,18 @@ type Slice struct {
 	CostMicro                             int64
 	MissCostMicro, CacheReadCostMicro     int64
 	CacheCreateCostMicro, OutputCostMicro int64
+	StandardTierTokens, LongTierTokens    int64
 	PricedTokens, UnpricedTokens          int64
 	CostStatus                            string
+}
+
+// AddCost combines model subtotals without discarding partial microdollars.
+func (s Slice) AddCost(micro int64, fractions *price.Fractions) int64 {
+	micro = satAdd(micro, s.CostMicro)
+	for _, n := range fractions.Add(s.costFraction) {
+		micro = satAdd(micro, n)
+	}
+	return micro
 }
 
 func (s Slice) Total() int64 {
@@ -32,11 +43,13 @@ func (s Slice) Total() int64 {
 }
 
 type SourceVendor struct {
+	costFraction                             price.Fractions
 	Source, Vendor, SourceLabel, VendorLabel string
 	Miss, CacheRead, CacheCreate, Output     int64
 	Requests                                 int64
 	Quality                                  event.Quality
 	CostMicro                                int64
+	StandardTierTokens, LongTierTokens       int64
 	PricedTokens, UnpricedTokens             int64
 	CostStatus                               string
 }
@@ -68,6 +81,7 @@ type ModelSlice struct {
 	Slice
 	Vendor, Model string
 	Rate          *price.Rate
+	MixedRates    bool
 }
 
 // UnitPriceView lists the card rates behind a model row, USD per 1M tokens.
@@ -83,15 +97,16 @@ type UnitPriceView struct {
 type ModelView struct {
 	SliceView
 	Vendor     string        `json:"vendor"`
+	MixedRates bool          `json:"mixed_rates,omitempty"`
 	UnitPrices UnitPriceView `json:"unit_prices"`
 }
 
 func ViewModel(m ModelSlice) ModelView {
-	v := ModelView{SliceView: View(m.Slice), Vendor: m.Vendor}
+	v := ModelView{SliceView: View(m.Slice), Vendor: m.Vendor, MixedRates: m.MixedRates}
 	// A partial row still carries the card for the priced events. Publishing
 	// that rate, including a listed 0, would present it as the price of the
 	// unpriced tokens too.
-	if m.UnpricedTokens > 0 {
+	if m.UnpricedTokens > 0 || m.MixedRates {
 		return v
 	}
 	if r := m.Rate; r != nil {
@@ -116,6 +131,9 @@ func listedRate(usdPerM float64) *float64 {
 }
 
 type SliceView struct {
+	StandardTierTokens int64 `json:"standard_fallback_tokens,omitempty"`
+	LongTierTokens     int64 `json:"long_tier_tokens,omitempty"`
+
 	ID                 string   `json:"id"`
 	Label              string   `json:"label"`
 	Miss               int64    `json:"miss"`
@@ -142,7 +160,32 @@ type SliceView struct {
 	CacheReadCostUSD   string   `json:"cache_read_cost_usd,omitempty"`
 	CacheCreateCostUSD string   `json:"cache_create_cost_usd,omitempty"`
 	OutputCostUSD      string   `json:"output_cost_usd,omitempty"`
+	PricedTokens       int64    `json:"priced_tokens"`
+	CostCoverage       *float64 `json:"cost_coverage_pct,omitempty"`
 	UnpricedTokens     int64    `json:"unpriced_tokens,omitempty"`
+}
+
+// CostCoverage measures the priced share of token volume, not request count.
+func CostCoverage(priced, total int64) *float64 {
+	if total <= 0 {
+		return nil
+	}
+	p := float64(priced) * 100 / float64(total)
+	return &p
+}
+
+func CoverageText(priced, total int64) string {
+	p := CostCoverage(priced, total)
+	if p == nil {
+		return "—"
+	}
+	if priced > 0 && *p < .01 {
+		return "<0.01%"
+	}
+	if priced < total && *p > 99.99 {
+		return ">99.99%"
+	}
+	return fmt.Sprintf("%.2f%%", *p)
 }
 
 func View(s Slice) SliceView {
@@ -178,6 +221,9 @@ func View(s Slice) SliceView {
 		v.CacheCreateCostUSD = formatCostPart(s.CacheCreateCostMicro)
 		v.OutputCostUSD = formatCostPart(s.OutputCostMicro)
 	}
+	v.StandardTierTokens, v.LongTierTokens = s.StandardTierTokens, s.LongTierTokens
+	v.PricedTokens = s.PricedTokens
+	v.CostCoverage = CostCoverage(s.PricedTokens, s.Total())
 	v.UnpricedTokens = s.UnpricedTokens
 	if pct, ok := HitRate(s.Miss, s.CacheRead, s.CacheCreate); ok {
 		v.HitRate = &pct
@@ -287,7 +333,16 @@ func aggregateAt(events []event.UsageEvent, turns []event.TurnEvent, now time.Ti
 		toks := satAdd(satAdd(e.Miss, e.CacheRead), satAdd(e.CacheCreate, e.Output))
 		if ch.OK {
 			cross.CostMicro = satAdd(cross.CostMicro, ch.Micro)
+			for _, carry := range cross.costFraction.Add(ch.Fractions) {
+				cross.CostMicro = satAdd(cross.CostMicro, carry)
+			}
 			cross.PricedTokens = satAdd(cross.PricedTokens, toks)
+			if ch.StandardFallback {
+				cross.StandardTierTokens = satAdd(cross.StandardTierTokens, toks)
+			}
+			if ch.LongTier {
+				cross.LongTierTokens = satAdd(cross.LongTierTokens, toks)
+			}
 		} else if toks > 0 {
 			cross.UnpricedTokens = satAdd(cross.UnpricedTokens, toks)
 		}
@@ -370,6 +425,9 @@ func mergeByRequest(events []event.UsageEvent) []event.UsageEvent {
 }
 
 func maxEvent(a, b event.UsageEvent) event.UsageEvent {
+	if a.GrokCalls != b.GrokCalls || a.Miss != b.Miss || a.CacheRead != b.CacheRead || a.CacheCreate != b.CacheCreate || a.Output != b.Output {
+		a.GrokCalls = 0
+	}
 	if b.Miss > a.Miss {
 		a.Miss = b.Miss
 	}
@@ -422,12 +480,22 @@ func addSlice(s *Slice, e event.UsageEvent, ch price.Charge) {
 	}
 	toks := satAdd(satAdd(e.Miss, e.CacheRead), satAdd(e.CacheCreate, e.Output))
 	if ch.OK {
+		carry := s.costFraction.Add(ch.Fractions)
 		s.CostMicro = satAdd(s.CostMicro, ch.Micro)
-		s.MissCostMicro = satAdd(s.MissCostMicro, ch.Miss)
-		s.CacheReadCostMicro = satAdd(s.CacheReadCostMicro, ch.CacheRead)
-		s.CacheCreateCostMicro = satAdd(s.CacheCreateCostMicro, ch.CacheCreate)
-		s.OutputCostMicro = satAdd(s.OutputCostMicro, ch.Output)
+		for _, n := range carry {
+			s.CostMicro = satAdd(s.CostMicro, n)
+		}
+		s.MissCostMicro = satAdd(satAdd(s.MissCostMicro, ch.Miss), carry[0])
+		s.CacheReadCostMicro = satAdd(satAdd(s.CacheReadCostMicro, ch.CacheRead), carry[1])
+		s.CacheCreateCostMicro = satAdd(satAdd(s.CacheCreateCostMicro, ch.CacheCreate), carry[2])
+		s.OutputCostMicro = satAdd(satAdd(s.OutputCostMicro, ch.Output), carry[3])
 		s.PricedTokens = satAdd(s.PricedTokens, toks)
+		if ch.StandardFallback {
+			s.StandardTierTokens = satAdd(s.StandardTierTokens, toks)
+		}
+		if ch.LongTier {
+			s.LongTierTokens = satAdd(s.LongTierTokens, toks)
+		}
 		return
 	}
 	if toks > 0 {
@@ -455,7 +523,7 @@ const unknownModelLabel = "(未知模型)"
 // Resolved aliases share the price card's normalized identity. Unpriced models
 // retain their measured identity; price availability must never erase it.
 func modelSlice(m map[string]*ModelSlice, e event.UsageEvent) *ModelSlice {
-	rate, norm, priced := price.Resolve(e.Vendor, e.Model, e.Timestamp)
+	rate, norm, priced := price.ResolveEvent(e)
 	id := norm
 	if !priced {
 		id = strings.TrimSpace(e.Model)
@@ -464,6 +532,9 @@ func modelSlice(m map[string]*ModelSlice, e event.UsageEvent) *ModelSlice {
 	if s, ok := m[key]; ok {
 		// The same identity can precede its public card. Keep the first
 		// successful rate even when the unpriced event arrived first.
+		if priced && s.Rate != nil && *s.Rate != rate {
+			s.MixedRates = true
+		}
 		if priced && s.Rate == nil {
 			r := rate
 			s.Rate = &r

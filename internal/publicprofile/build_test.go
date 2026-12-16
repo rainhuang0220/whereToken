@@ -81,7 +81,7 @@ func TestBuildCostUsesContributingVendorVerificationDate(t *testing.T) {
 	loc := shanghai()
 	now := time.Date(2026, 9, 13, 15, 0, 0, 0, loc)
 	e := ev("kimi", "moonshot", now.Add(-time.Hour), 10, 0, 1)
-	e.Model = "kimi-k3"
+	e.Model = "kimi-k2.6" // row verified earlier than the vendor page
 	snap, err := Build(Input{Events: []event.UsageEvent{e}, Now: now, Loc: loc, IncludeCost: true})
 	if err != nil {
 		t.Fatal(err)

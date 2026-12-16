@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/rainhuang0220/whereToken/internal/adapter"
 	"github.com/rainhuang0220/whereToken/internal/event"
@@ -19,12 +20,20 @@ import (
 // second, drift-prone copy.
 
 type pricingModelJSON struct {
-	Model           string   `json:"model"`
-	Input           float64  `json:"input"`
-	CacheRead       *float64 `json:"cache_read"`
-	CacheCreate     *float64 `json:"cache_create"`
-	CacheCreateFree bool     `json:"cache_create_free,omitempty"`
-	Output          float64  `json:"output"`
+	LongFrom         int64    `json:"long_from_input_tokens,omitempty"`
+	LongInputFactor  float64  `json:"long_input_factor,omitempty"`
+	LongOutputFactor float64  `json:"long_output_factor,omitempty"`
+	ProductOnly      bool     `json:"product_only,omitempty"`
+	Source           string   `json:"source,omitempty"`
+	Verified         string   `json:"verified,omitempty"`
+	From             string   `json:"from,omitempty"`
+	To               string   `json:"to,omitempty"`
+	Model            string   `json:"model"`
+	Input            float64  `json:"input"`
+	CacheRead        *float64 `json:"cache_read"`
+	CacheCreate      *float64 `json:"cache_create"`
+	CacheCreateFree  bool     `json:"cache_create_free,omitempty"`
+	Output           float64  `json:"output"`
 }
 
 type pricingVendorJSON struct {
@@ -54,12 +63,24 @@ type usageJSON struct {
 }
 
 type usageVendorJSON struct {
-	Vendor string             `json:"vendor"`
-	Label  string             `json:"label"`
-	Models []metric.ModelView `json:"models"`
+	StandardTierTokens int64 `json:"standard_fallback_tokens,omitempty"`
+	LongTierTokens     int64 `json:"long_tier_tokens,omitempty"`
+
+	CostCoverage   *float64           `json:"cost_coverage_pct,omitempty"`
+	PricedTokens   int64              `json:"priced_tokens"`
+	UnpricedTokens int64              `json:"unpriced_tokens,omitempty"`
+	Vendor         string             `json:"vendor"`
+	Label          string             `json:"label"`
+	Models         []metric.ModelView `json:"models"`
 }
 
 type usageTotalJSON struct {
+	StandardTierTokens int64 `json:"standard_fallback_tokens,omitempty"`
+	LongTierTokens     int64 `json:"long_tier_tokens,omitempty"`
+
+	PricedTokens int64    `json:"priced_tokens"`
+	CostCoverage *float64 `json:"cost_coverage_pct,omitempty"`
+
 	Total          int64  `json:"total"`
 	TotalM         string `json:"total_m"`
 	CostStatus     string `json:"cost_status"`
@@ -182,24 +203,39 @@ func (a *App) runPricing(flags Flags, home adapter.Home) int {
 		}
 		body := make([][]string, 0, len(g.rows))
 		for _, r := range g.rows {
-			body = append(body, []string{
-				r.Model,
-				rateCell(r.Miss, false),
-				rateCell(r.CacheRead, false),
-				rateCell(r.CacheCreate, r.CreateFree),
-				rateCell(r.Output, false),
-			})
+			label := r.Model
+			if r.ProductOnly {
+				label += " (产品价)"
+			}
+			if !r.To.IsZero() {
+				label += " (截至 " + rateTime(r.To) + ")"
+			}
+			if r.Verified != "" {
+				label += " (" + r.Verified + ")"
+			}
+			add := func(label string, row price.Rate) {
+				body = append(body, []string{label, rateCell(row.Miss, false), rateCell(row.CacheRead, false), rateCell(row.CacheCreate, row.CreateFree), rateCell(row.Output, false)})
+			}
+			add(label, r)
+			if r.LongFrom > 0 {
+				add(fmt.Sprintf("  输入 ≥%d", r.LongFrom), r.LongRate())
+			}
 		}
 		b.WriteString(table.FitRankedTable(headers, body, align, style, width))
 	}
-	b.WriteString("\n— = 该档无公开价（不会当成 $0）；限免 = 官方列出限时免费。\n")
-	b.WriteString("估价为 API 标价等价，不是订阅账单；核验日期是维护者核验日，不是运行日期。\n")
+	b.WriteString("\n长档按单次输入分档，仅对应工具按产品价估算。行内日期为单独核验日，历史有效期见 --json。\n— = 该档无公开价（不会当成 $0）；限免 = 官方列出限时免费。\n")
+	b.WriteString("估价按 API 或产品公开标价，不是订阅账单；核验日期是维护者核验日，不是运行日期。\n")
 	fmt.Fprint(a.Stdout, b.String())
 	return ExitOK
 }
 
-// catalogPayload is the plain `pricing --json` card dump. `pricing --usage
-// --json` reuses it and only adds the usage block on top.
+func rateTime(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339)
+}
+
 func catalogPayload(groups []pricingGroup) pricingJSON {
 	payload := pricingJSON{
 		Card:      price.CardVersion,
@@ -216,6 +252,8 @@ func catalogPayload(groups []pricingGroup) pricingJSON {
 		}
 		for _, r := range g.rows {
 			pv.Models = append(pv.Models, pricingModelJSON{
+				LongFrom: r.LongFrom, LongInputFactor: r.LongInputFactor, LongOutputFactor: r.LongOutputFactor, ProductOnly: r.ProductOnly, Source: r.URL, Verified: r.Verified,
+				From: rateTime(r.From), To: rateTime(r.To),
 				Model:           r.Model,
 				Input:           r.Miss,
 				CacheRead:       ratePtr(r.CacheRead),
@@ -360,14 +398,18 @@ func groupUsageByVendor(rows []metric.ModelSlice) []usageVendorGroup {
 // the dashboard estimate for the window; unpriced tokens are tracked so the
 // total never looks complete when part of the usage has no public price.
 type usageTotals struct {
+	standard, long                  int64
+	fractions                       price.Fractions
 	tokens, priced, unpriced, micro int64
 }
 
 func (t *usageTotals) add(m metric.ModelSlice) {
+	t.standard += m.StandardTierTokens
+	t.long += m.LongTierTokens
 	t.tokens += m.Slice.Total()
 	t.priced += m.Slice.PricedTokens
 	t.unpriced += m.Slice.UnpricedTokens
-	t.micro += m.Slice.CostMicro
+	t.micro = m.Slice.AddCost(t.micro, &t.fractions)
 }
 
 func (t usageTotals) status() string { return price.Status(t.priced, t.unpriced) }
@@ -378,9 +420,9 @@ func costText(status string, micro, unpriced int64) string {
 	usd := metric.FormatCostUSD(status, micro)
 	if unpriced > 0 {
 		if usd == "" {
-			return "— · 部分用量无公开价"
+			return "— · 未计价"
 		}
-		return usd + " · 部分用量无公开价"
+		return usd + " · 部分用量未计价"
 	}
 	if usd == "" {
 		return "—"
@@ -392,18 +434,25 @@ func usagePayload(rows []metric.ModelSlice, period string) *usageJSON {
 	u := &usageJSON{Period: period, Vendors: []usageVendorJSON{}}
 	var tot usageTotals
 	for _, g := range groupUsageByVendor(rows) {
+		var vendorTotal usageTotals
 		vg := usageVendorJSON{Vendor: g.id, Label: vendor.Label(g.id), Models: []metric.ModelView{}}
 		for _, m := range g.rows {
 			tot.add(m)
+			vendorTotal.add(m)
 			vg.Models = append(vg.Models, metric.ViewModel(m))
 		}
+		vg.StandardTierTokens, vg.LongTierTokens = vendorTotal.standard, vendorTotal.long
+		vg.CostCoverage = metric.CostCoverage(vendorTotal.priced, vendorTotal.tokens)
+		vg.PricedTokens, vg.UnpricedTokens = vendorTotal.priced, vendorTotal.unpriced
 		u.Vendors = append(u.Vendors, vg)
 	}
 	u.Total = usageTotalJSON{
-		Total:          tot.tokens,
-		TotalM:         metric.FormatM(tot.tokens),
-		CostStatus:     tot.status(),
-		CostUSD:        metric.FormatCostUSD(tot.status(), tot.micro),
+		StandardTierTokens: tot.standard, LongTierTokens: tot.long,
+		Total:        tot.tokens,
+		TotalM:       metric.FormatM(tot.tokens),
+		CostStatus:   tot.status(),
+		CostUSD:      metric.FormatCostUSD(tot.status(), tot.micro),
+		PricedTokens: tot.priced, CostCoverage: metric.CostCoverage(tot.priced, tot.tokens),
 		UnpricedTokens: tot.unpriced,
 	}
 	return u
@@ -428,9 +477,13 @@ func (a *App) printUsageBreakdown(flags Flags, rows []metric.ModelSlice, period 
 	}
 	var tot usageTotals
 	for _, g := range groupUsageByVendor(rows) {
-		fmt.Fprintf(&b, "\n%s（%s）\n", vendor.Label(g.id), g.id)
-		headers := []string{"模型", "未命中", "缓存读", "缓存写", "输出", "估价"}
-		align := []table.Align{table.AlignLeft, table.AlignRight, table.AlignRight, table.AlignRight, table.AlignRight, table.AlignRight}
+		var subtotal usageTotals
+		for _, m := range g.rows {
+			subtotal.add(m)
+		}
+		fmt.Fprintf(&b, "\n%s（%s） · 估价覆盖率 %s\n", vendor.Label(g.id), g.id, metric.CoverageText(subtotal.priced, subtotal.tokens))
+		headers := []string{"模型", "未命中", "缓存读", "缓存写", "输出", "覆盖率", "估价"}
+		align := []table.Align{table.AlignLeft, table.AlignRight, table.AlignRight, table.AlignRight, table.AlignRight, table.AlignRight, table.AlignRight}
 		if color {
 			for i, h := range headers {
 				headers[i] = table.Lemon(h, true)
@@ -444,8 +497,15 @@ func (a *App) printUsageBreakdown(flags Flags, rows []metric.ModelSlice, period 
 		b.WriteString(table.FitRankedTable(headers, body, align, style, width))
 	}
 	fmt.Fprintf(&b, "\n总计 %s · 估价 %s\n", metric.FormatM(tot.tokens), costText(tot.status(), tot.micro, tot.unpriced))
-	b.WriteString("单元格 = 用量 × 单价；— = 该档无用量或无公开价（无公开价 ≠ $0）；限免 = 官方列出限时免费。\n")
-	b.WriteString("估价为 API 标价等价，不是订阅账单；只计入有公开价的用量。\n")
+	fmt.Fprintf(&b, "估价覆盖率 %s · 已计价 %s / %s\n", metric.CoverageText(tot.priced, tot.tokens), metric.FormatM(tot.priced), metric.FormatM(tot.tokens))
+	if tot.standard > 0 {
+		fmt.Fprintf(&b, "其中 %s 无法逐次分档，按对应模型基础档估算。\n", metric.FormatM(tot.standard))
+	}
+	if tot.long > 0 {
+		fmt.Fprintf(&b, "已确认长档 %s（含该次输出）。\n", metric.FormatM(tot.long))
+	}
+	b.WriteString("单元格显示用量 × 单价。多档或部分计价时不列统一单价。未匹配型号、缺单价的用量未计价。\n")
+	b.WriteString("估价按 API 或产品公开标价，不是订阅账单；只计入有公开价的用量。\n")
 	fmt.Fprint(a.Stdout, b.String())
 }
 
@@ -454,9 +514,16 @@ func usageModelRow(m metric.ModelSlice) []string {
 	free := false
 	// A partial row mixes priced and unpriced events. Showing the card rate
 	// beside the whole component would price tokens the card does not cover.
-	if r := m.Rate; r != nil && m.Slice.UnpricedTokens == 0 {
+	if r := m.Rate; r != nil && !m.MixedRates && m.Slice.UnpricedTokens == 0 {
 		miss, cacheRead, cacheCreate, output = r.Miss, r.CacheRead, r.CacheCreate, r.Output
 		free = r.CreateFree
+	}
+	suffix := ""
+	if m.MixedRates {
+		suffix = " · 分档"
+	}
+	if m.StandardTierTokens > 0 {
+		suffix += " · 含基础档估算"
 	}
 	return []string{
 		table.Truncate(m.Slice.Label, 36),
@@ -464,7 +531,8 @@ func usageModelRow(m metric.ModelSlice) []string {
 		usageCell(m.Slice.CacheRead, cacheRead, false),
 		usageCell(m.Slice.CacheCreate, cacheCreate, free),
 		usageCell(m.Slice.Output, output, false),
-		costText(m.Slice.CostStatus, m.Slice.CostMicro, m.Slice.UnpricedTokens),
+		metric.CoverageText(m.PricedTokens, m.Total()),
+		costText(m.Slice.CostStatus, m.Slice.CostMicro, m.Slice.UnpricedTokens) + suffix,
 	}
 }
 

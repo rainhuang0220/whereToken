@@ -9,6 +9,7 @@ package price
 
 import (
 	"fmt"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -27,7 +28,7 @@ const (
 // CardVersion identifies the baked-in rate table. Historical events use the
 // card whose [From, To) contains the timestamp. Undated events use the latest
 // card and are marked partial if any sibling is dated.
-const CardVersion = "2026-08-19"
+const CardVersion = "2026-12-17"
 
 // Rate is USD per 1,000,000 tokens.
 type Rate struct {
@@ -39,7 +40,11 @@ type Rate struct {
 	// CreateFree marks a card whose cache write is listed as free (Z.ai
 	// "Cached Input Storage: Limited-time Free") rather than unlisted.
 	// A free component bills $0; an unlisted one makes the event unpriced.
-	CreateFree bool
+	CreateFree                        bool
+	LongFrom                          int64 // inclusive prompt-token threshold
+	LongInputFactor, LongOutputFactor float64
+	ProductOnly                       bool
+	URL, Verified                     string // row-level overrides for legacy cards
 }
 
 func (r Rate) Contains(t time.Time) bool {
@@ -52,18 +57,46 @@ func (r Rate) Contains(t time.Time) bool {
 	return true
 }
 
+// Fractions carries sub-microdollars independently for input, cache read,
+// cache write and output. All published rates have at most four decimals.
+type Fractions [4]int64
+
+func (f *Fractions) Add(other Fractions) (carry [4]int64) {
+	for i, v := range other {
+		f[i] += v
+		carry[i] = f[i] / 10000
+		f[i] %= 10000
+	}
+	return
+}
+
 type Charge struct {
+	StandardFallback, LongTier           bool
+	Fractions                            Fractions
 	OK                                   bool
 	Micro                                int64
 	Miss, CacheRead, CacheCreate, Output int64
 	Version                              string
 }
 
-func Micro(tokens int64, usdPerM float64) int64 {
+func splitCost(tokens int64, usdPerM float64) (int64, int64) {
 	if tokens <= 0 || usdPerM <= 0 {
-		return 0
+		return 0, 0
 	}
-	return int64(float64(tokens) * usdPerM)
+	rate := int64(math.Round(usdPerM * 10000))
+	if rate == 0 {
+		return 0, 0
+	}
+	tail := (tokens % 10000) * rate
+	if tokens/10000 > (math.MaxInt64-tail/10000)/rate {
+		return math.MaxInt64, 0
+	}
+	return (tokens/10000)*rate + tail/10000, tail % 10000
+}
+
+func Micro(tokens int64, usdPerM float64) int64 {
+	micro, _ := splitCost(tokens, usdPerM)
+	return micro
 }
 
 func FormatUSD(micro int64) string {
@@ -81,20 +114,92 @@ func FormatUSD(micro int64) string {
 	return s
 }
 
+// LongRate returns the whole-request rate, including discounted cache reads.
+func (r Rate) LongRate() Rate {
+	if r.LongFrom > 0 {
+		r.Miss *= r.LongInputFactor
+		r.CacheRead *= r.LongInputFactor
+		r.CacheCreate *= r.LongInputFactor
+		r.Output *= r.LongOutputFactor
+	}
+	return r
+}
+
+// Build products are scoped to the reporting tool. An effort suffix does
+// not change the speed tier. Keep the original ID for exact CLI filters.
+var buildID = regexp.MustCompile(`^(?:cursor-)?grok-(4\.[567])(?:-build)?(?:-(?:minimal|low|medium|high|xhigh))?(-fast)?$`)
+
+func productRate(e event.UsageEvent) (Rate, bool) {
+	if e.Source != "cursor" && e.Source != "grok" {
+		return Rate{}, false
+	}
+	id := strings.ToLower(strings.TrimSpace(e.Model))
+	switch e.Vendor {
+	case "xai":
+		// Some Cursor exports put effort after the speed suffix.
+		if base, effort, ok := strings.Cut(id, "-fast-"); ok && (effortSuffix[effort] || effort == "xhigh") {
+			id = base + "-fast"
+		}
+		m := buildID.FindStringSubmatch(id)
+		if m == nil || (e.Source == "grok" && !strings.Contains(id, "-build")) {
+			return Rate{}, false
+		}
+		id = "grok-" + m[1] + "-build" + m[2]
+	case "cursor":
+		if e.Source != "cursor" || !strings.HasPrefix(id, "composer-") {
+			return Rate{}, false
+		}
+	default:
+		return Rate{}, false
+	}
+	for _, r := range table {
+		if r.ProductOnly && r.Model == id && r.Vendor == e.Vendor && (e.Timestamp.IsZero() || r.Contains(e.Timestamp)) {
+			return r, true
+		}
+	}
+	return Rate{}, false
+}
+
+// ResolveEvent prices input (including cache) at actual volume. An oversized
+// aggregate may contain many short calls. The standard reference is explicit
+// whenever the source cannot establish a single request.
+func ResolveEvent(e event.UsageEvent) (Rate, string, bool) {
+	r, n, ok, _, _ := resolveTier(e)
+	return r, n, ok
+}
+
+func resolveTier(e event.UsageEvent) (r Rate, norm string, ok, fallback, long bool) {
+	if r, ok = productRate(e); ok {
+		norm = strings.TrimSpace(e.Model)
+	} else {
+		r, norm, ok = Resolve(e.Vendor, e.Model, e.Timestamp)
+	}
+	if !ok || r.LongFrom == 0 || (e.Miss < r.LongFrom && e.CacheRead < r.LongFrom-e.Miss && e.CacheCreate < r.LongFrom-e.Miss-e.CacheRead) {
+		return
+	}
+	first := e.Source == "codex" && (strings.HasSuffix(e.RequestID, ".jsonl:1") || strings.HasSuffix(e.RequestID, "\x1f1") || e.RequestID == "1")
+	if e.SkipRequest || (e.Source == "grok" && e.GrokCalls != 1) || first {
+		return r, norm, true, true, false
+	}
+	return r.LongRate(), norm, true, false, true
+}
+
 func Event(e event.UsageEvent) Charge {
-	r, ok := Lookup(e.Vendor, Normalize(e.Vendor, e.Model), e.Timestamp)
+	r, _, ok, fallback, long := resolveTier(e)
 	if !ok {
 		return Charge{}
 	}
 	if unpricedComponent(e, r) {
 		return Charge{}
 	}
-	miss := Micro(e.Miss, r.Miss)
-	cr := Micro(e.CacheRead, r.CacheRead)
-	cc := Micro(e.CacheCreate, r.CacheCreate)
-	out := Micro(e.Output, r.Output)
+	miss, fm := splitCost(e.Miss, r.Miss)
+	cr, fr := splitCost(e.CacheRead, r.CacheRead)
+	cc, fc := splitCost(e.CacheCreate, r.CacheCreate)
+	out, fo := splitCost(e.Output, r.Output)
 	return Charge{
-		OK:          true,
+		OK:               true,
+		StandardFallback: fallback, LongTier: long,
+		Fractions:   Fractions{fm, fr, fc, fo},
 		Micro:       miss + cr + cc + out,
 		Miss:        miss,
 		CacheRead:   cr,
@@ -117,6 +222,9 @@ func Lookup(vendor, model string, ts time.Time) (Rate, bool) {
 	var best Rate
 	found := false
 	for _, r := range table {
+		if r.ProductOnly {
+			continue
+		}
 		if r.Vendor != vend && r.Vendor != "*" {
 			continue
 		}
@@ -185,13 +293,8 @@ func leftBoundaryOK(canon string, at int, pattern string) bool {
 }
 
 func rightBoundaryOK(canon string, after int) bool {
-	if after >= len(canon) {
-		return true
-	}
-	c := canon[after]
-	// After the pattern, '.', '-', or a digit is a different id
-	// (opus-4 must not steal opus-4.6; grok-4 must not steal grok-4-fast).
-	return c != '.' && c != '-' && (c < '0' || c > '9')
+	// Never inherit pricing for a longer sibling (e.g. GLM-4.6V).
+	return after == len(canon)
 }
 
 func Canonical(model string) string {
@@ -200,6 +303,9 @@ func Canonical(model string) string {
 		s = s[i+1:]
 	}
 	s = strings.ReplaceAll(s, "_", "-")
+	if strings.HasPrefix(s, "qwen") {
+		return s // Preserve exact dated Model Studio release IDs.
+	}
 	return foldVersionDots(s)
 }
 
@@ -219,13 +325,22 @@ var modelVersionRe = regexp.MustCompile(`^\d+(\.\d+)?(\.\d+)?$`)
 // patterns use. Version-first ids (claude-4.6-opus-high-thinking) become
 // claude-opus-4.6; one trailing effort token is dropped when the rest still
 // names a version (gpt-5-high → gpt-5). Anything else passes Canonical
-// through unchanged. vendor is reserved; matching is id-shape only.
+// through unchanged. Only the explicitly documented Kimi Code route maps K3.
 func Normalize(vendor, model string) string {
 	canon := Canonical(model)
+	if vendor == "moonshot" && strings.EqualFold(strings.TrimSpace(model), "kimi-code/"+canon) {
+		switch canon {
+		case "k3", "k3.1-pro", "k3.1-pro-highspeed":
+			return "kimi-" + canon
+		}
+	}
 	tokens := strings.Split(canon, "-")
 	if tokens[0] == "claude" {
 		family, version := "", ""
 		for _, tok := range tokens[1:] {
+			if !claudeFamily[tok] && versionToken(tok) == "" && !effortSuffix[tok] && tok != "max" && tok != "xhigh" {
+				return canon
+			}
 			if family == "" && claudeFamily[tok] {
 				family = tok
 			}
@@ -270,10 +385,16 @@ type resolvedRate struct {
 // return value is the normalized id actually priced. ok=false means no card
 // matches: cost stays unavailable, never zero.
 func Resolve(vendor, model string, ts time.Time) (Rate, string, bool) {
+	vendor = strings.ToLower(strings.TrimSpace(vendor))
 	norm := Normalize(vendor, model)
 	day := int64(-1)
 	if !ts.IsZero() {
 		day = ts.Unix() / 86400
+		// Sub-day rate changes must not share a day cache entry.
+		if vendor == "deepseek" || vendor == "xiaomi" {
+			r, ok := Lookup(vendor, norm, ts)
+			return r, norm, ok
+		}
 	}
 	key := vendor + "|" + norm + "|" + strconv.FormatInt(day, 10)
 	if hit, ok := resolveMemo.Load(key); ok {

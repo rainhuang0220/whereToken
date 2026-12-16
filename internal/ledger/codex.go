@@ -1,0 +1,110 @@
+package ledger
+
+import (
+	"database/sql"
+
+	"github.com/rainhuang0220/whereToken/internal/event"
+)
+
+// ReconcileCodex accepts only an exact replay of the previous payload. Changes
+// are atomic with their revisions and permit. A reverted or conflicting fact
+// remains authoritative. Cached readers only overlay committed revisions.
+func (l *Ledger) ReconcileCodex(events []event.UsageEvent, apply bool) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	tx, err := l.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	edited := map[string]bool{}
+	reverted := map[string]bool{}
+	rows, err := tx.Query("SELECT fact_id,reason FROM revisions WHERE fact_id LIKE 'codex' || char(31) || '%' ORDER BY id")
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var id, reason string
+		if err := rows.Scan(&id, &reason); err != nil {
+			rows.Close()
+			return err
+		}
+		edited[id] = true
+		reverted[id] = reason != "codex-inclusive-output" && reason != "codex-inherited-prefix"
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for i, e := range events {
+		if e.Source != "codex" {
+			continue
+		}
+		id, ok := Key(e)
+		if !ok {
+			continue
+		}
+		p := e.Codex
+		candidate := apply && p != nil && p.Inclusive && (p.Delta.ReasoningOutputTokens > 0 || e.Output != p.Delta.OutputTokens || e.Miss+e.CacheRead != p.Delta.InputTokens)
+		if !edited[id] && !candidate {
+			continue
+		}
+		cur, ver, found, err := loadFact(tx, id)
+		if err != nil {
+			return err
+		}
+		if !found {
+			continue
+		}
+		if candidate && !reverted[id] && (!edited[id] || ver == 2) {
+			changed, err := correctCodex(tx, cur, ver, e)
+			if err != nil {
+				return err
+			}
+			if changed {
+				edited[id] = true
+				continue
+			}
+		}
+		if cur.TS == e.Timestamp.UnixNano() && cur.Model == e.Model && cur.Vendor == e.Vendor {
+			events[i].Miss, events[i].CacheRead, events[i].CacheCreate = cur.Miss, cur.CacheRead, cur.CacheCreate
+			events[i].Output, events[i].Reasoning = cur.Output, cur.Reasoning
+		}
+	}
+	return tx.Commit()
+}
+
+func correctCodex(tx *sql.Tx, cur fact, ver int, e event.UsageEvent) (bool, error) {
+	p := e.Codex
+	d := p.Delta
+	prev := e
+	prev.Miss, prev.CacheRead, prev.CacheCreate = d.InputTokens-d.CachedInputTokens, d.CachedInputTokens, d.CacheWriteInputTokens
+	prev.Output, prev.Reasoning = d.OutputTokens, d.ReasoningOutputTokens
+	if ver == 1 {
+		prev.Output += prev.Reasoning
+	}
+	nextVer, reason := 2, "codex-inclusive-output"
+	if e.Miss != prev.Miss || e.CacheRead != prev.CacheRead || e.Output != d.OutputTokens || e.Reasoning != prev.Reasoning {
+		last := p.Last
+		if !p.Inherited || !p.First || cur.RequestKey != "1" || e.Miss != last.InputTokens-last.CachedInputTokens || e.CacheRead != last.CachedInputTokens || e.Output != last.OutputTokens || e.Reasoning != last.ReasoningOutputTokens {
+			return false, nil
+		}
+		nextVer, reason = 3, "codex-inherited-prefix"
+	}
+	if ver >= nextVer || cur.Hash != factFrom(prev, cur.ID).Hash || cur.Hash != hashFact(cur) {
+		return false, nil
+	}
+	next := factFrom(e, cur.ID)
+	if !superset(cur, next) || next.Miss < 0 || next.Output < 0 || next.CacheRead < 0 || next.Reasoning < 0 || next.CacheCreate != cur.CacheCreate {
+		return false, nil
+	}
+	if err := insertRevision(tx, cur, next, ver, nextVer, reason); err != nil {
+		return false, err
+	}
+	if err := writeFact(tx, next, nextVer); err != nil {
+		return false, err
+	}
+	return true, adjustPermit(tx, reason, factTokens(next)-factTokens(cur))
+}

@@ -30,8 +30,8 @@ else
   asset="wheretoken_${goos}_${goarch}.tar.gz"
   binname=wheretoken
 fi
-old_ver=0.7.22
-ver=0.7.23-rc.1
+old_ver=0.7.23
+ver=0.7.24-rc.1
 old_url="https://github.com/rainhuang0220/whereToken/releases/download/v${old_ver}/${asset}"
 
 py() {

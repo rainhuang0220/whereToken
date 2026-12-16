@@ -37,6 +37,9 @@ func Render(snap Snapshot, opt Options) string {
 	}
 	b.WriteByte('\n')
 	b.WriteString(table.FitKPIBox(kpiCells(snap, opt.Color), style, opt.Width))
+	if snap.Total > 0 {
+		writeWrapped(&b, fmt.Sprintf("估价覆盖率 %s · 已计价 %s / %s", metric.CoverageText(snap.PricedTokens, snap.Total), metric.FormatM(snap.PricedTokens), snap.TotalM), opt.Width)
+	}
 	leg := legend(opt.Width)
 	if opt.Color {
 		leg = table.Dim(strings.TrimRight(leg, "\n"), true) + "\n"
@@ -213,7 +216,7 @@ func rowCost(r Row) string {
 		return "—"
 	}
 	if r.CostStatus == "partial" {
-		return usd + " · 部分"
+		return usd + " · " + metric.CoverageText(r.PricedTokens, r.Total)
 	}
 	return usd
 }

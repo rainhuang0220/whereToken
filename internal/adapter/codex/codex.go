@@ -36,13 +36,23 @@ func (Adapter) Discover(home adapter.Home) []adapter.SourceRoot {
 
 func (Adapter) Parse(root adapter.SourceRoot, emit func(event.UsageEvent), emitTurn func(event.TurnEvent)) error {
 	var first error
+	var rows []event.UsageEvent
+	collect := func(e event.UsageEvent) { rows = append(rows, e) }
+	defer func() {
+		if first == nil {
+			Reconcile(rows)
+		}
+		for _, e := range rows {
+			emit(e)
+		}
+	}()
 	visited := map[string]struct{}{}
 	liveSessions := map[string]struct{}{}
 	emitLive := func(e event.UsageEvent) {
 		if e.SessionID != "" {
 			liveSessions[e.SessionID] = struct{}{}
 		}
-		emit(e)
+		collect(e)
 	}
 	emitLiveTurn := func(t event.TurnEvent) {
 		if t.SessionID != "" {
@@ -70,9 +80,10 @@ func (Adapter) Parse(root adapter.SourceRoot, emit func(event.UsageEvent), emitT
 		return nil
 	})
 	if err != nil {
+		first = err
 		return err
 	}
-	replayDeletedRollouts(root.Path, visited, liveSessions, emit, emitTurn)
+	replayDeletedRollouts(root.Path, visited, liveSessions, collect, emitTurn)
 	return first
 }
 
@@ -122,13 +133,7 @@ func isRollout(path string) bool {
 	return strings.Contains(slash, "/sessions/") || strings.Contains(slash, "/archived_sessions/")
 }
 
-type tokenUsage struct {
-	InputTokens           int64 `json:"input_tokens"`
-	CachedInputTokens     int64 `json:"cached_input_tokens"`
-	CacheWriteInputTokens int64 `json:"cache_write_input_tokens"`
-	OutputTokens          int64 `json:"output_tokens"`
-	ReasoningOutputTokens int64 `json:"reasoning_output_tokens"`
-}
+type tokenUsage event.CodexCounts
 
 func (u tokenUsage) advances(prev tokenUsage) bool {
 	return u.InputTokens > prev.InputTokens ||
@@ -234,7 +239,7 @@ func handleRolloutLine(b []byte, path string, root adapter.SourceRoot, st *rollo
 			if st.haveTotal {
 				deltaFrom = st.prevTotal
 			}
-			emitUsage(path, root, st.model, ts, &st.seq, deltaFrom, cur, emit)
+			emitUsage(path, root, st.model, ts, &st.seq, deltaFrom, cur, proof(deltaFrom, cur, p.Info.Last, !st.haveTotal), emit)
 			st.prevTotal = cur
 			st.haveTotal = true
 			return
@@ -244,7 +249,9 @@ func handleRolloutLine(b []byte, path string, root adapter.SourceRoot, st *rollo
 			if st.haveLast && cur == st.lastSeen {
 				return
 			}
-			emitUsage(path, root, st.model, ts, &st.seq, tokenUsage{}, cur, emit)
+			ev := proof(tokenUsage{}, cur, nil, false)
+			ev.Total = event.CodexCounts{}
+			emitUsage(path, root, st.model, ts, &st.seq, tokenUsage{}, cur, ev, emit)
 			st.lastSeen = cur
 			st.haveLast = true
 			if !st.haveTotal {
@@ -267,7 +274,7 @@ func handleRolloutLine(b []byte, path string, root adapter.SourceRoot, st *rollo
 	}
 }
 
-func emitUsage(path string, root adapter.SourceRoot, model string, ts time.Time, seq *int, prev, cur tokenUsage, emit func(event.UsageEvent)) {
+func emitUsage(path string, root adapter.SourceRoot, model string, ts time.Time, seq *int, prev, cur tokenUsage, evidence *event.CodexProof, emit func(event.UsageEvent)) {
 	inDelta := cur.InputTokens - prev.InputTokens
 	cachedDelta := cur.CachedInputTokens - prev.CachedInputTokens
 	writeDelta := cur.CacheWriteInputTokens - prev.CacheWriteInputTokens
@@ -292,8 +299,15 @@ func emitUsage(path string, root adapter.SourceRoot, model string, ts time.Time,
 	if miss < 0 {
 		miss = 0
 	}
+	// Normalize at first ingestion, before the per-file ledger checkpoint.
+	// Preserve the old convention only where inclusive output is unproven.
+	output := outDelta + reasonDelta
+	if evidence.Inclusive {
+		output = outDelta
+	}
 	*seq++
 	emit(event.UsageEvent{
+		Codex:       evidence,
 		Source:      "codex",
 		Vendor:      vendor.Lookup(model, ""),
 		SourceRoot:  root.Path,
@@ -304,7 +318,7 @@ func emitUsage(path string, root adapter.SourceRoot, model string, ts time.Time,
 		Miss:        miss,
 		CacheRead:   cachedDelta,
 		CacheCreate: writeDelta,
-		Output:      outDelta + reasonDelta,
+		Output:      output,
 		Reasoning:   reasonDelta,
 		Quality:     event.QualityAuthoritative,
 		Derivation:  event.DeriveDerived,

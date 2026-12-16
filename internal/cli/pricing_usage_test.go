@@ -17,7 +17,7 @@ import (
 // The testApp fixture prices like this:
 //   - claude-opus-4.6 (anthropic): 1.00 M miss × $5.00, 9.00 M cache read ×
 //     $0.50, 0.10 M output × $25.00 → $12.0000, complete.
-//   - MiniMax-M3 (minimax) and k3 (moonshot): no public card row →
+//   - MiniMax-Unlisted (minimax) and k3 (moonshot): no public card row →
 //     raw model labels, 1.58 M unpriced, never $0.
 //   - Total: 11.68 M, $12.0000, partial.
 
@@ -29,7 +29,8 @@ func TestPricingUsageHumanBreakdown(t *testing.T) {
 	for _, want := range []string{
 		"单价单位：美元 / 每百万 tokens（USD per 1M tokens）",
 		"周期：有账本以来",
-		"Anthropic（anthropic）",
+		"Anthropic（anthropic） · 估价覆盖率 100.00%",
+		"估价覆盖率 86.47%",
 		"claude-opus-4.6",
 		"1.00 M × $5.00",
 		"9.00 M × $0.50",
@@ -37,12 +38,12 @@ func TestPricingUsageHumanBreakdown(t *testing.T) {
 		"$12.0000",
 		"MiniMax（minimax）",
 		"Moonshot（moonshot）",
-		"MiniMax-M3",
+		"MiniMax-Unlisted",
 		"k3",
 		"0.50 M × —",
 		"0.80 M × —",
-		"部分用量无公开价",
-		"总计 11.68 M · 估价 $12.0000 · 部分用量无公开价",
+		"部分用量未计价",
+		"总计 11.68 M · 估价 $12.0000 · 部分用量未计价",
 		"不是订阅账单",
 	} {
 		if !strings.Contains(out, want) {
@@ -82,7 +83,7 @@ func TestPricingUsageWindowFlags(t *testing.T) {
 	if !strings.Contains(out, "总计 10.10 M · 估价 $12.0000") {
 		t.Fatalf("2026-08-15 alone is the priced anthropic day:\n%s", out)
 	}
-	if strings.Contains(out, "部分用量无公开价") {
+	if strings.Contains(out, "部分用量未计价") {
 		t.Fatalf("that day prices completely:\n%s", out)
 	}
 }
@@ -95,7 +96,7 @@ func TestPricingUsageVendorAndModelFilters(t *testing.T) {
 	if !strings.Contains(out, "Anthropic（anthropic）") || !strings.Contains(out, "总计 10.10 M · 估价 $12.0000") {
 		t.Fatalf("--vendor anthropic:\n%s", out)
 	}
-	for _, gone := range []string{"MiniMax（minimax）", "Moonshot（moonshot）", "部分用量无公开价"} {
+	for _, gone := range []string{"MiniMax（minimax）", "Moonshot（moonshot）", "部分用量未计价"} {
 		if strings.Contains(out, gone) {
 			t.Fatalf("--vendor anthropic must hide %q:\n%s", gone, out)
 		}
@@ -149,7 +150,7 @@ func TestPricingUsageJSONExtendsCatalog(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &payload); err != nil {
 		t.Fatalf("%s", out)
 	}
-	if payload.Card != "2026-08-19" || payload.Unit != "usd_per_1m_tokens" {
+	if payload.Card != "2026-12-17" || payload.Unit != "usd_per_1m_tokens" {
 		t.Fatalf("catalog keys must stay: %+v", payload)
 	}
 	if payload.Usage.Period != "有账本以来" {
@@ -181,7 +182,7 @@ func TestPricingUsageJSONExtendsCatalog(t *testing.T) {
 			}
 			if v.Vendor == "minimax" {
 				foundUnknown = true
-				if m.Label != "MiniMax-M3" || m.CostStatus != "unavailable" || m.CostUSD != "" {
+				if m.Label != "MiniMax-Unlisted" || m.CostStatus != "unavailable" || m.CostUSD != "" {
 					t.Fatalf("unpriced row stays unavailable, never $0: %+v", m)
 				}
 				if m.UnitPrices.Miss != nil || m.UnitPrices.Output != nil {
@@ -196,14 +197,14 @@ func TestPricingUsageJSONExtendsCatalog(t *testing.T) {
 	if !foundPriced || !foundUnknown {
 		t.Fatalf("vendors: %+v", payload.Usage.Vendors)
 	}
-	// The catalog payload is unchanged: eight providers ride along.
+	// The catalog payload is unchanged: ten providers ride along.
 	var raw struct {
 		Providers []map[string]any `json:"providers"`
 	}
 	if err := json.Unmarshal([]byte(out), &raw); err != nil {
 		t.Fatal(err)
 	}
-	if len(raw.Providers) != 8 {
+	if len(raw.Providers) != 11 {
 		t.Fatalf("providers: %d", len(raw.Providers))
 	}
 }
@@ -275,19 +276,20 @@ func TestPricingUsageOnRealFixtureHome(t *testing.T) {
 		t.Fatalf("code=%d %s", code, errb.String())
 	}
 	s := out.String()
-	// kimi-code/k3 has no public card row: real tokens, unavailable price.
+	// Explicit Kimi Code alias resolves to the K3 API card.
 	for _, want := range []string{
 		"单价单位：美元 / 每百万 tokens",
 		"Moonshot（moonshot）",
-		"kimi-code/k3",
-		"总计 0.0012 M · 估价 — · 部分用量无公开价",
+		"kimi-k3",
+		"总计 0.0012 M · 估价 $0.0010",
+		"估价覆盖率 100.00%",
 	} {
 		if !strings.Contains(s, want) {
 			t.Fatalf("fixture home missing %q:\n%s", want, s)
 		}
 	}
-	if strings.Contains(s, "$0.00") {
-		t.Fatalf("unpriced is never $0:\n%s", s)
+	if strings.Contains(s, "$0.0000") {
+		t.Fatalf("must not fake zero:\n%s", s)
 	}
 }
 
@@ -335,7 +337,7 @@ func TestPricingUsageRetainsUnpricedModelAndExactPricedAlias(t *testing.T) {
 		total         int64
 	}{
 		{"GROK-BOT-AUTOMATION", "grok-bot-automation", 111},
-		{"cursor-grok-4.6-xhigh-fast", "cursor-grok-4.6-xhigh-fast", 222},
+		{"cursor-grok-4.6-xhigh-unlisted", "cursor-grok-4.6-xhigh-unlisted", 222},
 		{"claude-4.6-opus-high-thinking", "claude-opus-4.6", 100},
 	} {
 		t.Run(tc.query, func(t *testing.T) {
@@ -343,7 +345,7 @@ func TestPricingUsageRetainsUnpricedModelAndExactPricedAlias(t *testing.T) {
 			app.Scan = func(adapter.Home) scan.Result {
 				return scan.Result{Events: []event.UsageEvent{
 					{Source: "cursor", Vendor: "xai", Model: "grok-bot-automation", RequestID: "a", Miss: 111},
-					{Source: "cursor", Vendor: "xai", Model: "cursor-grok-4.6-xhigh-fast", RequestID: "b", Miss: 222},
+					{Source: "cursor", Vendor: "xai", Model: "cursor-grok-4.6-xhigh-unlisted", RequestID: "b", Miss: 222},
 					{Source: "cursor", Vendor: "anthropic", Model: "claude-4.6-opus-high-thinking", RequestID: "c", Timestamp: time.Date(2026, 8, 15, 0, 0, 0, 0, time.UTC), Miss: 100},
 					{Source: "cursor", Vendor: "anthropic", Model: "claude-opus-4.6", RequestID: "d", Timestamp: time.Date(2026, 8, 15, 0, 0, 0, 0, time.UTC), Miss: 200},
 				}}
@@ -383,7 +385,7 @@ func TestPricingUsageFamilyQueryDoesNotAbsorbUnpricedEffortVariant(t *testing.T)
 	app, out, errb := testApp([]string{"pricing", "--usage", "--model=grok-4.6", "--json"})
 	app.Scan = func(adapter.Home) scan.Result {
 		return scan.Result{Events: []event.UsageEvent{
-			{Source: "cursor", Vendor: "xai", Model: "cursor-grok-4.6-xhigh-fast", RequestID: "effort", Timestamp: when, Miss: 50},
+			{Source: "cursor", Vendor: "xai", Model: "cursor-grok-4.6-xhigh-unlisted", RequestID: "effort", Timestamp: when, Miss: 50},
 		}}
 	}
 	if code := app.Run(); code != ExitOK {
@@ -404,7 +406,7 @@ func TestPricingUsageShortQueryKeepsPricedCardOnly(t *testing.T) {
 	app.Scan = func(adapter.Home) scan.Result {
 		return scan.Result{Events: []event.UsageEvent{
 			{Source: "cursor", Vendor: "moonshot", Model: "kimi-k3", RequestID: "card", Timestamp: when, Miss: 1_000_000},
-			{Source: "cursor", Vendor: "moonshot", Model: "kimi-code/k3", RequestID: "path", Timestamp: when, Miss: 7},
+			{Source: "cursor", Vendor: "moonshot", Model: "unverified/k3", RequestID: "path", Timestamp: when, Miss: 7},
 		}}
 	}
 	if code := app.Run(); code != ExitOK {
@@ -434,7 +436,7 @@ func TestPricingUsagePartialRowDoesNotApplyRateToUnpricedTokens(t *testing.T) {
 		t.Fatalf("exit=%d %s", code, errb.String())
 	}
 	text := out.String()
-	if strings.Contains(text, "$1.25") || !strings.Contains(text, "× —") || !strings.Contains(text, "部分用量无公开价") {
+	if strings.Contains(text, "$1.25") || !strings.Contains(text, "× —") || !strings.Contains(text, "部分用量未计价") {
 		t.Fatalf("partial row priced unpriced tokens: %s", text)
 	}
 }
@@ -443,7 +445,7 @@ func TestPricingUsageHumanExactModelMatchesJSONScope(t *testing.T) {
 	when := time.Date(2026, 8, 16, 0, 0, 0, 0, time.UTC)
 	events := []event.UsageEvent{
 		{Source: "cursor", Vendor: "xai", Model: "grok-4.6", RequestID: "priced", Timestamp: when, Miss: 1_000_000},
-		{Source: "cursor", Vendor: "xai", Model: "cursor-grok-4.6-xhigh-fast", RequestID: "effort", Timestamp: when, Miss: 50},
+		{Source: "cursor", Vendor: "xai", Model: "cursor-grok-4.6-xhigh-unlisted", RequestID: "effort", Timestamp: when, Miss: 50},
 	}
 	scan := func(adapter.Home) scan.Result { return scan.Result{Events: events} }
 	app, out, errb := testApp([]string{"pricing", "--usage", "--model=grok-4.6"})
@@ -452,7 +454,7 @@ func TestPricingUsageHumanExactModelMatchesJSONScope(t *testing.T) {
 		t.Fatalf("exit=%d %s", code, errb.String())
 	}
 	text := out.String()
-	if !strings.Contains(text, "grok-4.6") || strings.Contains(text, "cursor-grok-4.6-xhigh-fast") || strings.Contains(text, "未知模型") {
+	if !strings.Contains(text, "grok-4.6") || strings.Contains(text, "cursor-grok-4.6-xhigh-unlisted") || strings.Contains(text, "未知模型") {
 		t.Fatalf("human scope drifted: %s", text)
 	}
 	if !strings.Contains(text, "$2.0000") {
@@ -464,7 +466,7 @@ func TestPricingUsageExactScopeDoesNotFoldSiblingOrOtherVendor(t *testing.T) {
 	when := time.Date(2026, 8, 16, 0, 0, 0, 0, time.UTC)
 	events := []event.UsageEvent{
 		{Source: "cursor", Vendor: "xai", Model: "grok-4.6", RequestID: "priced", Timestamp: when, Miss: 1_000_000},
-		{Source: "cursor", Vendor: "xai", Model: "cursor-grok-4.6-xhigh-fast", RequestID: "effort", Timestamp: when, Miss: 50},
+		{Source: "cursor", Vendor: "xai", Model: "cursor-grok-4.6-xhigh-unlisted", RequestID: "effort", Timestamp: when, Miss: 50},
 		{Source: "cursor", Vendor: "moonshot", Model: "kimi-code/k3", RequestID: "slash", Timestamp: when, Miss: 7},
 		{Source: "cursor", Vendor: "moonshot", Model: "k3", RequestID: "raw-k3", Timestamp: when, Miss: 9},
 		{Source: "cursor", Vendor: "xai", Model: "k3", RequestID: "other-vendor", Timestamp: when, Miss: 11},
@@ -476,8 +478,8 @@ func TestPricingUsageExactScopeDoesNotFoldSiblingOrOtherVendor(t *testing.T) {
 		unpriced            bool
 	}{
 		{name: "priced card excludes effort variant", model: "grok-4.6", total: 1_000_000, ids: []string{"grok-4.6"}},
-		{name: "effort variant stays alone", model: "cursor-grok-4.6-xhigh-fast", total: 50, ids: []string{"cursor-grok-4.6-xhigh-fast"}, unpriced: true},
-		{name: "full path beats short name", model: "kimi-code/k3", total: 7, ids: []string{"kimi-code/k3"}, unpriced: true},
+		{name: "effort variant stays alone", model: "cursor-grok-4.6-xhigh-unlisted", total: 50, ids: []string{"cursor-grok-4.6-xhigh-unlisted"}, unpriced: true},
+		{name: "full path beats short name", model: "kimi-code/k3", total: 7, ids: []string{"kimi-k3"}},
 		{name: "raw k3 does not take the path model", model: "k3", total: 20, ids: []string{"k3", "k3"}, unpriced: true},
 		{name: "vendor narrows same model name", vendor: "xai", model: "k3", total: 11, ids: []string{"k3"}, unpriced: true},
 		{name: "family fallback still folds the priced alias", model: "opus-4.6", total: 0},

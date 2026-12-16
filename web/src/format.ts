@@ -156,12 +156,23 @@ export function costHonestyNote(view: Pick<SliceView, 'cost_usd' | 'cost_status'
   const usd = usableCostUSD(view.cost_usd)
   switch (view.cost_status) {
     case 'complete':
-      return usd ? `估价 ${usd} · API 标价等价，不是订阅账单` : ''
+      return usd ? `估价 ${usd} · 公开标价估算，不是订阅账单` : ''
     case 'partial':
-      return usd ? `估价 ${usd} · 部分无标价 · API 标价等价，不是订阅账单` : ''
+      return usd ? `估价 ${usd} · 部分无标价 · 公开标价估算，不是订阅账单` : ''
     case 'unavailable':
       return view.total > 0 ? '估价不可用 · 不会写成 $0' : ''
     default:
       return ''
   }
+}
+
+export function costCoverage(view: Pick<SliceView, 'total' | 'cost_status' | 'cost_coverage_pct' | 'unpriced_tokens'>): string {
+  if (view.total <= 0) return '—'
+  const pct = view.cost_coverage_pct ?? (view.unpriced_tokens != null
+    ? (view.total - view.unpriced_tokens) * 100 / view.total
+    : view.cost_status === 'complete' ? 100 : view.cost_status === 'unavailable' ? 0 : undefined)
+  if (pct == null || !Number.isFinite(pct) || pct < 0 || pct > 100) return '—'
+  if (pct > 0 && pct < 0.01) return '<0.01%'
+  if (pct > 99.99 && view.cost_status === 'partial') return '>99.99%'
+  return pct.toFixed(2) + '%'
 }
