@@ -103,3 +103,48 @@ func TestBrowserBridge(t *testing.T) {
 		t.Fatal("disconnect")
 	}
 }
+
+func TestBrowserReachesBackToOverlapAfterAbsence(t *testing.T) {
+	home := testhome.New(t.TempDir())
+	app, _, _ := testApp(nil)
+	if err := installBrowser(home, "linux", "/example", nil); err != nil {
+		t.Fatal(err)
+	}
+	csv := "Date,Model,Input (w/o Cache Write),Cache Read,Input (w/ Cache Write),Output Tokens,Total Tokens\n"
+	for i := 1; i <= 4; i++ {
+		csv += fmt.Sprintf("2026-05-0%dT00:01:00Z,grok-bot-default,1,2,3,4,10\n", i)
+	}
+	if r := app.browserMessage(home, browserRequest{Action: "connect", CSV: csv}); r.Added != 4 {
+		t.Fatal(r)
+	}
+	request, _ := json.Marshal(app.browserMessage(home, browserRequest{Action: "status"}))
+	var hint struct{ Since string }
+	json.Unmarshal(request, &hint)
+	if hint.Since != "2026-05-02" {
+		t.Errorf("need third latest distinct reading for catch-up, got %q", hint.Since)
+	}
+	csv += "2026-08-15T00:01:00Z,grok-bot-default,1,2,3,4,10\n"
+	if r := app.browserMessage(home, browserRequest{Action: "sync", CSV: csv}); r.Added != 1 {
+		t.Fatal(r)
+	}
+	if r := app.browserMessage(home, browserRequest{Action: "sync", CSV: csv}); r.Added != 0 || r.Status != "ok" {
+		t.Fatal(r)
+	}
+}
+
+func TestBrowserFailureVisibleAndSanitized(t *testing.T) {
+	home := testhome.New(t.TempDir())
+	app, _, _ := testApp(nil)
+	if err := installBrowser(home, "linux", "/example", nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, reason := range []string{"forbidden", "private-body"} {
+		var req browserRequest
+		json.Unmarshal([]byte(`{"action":"failure","reason":"`+reason+`"}`), &req)
+		app.browserMessage(home, req)
+		d := app.formatDayDiagnosis(home, "2026-08-16")
+		if !strings.Contains(d, "cursor_browser_attempt: forbidden") || strings.Contains(d, "private-body") {
+			t.Fatal(d)
+		}
+	}
+}

@@ -40,11 +40,11 @@ func browserManifestDirs(h adapter.Home, platform string) []string {
 		return []string{h.XDGConfig("google-chrome/NativeMessagingHosts"), h.XDGConfig("microsoft-edge/NativeMessagingHosts"), h.XDGConfig("chromium/NativeMessagingHosts")}
 	}
 }
-func writeBrowserFile(path string, data []byte) error {
+func writePrivateFile(path string, data []byte) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(filepath.Dir(path), ".cursor-")
+	f, err := os.CreateTemp(filepath.Dir(path), ".wheretoken-")
 	if err != nil {
 		return err
 	}
@@ -66,7 +66,7 @@ func installBrowser(h adapter.Home, platform, exe string, register func(string) 
 		if err != nil {
 			return err
 		}
-		if err := writeBrowserFile(filepath.Join(dir, "extension", name), data); err != nil {
+		if err := writePrivateFile(filepath.Join(dir, "extension", name), data); err != nil {
 			return err
 		}
 	}
@@ -76,7 +76,7 @@ func installBrowser(h adapter.Home, platform, exe string, register func(string) 
 	}
 	for _, base := range browserManifestDirs(h, platform) {
 		path := filepath.Join(base, browserHost+".json")
-		if err := writeBrowserFile(path, manifest); err != nil {
+		if err := writePrivateFile(path, manifest); err != nil {
 			return err
 		}
 		if platform == "windows" {
@@ -85,7 +85,7 @@ func installBrowser(h adapter.Home, platform, exe string, register func(string) 
 			}
 		}
 	}
-	return writeBrowserFile(filepath.Join(dir, "enabled"), []byte(browserOrigin))
+	return writePrivateFile(filepath.Join(dir, "enabled"), []byte(browserOrigin))
 }
 func (a *App) cursorBrowser(h adapter.Home, f Flags) int {
 	if f.Home != "" || a.LookupEnv("WHERETOKEN_HOME") != "" || a.LookupEnv("WHERETOKEN_LEDGER") != "" || a.wantOffline(f) {
@@ -99,32 +99,51 @@ func (a *App) cursorBrowser(h adapter.Home, f Flags) int {
 	}
 	fmt.Fprintln(a.Stdout, "Chrome / Edge → 扩展程序 → 开发者模式 → 加载已解压的扩展程序")
 	fmt.Fprintln(a.Stdout, filepath.Join(browserDir(h), "extension"))
-	fmt.Fprintln(a.Stdout, "登录 Cursor，点击 whereToken 扩展图标授权同步最近 31 个 UTC 日期的用量。浏览器运行时每小时同步。使用 wheretoken cursor disconnect 停止。")
+	fmt.Fprintln(a.Stdout, "登录 Cursor，点击 whereToken 扩展图标同步最近 31 个 UTC 日期。断档时最多回查 366 个 UTC 日期。浏览器运行时每小时同步。使用 wheretoken cursor disconnect 停止。")
 	return ExitOK
 }
 
 type browserRequest struct {
 	Action string   `json:"action"`
+	Reason string   `json:"reason"`
 	CSV    string   `json:"csv"`
 	Plan   *float64 `json:"plan"`
 }
 type browserResponse struct {
 	Status string `json:"status"`
 	Added  int    `json:"added"`
+	Since  string `json:"since,omitempty"`
 }
 
 // Chromium starts one native host per sendNativeMessage. Only a bounded CSV
 // and optional plan percentage are accepted. No URL, path, ledger key or command is controlled by the sender.
-func (a *App) browserMessage(h adapter.Home, r browserRequest) browserResponse {
-	reply := browserResponse{Status: "off"}
+func (a *App) browserMessage(h adapter.Home, r browserRequest) (reply browserResponse) {
+	reply = browserResponse{Status: "off"}
 	if !browserEnabled(h) || a.envOffline() || a.LookupEnv("WHERETOKEN_NO_LEDGER") == "1" {
 		return reply
 	}
 	switch r.Action {
 	case "status":
 		reply.Status = "ready"
+		if path, err := ledger.PathFor(h); err == nil {
+			if lg, err := ledger.OpenReadOnly(path); err == nil {
+				reply.Since, _ = lg.BrowserOverlapDay()
+				lg.Close()
+			}
+		}
+		return reply
+	case "failure":
+		if browserFailure(r.Reason) {
+			writeBrowserAttempt(h, r.Reason, a.Now())
+			return browserResponse{Status: "recorded"}
+		}
 		return reply
 	case "connect", "sync":
+		defer func() {
+			if reply.Status != "off" {
+				writeBrowserAttempt(h, reply.Status, a.Now())
+			}
+		}()
 	default:
 		return reply
 	}
@@ -147,6 +166,7 @@ func (a *App) browserMessage(h adapter.Home, r browserRequest) browserResponse {
 	if !browserEnabled(h) {
 		return browserResponse{Status: "off"}
 	}
+	reply.Status = "storage"
 	path, err := ledger.PathFor(h)
 	if err != nil {
 		return reply
@@ -199,4 +219,24 @@ func (a *App) runNativeBrowser(h adapter.Home) int {
 		return ExitFail
 	}
 	return ExitOK
+}
+
+func browserFailure(code string) bool {
+	switch code {
+	case "network", "invalid", "forbidden", "unauthorized", "redirect", "rate_limited":
+		return true
+	}
+	return false
+}
+func writeBrowserAttempt(h adapter.Home, code string, now time.Time) {
+	_ = writePrivateFile(filepath.Join(browserDir(h), "last-attempt"), []byte(code+" "+now.UTC().Format(time.RFC3339)))
+}
+func readBrowserAttempt(h adapter.Home) (string, string) {
+	data, err := os.ReadFile(filepath.Join(browserDir(h), "last-attempt"))
+	code, stamp, _ := strings.Cut(string(data), " ")
+	_, errTime := time.Parse(time.RFC3339, stamp)
+	if err != nil || errTime != nil || (!browserFailure(code) && code != "ok" && code != "busy" && code != "empty" && code != "mismatch" && code != "storage") {
+		return "unavailable", ""
+	}
+	return code, stamp
 }

@@ -174,6 +174,24 @@ func RunWithCollection(home adapter.Home, adapters []adapter.Adapter, report fun
 	return runWithProgress(home, adapters, report, &collectionRun{at: now(), now: now})
 }
 
+// CollectLocal scans only local logs. Omit both cloud-capable adapters
+// entirely, including their desktop login discovery paths.
+func CollectLocal(home adapter.Home, now func() time.Time) Result {
+	var local []adapter.Adapter
+	for _, ad := range Adapters(true) {
+		if ad.ID() != "cursor" && ad.ID() != "trae" {
+			local = append(local, ad)
+		}
+	}
+	run := &collectionRun{local: true, at: now(), now: now}
+	res := runWithProgress(home, local, nil, run)
+	if run.failed {
+		res.Errors = append(res.Errors, "local ledger unavailable")
+	}
+	res.Offline = true
+	return res
+}
+
 func runWithProgress(home adapter.Home, adapters []adapter.Adapter, report func(Progress), collection *collectionRun) Result {
 	index.ResetDeltas()
 	var st *index.Store
@@ -185,6 +203,9 @@ func runWithProgress(home adapter.Home, adapters []adapter.Adapter, report func(
 		}
 	}
 	lg := attachLedger(home, st)
+	if collection != nil && collection.local && lg == nil {
+		return Result{Errors: []string{"local ledger unavailable"}}
+	}
 	if lg != nil {
 		defer lg.Close()
 	}

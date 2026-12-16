@@ -1,5 +1,5 @@
 #!/bin/bash
-# Exercise wheretoken update from the published v0.7.21 binary to a
+# Exercise wheretoken update from the published v0.7.22 binary to a
 # locally built candidate. Does not tag, publish, or touch a Homebrew Cellar.
 # WHERETOKEN_HOME is an empty temp directory so macOS refresh rebootstrap
 # does not rewrite the owner's LaunchAgent.
@@ -30,8 +30,8 @@ else
   asset="wheretoken_${goos}_${goarch}.tar.gz"
   binname=wheretoken
 fi
-old_ver=0.7.21
-ver=0.7.22-rc.1
+old_ver=0.7.22
+ver=0.7.23-rc.1
 old_url="https://github.com/rainhuang0220/whereToken/releases/download/v${old_ver}/${asset}"
 
 py() {
@@ -106,6 +106,18 @@ fi
 "$old" --version | grep -Fqx "wheretoken ${ver}"
 "$old" --json --quiet >"$work/report.json"
 grep -q '"schema"' "$work/report.json"
+
+# Exercise the installed collector in the isolated home. No scheduler or
+# provider sign-in is required to collect local usage.
+mkdir -p "$home/.qoder/projects/fixture"
+cp "$root/testdata/adapters/qoder/usage.jsonl" "$home/.qoder/projects/fixture/sample.jsonl"
+"$old" collect once --json >"$work/collect.json"
+"$old" collect status --json >"$work/health.json"
+py -c 'import json,sys
+for arg in sys.argv[1:]:
+    h=json.load(open(arg))
+    assert h["scheduler"]=="off" and h["local_scan"]["result"]=="ok"
+    assert h["local_scan"]["sources"]["qoder"]=="read"' "$work/collect.json" "$work/health.json"
 
 # Idempotent second update.
 "$old" update --quiet

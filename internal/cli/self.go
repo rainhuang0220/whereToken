@@ -87,6 +87,13 @@ func (a *App) runUpdate(quiet bool) int {
 }
 
 func (a *App) runUninstall(quiet bool) int {
+	h := a.resolveHome("")
+	if _, err := os.Stat(collectPath(h, "removing")); err == nil || collectorEnabled(h) {
+		if a.scheduleCollector(h, false) != nil {
+			fmt.Fprintln(a.Stderr, "collect: could not remove local schedule, retry collect off before uninstalling")
+			return ExitFail
+		}
+	}
 	a.stopProfileRefreshAgent()
 	exe, err := a.exePath()
 	if err != nil {

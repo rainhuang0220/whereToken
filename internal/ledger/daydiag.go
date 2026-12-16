@@ -278,3 +278,15 @@ func oneWindow(l *Ledger, query, day string) (DayWindow, error) {
 	}
 	return w, err
 }
+
+// LatestGrokCLI excludes resume copies corrected out of local usage.
+func (l *Ledger) LatestGrokCLI() (time.Time, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var ts sql.NullInt64
+	err := l.db.QueryRow(`SELECT max(ts) FROM facts WHERE source='grok' AND derivation<>? AND (miss>0 OR cache_read>0 OR cache_create>0 OR output>0)`, grokReplay).Scan(&ts)
+	if err != nil || !ts.Valid {
+		return time.Time{}, err
+	}
+	return time.Unix(0, ts.Int64).UTC(), nil
+}

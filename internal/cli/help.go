@@ -7,6 +7,8 @@ USAGE
   wheretoken YYYY-MM-DD [flags]   report exactly one local calendar day
   wheretoken [flags] serve [--port 8787]
   wheretoken [flags] scan          observatory JSON (not schema 1; no --today/--tool)
+  wheretoken collect [status|once] [--json]  read health or scan local logs offline
+  wheretoken collect on|off       hourly local collection, no profile upload
   wheretoken [flags] sources
   wheretoken [flags] doctor     sources plus Community Rank and profile refresh (no upload)
   wheretoken [flags] rebuild     wipe the local scan index and rescan

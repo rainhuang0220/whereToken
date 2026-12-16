@@ -146,6 +146,8 @@ func (a *App) Run() int {
 	switch flags.Command {
 	case CommandServe:
 		return a.runServe(flags, home)
+	case CommandCollect:
+		return a.runCollect(home, flags)
 	case CommandScan:
 		return a.runScanJSON(home, flags.Quiet, flags.Offline)
 	case CommandSources:
@@ -427,6 +429,7 @@ func (a *App) runReport(flags Flags, home adapter.Home) int {
 			snap.Notes = append(snap.Notes, cursorWarning)
 		}
 	}
+	snap.Notes = append(snap.Notes, collectionWarnings(home, a.Now(), flags.Tool == "" || flags.Tool == "cursor")...)
 	if cached {
 		const msg = cachedReportNotice
 		if !slices.Contains(snap.Notes, msg) {
