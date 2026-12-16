@@ -1,7 +1,10 @@
 package cli
 
 import (
+	"github.com/rainhuang0220/whereToken/internal/adapter/qoder"
+	"github.com/rainhuang0220/whereToken/internal/event"
 	"os"
+	"slices"
 
 	"github.com/rainhuang0220/whereToken/internal/adapter"
 	"github.com/rainhuang0220/whereToken/internal/index"
@@ -36,6 +39,17 @@ func (a *App) cachedReport(home adapter.Home) (scan.Result, bool) {
 	if err != nil || gaps != 0 || len(events)+len(turns) == 0 {
 		return scan.Result{}, false
 	}
+	// An index created before Qoder support has no Qoder checkpoint.
+	// Read only that adapter once for this report. The next scheduled
+	// scan persists its checkpoint without forcing a live account scan.
+	if !slices.ContainsFunc(events, func(e event.UsageEvent) bool { return e.Source == "qoder" }) {
+		ad := qoder.Adapter{}
+		for _, root := range ad.Discover(home) {
+			if err := ad.Parse(root, func(e event.UsageEvent) { events = append(events, e) }, nil); err != nil {
+				return scan.Result{}, false
+			}
+		}
+	}
 	if os.Getenv("WHERETOKEN_NO_LEDGER") != "1" {
 		path, err := ledger.PathFor(home)
 		if err != nil {
@@ -50,7 +64,10 @@ func (a *App) cachedReport(home adapter.Home) (scan.Result, bool) {
 		if err != nil {
 			return scan.Result{}, false
 		}
-		events = append(events, extra...)
+		events, err = lg.WithoutGrokReplays(append(events, extra...))
+		if err != nil {
+			return scan.Result{}, false
+		}
 	}
 	return scan.Result{
 		Events:  events,

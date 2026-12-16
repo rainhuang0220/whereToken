@@ -14,6 +14,11 @@ USAGE
   wheretoken [flags] uninstall   remove this binary
   wheretoken [flags] community [status|on|off|serve]
   wheretoken [flags] cursor [status|connect|disconnect]
+  wheretoken cursor browser             register optional browser export sync
+  wheretoken cursor collect             collect linked usage in this terminal
+  wheretoken cursor watch               retry and collect hourly in the foreground
+  wheretoken cursor check < usage.csv    preview matching account rows offline
+  wheretoken cursor import < usage.csv   retain matched dashboard usage offline
   wheretoken cursor backfill --from DATE --to DATE   measured attribution, inclusive UTC dates
   wheretoken [flags] pricing     built-in model price card with official sources
   wheretoken pricing --usage     your usage priced by the card (--today/--since/--from/--to/--offline)
@@ -44,7 +49,8 @@ GitHub Release and brew tap rainhuang0220/wheretoken.
 
 wheretoken cursor connect records one explicit choice to read the operating
 system's protected Cursor session, then may ask once. A later scan of that
-same binary does not ask again. Disconnect deletes that choice and stops
+same binary can reuse an OS grant in the foreground. Cached interactive
+reports may check for missing usage hourly. Offline reads skip that step. Disconnect deletes that choice and stops
 later reads. It does not remove an allow the operating system already
 remembered for this binary. Remove that allow in the system keychain UI,
 then run connect again. A zero-config scan still does not read the secret.
@@ -73,10 +79,11 @@ FLAGS
   --since 7d           last N local calendar days including today (7d, 30d)
   --from DATE          inclusive start (YYYY-MM-DD or RFC3339, local timezone)
   --to DATE            inclusive end date (YYYY-MM-DD or RFC3339, local timezone)
-  --tool NAME          slice by tool (claude, kimi, grok, minimax, openclaw, opencode, codex, cursor, trae, gemini, qwen, cline, roo, kilo, zcode)
+  --date DATE          doctor: explain one local day; a hole is not printed as zero
+  --tool NAME          slice by tool (claude, kimi, grok, minimax, openclaw, opencode, codex, cursor, trae, gemini, qoder, qwen, cline, roo, kilo, zcode)
   --vendor NAME        slice by vendor (anthropic, moonshot, minimax, xai, …)
   --model NAME         slice by model id (user turns are per-tool, so that KPI is —)
-  --claude --kimi --grok --minimax --openclaw --codex --opencode --cursor --trae
+  --claude --kimi --grok --minimax --openclaw --codex --opencode --qoder --cursor --trae
                        same as --tool=that-id
   --json               JSON on stdout (schema 1; docs/cli-json.schema.json). scan is a different dump
   --ascii              ASCII box drawing (also auto on old Windows consoles)
@@ -171,6 +178,7 @@ EXAMPLES
   wheretoken --model=k3
   wheretoken sources
   wheretoken doctor
+  wheretoken doctor --date 2026-11-30
   wheretoken pricing
   wheretoken pricing --vendor anthropic
   wheretoken pricing --model opus --json

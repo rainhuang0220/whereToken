@@ -67,6 +67,12 @@ func snapshotSources(collection *publicprofile.CollectionEvidence, now time.Time
 	checks, _ := collection.At(now)
 	var out []publicprofile.SourceCoverage
 	for _, check := range checks {
+		// Servers through 0.7.21 reject the entire snapshot on a new
+		// source_status ID. Keep Qoder's check local until those servers
+		// advertise support. Numeric breakdowns and requests still travel.
+		if check.Source == "qoder" {
+			continue
+		}
 		if publicprofile.ValidateSourceCoverage(check.SourceCoverage) {
 			out = append(out, check.SourceCoverage)
 		}

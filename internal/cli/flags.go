@@ -52,6 +52,7 @@ type Flags struct {
 	Tool, Vendor         string
 	Model, Home          string
 	Since, From, To      string
+	Date                 string
 	Port                 int
 	Width                int
 	CompletionShell      string
@@ -119,8 +120,19 @@ func Parse(args []string) (Flags, error) {
 	if err := parseFlagSet(fs, &f, rest); err != nil {
 		return Flags{}, err
 	}
-	if dateArg && f.saw("today", "since", "from", "to") {
-		return Flags{}, usageError{msg: "positional date cannot be combined with --today, --since, --from, or --to\ntry `wheretoken --help`"}
+	if dateArg && f.saw("today", "since", "from", "to", "date") {
+		return Flags{}, usageError{msg: "positional date cannot be combined with --today, --since, --from, --to, or --date\ntry `wheretoken --help`"}
+	}
+	if f.Date != "" {
+		if _, err := time.Parse("2006-01-02", f.Date); err != nil {
+			return Flags{}, usageError{msg: fmt.Sprintf("invalid date %q (use a valid YYYY-MM-DD)\ntry `wheretoken --help`", f.Date)}
+		}
+		if f.saw("today", "since", "from", "to") {
+			return Flags{}, usageError{msg: "--date cannot be combined with --today, --since, --from, or --to\ntry `wheretoken --help`"}
+		}
+		if f.From == "" && f.To == "" {
+			f.From, f.To = f.Date, f.Date
+		}
 	}
 
 	if f.Command == CommandCompletion {
@@ -263,7 +275,7 @@ func checkPort(port int) error {
 	return nil
 }
 
-var shorthandIDs = []string{"claude", "kimi", "grok", "minimax", "openclaw", "codex", "opencode", "trae", "cursor"}
+var shorthandIDs = []string{"claude", "kimi", "grok", "minimax", "openclaw", "codex", "opencode", "trae", "cursor", "qoder"}
 
 type toolFlags struct {
 	tool, vendor, model string
@@ -307,6 +319,7 @@ func newFlagSet(f *Flags, tf *toolFlags) *flag.FlagSet {
 	fs.StringVar(&f.Since, "since", f.Since, "")
 	fs.StringVar(&f.From, "from", f.From, "")
 	fs.StringVar(&f.To, "to", f.To, "")
+	fs.StringVar(&f.Date, "date", f.Date, "")
 	fs.BoolVar(&f.ASCII, "ascii", f.ASCII, "")
 	fs.BoolVar(&f.NoColor, "no-color", f.NoColor, "")
 	fs.BoolVar(&f.Quiet, "quiet", f.Quiet, "")
@@ -461,7 +474,7 @@ func applyCommandWord(f *Flags, word string) bool {
 func finishCursor(f *Flags, extra []string) (Flags, error) {
 	if f.CursorAction == "" && len(extra) > 0 && !strings.HasPrefix(extra[0], "-") {
 		switch extra[0] {
-		case "status", "connect", "disconnect", "backfill":
+		case "status", "connect", "disconnect", "browser", "backfill", "import", "check", "collect", "watch":
 			f.CursorAction = extra[0]
 			extra = extra[1:]
 		default:

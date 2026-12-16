@@ -10,7 +10,9 @@ import (
 	_ "modernc.org/sqlite"
 
 	"github.com/rainhuang0220/whereToken/internal/adapter"
+	"github.com/rainhuang0220/whereToken/internal/adapter/testhome"
 	"github.com/rainhuang0220/whereToken/internal/event"
+	"github.com/rainhuang0220/whereToken/internal/index"
 )
 
 func TestParseMessageTokens(t *testing.T) {
@@ -142,5 +144,54 @@ func TestSQLAvoidsSecretsTables(t *testing.T) {
 		if strings.Contains(lower, banned) {
 			t.Fatalf("production SQL must not mention %q", banned)
 		}
+	}
+}
+
+type customHome struct {
+	adapter.Home
+	db string
+}
+
+func (h customHome) OpenCodeDB() string { return h.db }
+
+func TestWALCacheAndCustomDatabase(t *testing.T) {
+	home := testhome.New(t.TempDir())
+	dir := home.XDGData("opencode")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "channel.db")
+	db, err := sql.Open("sqlite", adapter.SQLiteURI(path, "mode=rwc"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE message (id TEXT,session_id TEXT,data TEXT); PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
+		t.Fatal(err)
+	}
+	st, err := index.Open(filepath.Join(t.TempDir(), "index.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	defer index.Use(st)()
+	for i, name := range []string{"channel.db", path} {
+		if _, err := db.Exec(`INSERT INTO message VALUES(?, 's', '{"role":"assistant","tokens":{"input":7}}')`, i); err != nil {
+			t.Fatal(err)
+		}
+		roots := (Adapter{}).Discover(customHome{home, name})
+		if len(roots) != 1 || roots[0].Path != path {
+			t.Fatal(roots)
+		}
+		var events []event.UsageEvent
+		if err := (Adapter{}).Parse(roots[0], func(e event.UsageEvent) { events = append(events, e) }, func(event.TurnEvent) {}); err != nil {
+			t.Fatal(err)
+		}
+		if len(events) != i+1 || events[i].Miss != 7 || strings.Contains(events[i].RequestID, dir) {
+			t.Fatal(events)
+		}
+	}
+	if roots := (Adapter{}).Discover(customHome{home, ":memory:"}); len(roots) > 0 {
+		t.Fatal("memory override ignored")
 	}
 }

@@ -582,7 +582,7 @@ func (a *App) retainAccountObservations(home adapter.Home, events []event.UsageE
 	// only a user-confirmed, same-account history, never an unbound or
 	// declined account and never over a fresh provider-API measurement.
 	retainedCursor := false
-	if !hasAccountCursorEvents(events) && confirmedCursorHistoryAccount(lg) {
+	if !hasAccountCursorEvents(events) && (confirmedCursorHistoryAccount(lg) || lg.BrowserOnly()) {
 		if kept, ok, err := lg.ChainedRetainedEvents("cursor"); err == nil && ok {
 			events = publicprofile.ApplyRetainedEvents(events, kept)
 			changed = true

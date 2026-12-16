@@ -100,6 +100,14 @@ func decodeUsageCSV(r io.Reader, w usageSpan) (filteredFetch, error) {
 			return filteredFetch{}, fmt.Errorf("%w [endpoint=dashboard_csv reason=missing_header]", errSchemaChanged)
 		}
 	}
+	// Team downloads cannot be attributed to an individual account.
+	identities := map[int]string{}
+	for col, name := range header {
+		switch strings.ToLower(strings.Join(strings.Fields(strings.TrimPrefix(name, "\ufeff")), "")) {
+		case "user", "userid", "useremail", "email", "member", "memberemail", "user_id", "user_email", "accountid":
+			identities[col] = ""
+		}
+	}
 	out := filteredFetch{declared: -1}
 	for {
 		row, readErr := reader.Read()
@@ -108,6 +116,13 @@ func decodeUsageCSV(r io.Reader, w usageSpan) (filteredFetch, error) {
 		}
 		if readErr != nil {
 			return filteredFetch{}, fmt.Errorf("%w [endpoint=dashboard_csv reason=invalid_record]", errSchemaChanged)
+		}
+		for col, first := range identities {
+			value := strings.TrimSpace(row[col])
+			if out.raw > 0 && first != value {
+				return filteredFetch{}, fmt.Errorf("%w [endpoint=dashboard_csv reason=mixed_accounts]", errSchemaChanged)
+			}
+			identities[col] = value
 		}
 		out.raw++
 		stamp, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(row[columns["Date"]]))
@@ -152,11 +167,30 @@ func decodeUsageCSV(r io.Reader, w usageSpan) (filteredFetch, error) {
 			return filteredFetch{}, fmt.Errorf("%w [endpoint=dashboard_csv reason=unreconciled_tokens row=%d]", errSchemaChanged, out.raw)
 		}
 		model := strings.TrimSpace(row[columns["Model"]])
+		provenance := "cursor_dashboard_csv"
+		for _, name := range []string{"Product", "product"} {
+			col, ok := columns[name]
+			if ok && col < len(row) && grokBotLabel(row[col]) {
+				provenance = "cursor_dashboard_csv_grokbot"
+				break
+			}
+		}
 		out.events = append(out.events, event.UsageEvent{
 			Source: "cursor", Vendor: vendor.Lookup(model, ""), Model: model,
 			Timestamp: stamp, Miss: values[0], CacheRead: values[1], CacheCreate: values[2], Output: values[3],
 			Quality: event.QualityAuthoritative, Derivation: event.DeriveProviderAPI,
-			Provenance: "cursor_dashboard_csv", SkipRequest: true,
+			Provenance: provenance, SkipRequest: true,
 		})
 	}
+}
+
+// ReadExport reads the user's explicit dashboard export. The download has
+// no account ID or pagination proof. It must be matched to existing measured
+// history before use, and must not be promoted to verified API coverage.
+func ReadExport(r io.Reader, now time.Time) ([]event.UsageEvent, int, error) {
+	result, err := decodeUsageCSV(r, usageSpan{start: time.Unix(0, 0), end: now, inclusive: true})
+	if err != nil {
+		return nil, 0, err
+	}
+	return result.events, result.raw, nil
 }

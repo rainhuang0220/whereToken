@@ -132,7 +132,7 @@ Only `wire.jsonl`. Same-millisecond records stay distinct requests.
 
 ## Grok Bot
 
-Checked 2026-12-02. Class E. xAI's public Grok Bot docs describe cloud bots, a desktop shell, and **Settings → Usage & billing** on the Cursor account. They do not document a local token ledger or a usage export API. On this Mac, `~/Library/Application Support/Grok Bot` is an Electron profile and `~/.grokbot` is settings plus the local execution log. No usage SQLite database or token JSONL was found. Credential files and chat text were not read. Grok CLI sessions are a different ledger and do not contain a 2026-11-30 file. Token counts are not estimated, and a day without a measured total stays unknown.
+Grok Bot can appear in measured Cursor account usage. Preserve the original model identifier and an explicit Bot product label where supplied. These rows belong to the Cursor account total. Never add a second synthetic Bot total. No separate local Bot usage adapter is inferred from a desktop profile. Grok CLI is a separate source.
 
 ## Grok CLI
 
@@ -143,6 +143,8 @@ Checked 2026-12-02. Class E. xAI's public Grok Bot docs describe cloud bots, a d
 Do not read `auth.json`, `chat_history.jsonl`, `events.jsonl`, `summary.json`, `terminal/`, compaction trees. Never map `costUsdTicks`.
 
 ### Parser
+
+For resumed subagents, only the parent, child and predecessor identifiers from sibling `subagents/*/meta.json` files establish lineage. Correction requires a matching prompt ID, timestamp, model and complete measurement in an ancestor. Matching numbers across unrelated sessions are insufficient. Corrections are versioned and applied to cached reports as well as subsequent scans.
 
 `sessionUpdate=turn_completed` with `usage` and `prompt_id`. `modelUsage` with more than one model splits as `prompt_id:model`. `user_message_chunk` that is not a `<system-reminder>` is a user turn.
 
@@ -260,11 +262,15 @@ events. Sibling trajectory + JSONL is not added together.
 
 ---
 
+## Qoder
+
+Read only `~/.qoder/projects/<project>/*.jsonl` and `<project>/<session>/subagents/*.jsonl`. Assistant records must have a timestamp, session ID and a usage request ID. Deduplicate by the latter. Billable releases may publish positive Credits and all-zero token placeholders. Show those as requests and local Credits with unavailable tokens. Do not convert the credit balance or context ratio to tokens. Ignore prompt content and request anchors. The local source check remains unknown for credit-only records. The public source status array omits Qoder for compatibility with earlier hosted validators. Aggregate requests and measured token breakdowns are preserved.
+
 ## OpenCode
 
 ### Location
 
-`~/.local/share/opencode/opencode.db` or `opencode-stable.db` (XDG data). `~/.opencode` and `~/.config/opencode` are not ledgers.
+Use `OPENCODE_DB` when explicitly set, resolving relative names inside the tool's data folder. Otherwise check `~/.local/share/opencode/opencode.db` and the stable, beta, dev, nightly, preview and canary channel variants (XDG data). Read committed WAL transactions and reparse while a WAL is active. An isolated whereToken home ignores the environment override. `~/.opencode` and `~/.config/opencode` are not ledgers.
 
 Open SQLite read-only. Do not read `account` / `control_account` / `credential`.
 
@@ -324,7 +330,7 @@ Quality `authoritative`. Derivation `derived`.
 
 Login, when the stored value is already a JWT: `ItemTable` `cursorAuth/accessToken` (then `storage.json`). A 401 may refresh in memory only when `cursorAuth/refreshToken` is a different JWT whose payload `type` is `refresh_token`, the credential this client sends as `grant_type=refresh_token`. A session JWT (`type` `session`), a JWT with no type, the same JWT, or an unreadable payload is not posted to `/oauth/token`. The payload check is local and does not verify the signature. Never print the token. Hosts: `api2.cursor.sh` / `cursor.com`.
 
-A value that starts with `cursor-safe-storage:` is not a bearer. The default scan does not read it and does not send it. `wheretoken cursor connect` records that the user allowed one OS read. macOS then copies the Cursor Safe Storage password with `SecItemCopyMatching` inside this process. The dialog names wheretoken. An OS grant is scoped to the executable identity. A restart, upgrade or changed signature can affect access. The scheduled collector leaves sealed sessions unopened and records `AUTH_REQUIRED` for a connected session. Windows can unwrap Cursor's `Local State` key with `CryptUnprotectData` for the current user. That sealed unwrap is experimental: a real Windows DPAPI login has not been accepted, so it is not full support. Linux does not call the desktop secret service; a sealed session stays unavailable there. `cursor disconnect` deletes the choice file and later scans stop reading the session. That delete does not remove an allow the operating system already stored for this binary. On macOS the remaining allow is removed in Keychain Access, on the Cursor Safe Storage item. The password and the JWT are not written to the ledger, the profile, or a log.
+A value that starts with `cursor-safe-storage:` is not a bearer. The default scan does not read it and does not send it. `wheretoken cursor connect` records a choice to allow foreground collection. See [Cursor recovery](reliability.md#cursor-recovery). macOS then copies the Cursor Safe Storage password with `SecItemCopyMatching` inside this process. The dialog names wheretoken. An OS grant is scoped to the executable identity. A restart, upgrade or changed signature can affect access. The scheduled collector leaves sealed sessions unopened and records `AUTH_REQUIRED` for a connected session. Windows can unwrap Cursor's `Local State` key with `CryptUnprotectData` for the current user. That sealed unwrap is experimental: a real Windows DPAPI login has not been accepted, so it is not full support. Linux does not call the desktop secret service; a sealed session stays unavailable there. `cursor disconnect` deletes the choice file and later scans stop reading the session. That delete does not remove an allow the operating system already stored for this binary. On macOS the remaining allow is removed in Keychain Access, on the Cursor Safe Storage item. The password and the JWT are not written to the ledger, the profile, or a log.
 
 ### Parser
 
@@ -518,7 +524,7 @@ bodies. Official leftover `consolidateTokenUsage` only sums
 
 The rebuilt **Kilo CLI 1.x** ledger is `~/.local/share/kilo/kilo.db`
 (`KILO_DB` override). Same `message.data.tokens` shape as OpenCode.
-OpenCode still only reads `opencode.db` — do not point it at `kilo/`.
+Keep Kilo and OpenCode database paths separate.
 Skip `auth.json` and credential tables.
 
 ### Token mapping

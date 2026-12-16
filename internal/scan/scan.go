@@ -23,6 +23,7 @@ import (
 	"github.com/rainhuang0220/whereToken/internal/adapter/minimax"
 	"github.com/rainhuang0220/whereToken/internal/adapter/openclaw"
 	"github.com/rainhuang0220/whereToken/internal/adapter/opencode"
+	"github.com/rainhuang0220/whereToken/internal/adapter/qoder"
 	"github.com/rainhuang0220/whereToken/internal/adapter/qwen"
 	"github.com/rainhuang0220/whereToken/internal/adapter/roo"
 	"github.com/rainhuang0220/whereToken/internal/adapter/testhome"
@@ -117,7 +118,7 @@ func Adapters(offline bool) []adapter.Adapter {
 		cursor.Adapter{Offline: offline},
 		trae.Adapter{Offline: offline},
 		gemini.Adapter{},
-		qwen.Adapter{},
+		qoder.Adapter{}, qwen.Adapter{},
 		cline.Adapter{},
 		roo.Adapter{},
 		kilo.Adapter{},
@@ -265,6 +266,11 @@ func runWithProgress(home adapter.Home, adapters []adapter.Adapter, report func(
 						haveCursorLookback = true
 					}
 					cursorWindows = append(cursorWindows, cursor.TakeAccountCoverage(root.Path)...)
+					if c, ok := a.(cursor.Adapter); ok && lg != nil && !c.Offline && collection != nil {
+						if metaErr := lg.SetMeta(cursor.LastAttemptMeta, cursor.AttemptReason(err, c.NoOSKeychain)); metaErr != nil {
+							collection.ledgerFailure()
+						}
+					}
 					if collection != nil && err != nil {
 						cursorCategory = cursor.CollectionFailure(err)
 					}
@@ -279,7 +285,16 @@ func runWithProgress(home adapter.Home, adapters []adapter.Adapter, report func(
 					missing++
 				} else {
 					complete = append(complete, rootEvents...)
-					emitted += len(rootEvents)
+					if a.ID() == "qoder" {
+						// Credits prove activity, but do not certify token coverage.
+						for _, e := range rootEvents {
+							if e.Quality == event.QualityAuthoritative {
+								emitted++
+							}
+						}
+					} else {
+						emitted += len(rootEvents)
+					}
 					roots = append(roots, root)
 				}
 			}
@@ -398,10 +413,24 @@ func runWithProgress(home adapter.Home, adapters []adapter.Adapter, report func(
 		if err := lg.NoteComplete(complete); err != nil {
 			collection.ledgerFailure()
 		}
+		for _, root := range roots {
+			if root.ID == "grok" {
+				if _, _, err := lg.ReconcileGrok(grok.ResumeLinks(root.Path)); err != nil {
+					collection.ledgerFailure()
+					errs = append(errs, "grok: resume reconciliation failed")
+				}
+			}
+		}
 		if extra, err := lg.Unseen(events); err != nil {
 			collection.ledgerFailure()
 		} else {
 			events = append(events, extra...)
+		}
+		if visible, err := lg.WithoutGrokReplays(events); err == nil {
+			events = visible
+		} else {
+			collection.ledgerFailure()
+			errs = append(errs, "grok: corrections unavailable")
 		}
 	}
 	sum := metric.Aggregate(events, turns)
@@ -462,6 +491,13 @@ func prepareCursor(home adapter.Home, adapters []adapter.Adapter, lg *ledger.Led
 			if current, err := lg.Meta(cursor.AccountSubjectMeta); err == nil && current != "" {
 				if last, err := lg.VerifiedSnapshotLastDay("cursor"); err == nil {
 					c.ProtectedThrough = last
+				}
+			}
+		}
+		if c.AccountOnly && lg != nil && c.ObserveQuota == nil {
+			c.ObserveQuota = func(key string, value float64, stamp time.Time) {
+				if cursorSource != nil && *cursorSource == "cursor" {
+					_ = lg.SetMeta(key, fmt.Sprintf("%s %.4f", stamp.UTC().Format(time.RFC3339), value))
 				}
 			}
 		}

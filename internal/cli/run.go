@@ -124,6 +124,9 @@ func (a *App) Run() int {
 		a.PortraitSeed = profile.IdentityFor
 	}
 
+	if len(a.Args) > 0 && a.Args[0] == browserOrigin {
+		return a.runNativeBrowser(a.resolveHome(""))
+	}
 	flags, err := Parse(a.Args)
 	if err != nil {
 		fmt.Fprintln(a.Stderr, err.Error())
@@ -148,7 +151,7 @@ func (a *App) Run() int {
 	case CommandSources:
 		return a.runSources(home, flags.Quiet, flags.Offline)
 	case CommandDoctor:
-		return a.runDoctor(home, flags.Quiet, flags.Offline || flags.NoCommunity)
+		return a.runDoctor(home, flags)
 	case CommandRebuild:
 		return a.runRebuild(flags, home)
 	case CommandUpdate:
@@ -307,9 +310,7 @@ func restoreBoundCursorHistoryForReport(home adapter.Home, res *scan.Result) {
 			break
 		}
 	}
-	if !failed && !res.Offline {
-		return
-	}
+
 	for _, e := range res.Events {
 		if e.Source == "cursor" && (e.Derivation == event.DeriveProviderAPI || e.Derivation == event.DeriveRetained) {
 			return
@@ -324,13 +325,18 @@ func restoreBoundCursorHistoryForReport(home adapter.Home, res *scan.Result) {
 		return
 	}
 	defer lg.Close()
-	sub, err := lg.Meta(cursor.AccountSubjectMeta)
-	if err != nil || sub == "" {
-		return
-	}
-	decision, err := lg.Meta(cursor.HistoryDecisionMeta)
-	if err != nil || decision != cursor.HistoryConfirmed {
-		return
+	if !lg.BrowserOnly() {
+		if !failed && !res.Offline {
+			return
+		}
+		sub, err := lg.Meta(cursor.AccountSubjectMeta)
+		if err != nil || sub == "" {
+			return
+		}
+		decision, err := lg.Meta(cursor.HistoryDecisionMeta)
+		if err != nil || decision != cursor.HistoryConfirmed {
+			return
+		}
 	}
 	old, ok, err := lg.ChainedRetainedEvents("cursor")
 	if err != nil || !ok {
@@ -350,7 +356,9 @@ func restoreBoundCursorHistoryForReport(home adapter.Home, res *scan.Result) {
 		res.Events[i].Reasoning = 0
 	}
 	res.Events = append(res.Events, old...)
-	if res.Offline {
+	if lg.BrowserOnly() {
+		res.Errors = append(res.Errors, "Cursor · 浏览器导出仅计有用量明细的记录，未覆盖的日期未知")
+	} else if res.Offline {
 		res.Errors = append(res.Errors, "Cursor · 当前仅展示明确关联账号的保留历史；离线未查询云端，未知日期不计入")
 	} else {
 		res.Errors = append(res.Errors, "Cursor · 已采用明确关联账号的保留历史；本次云端采集失败，未包含未知日期的新增量")
@@ -361,6 +369,10 @@ func (a *App) runReport(flags Flags, home adapter.Home) int {
 	stop := a.beginWait(flags, reportWaitLabel)
 	defer func() { stop() }()
 	res, cached := a.cachedReport(home)
+	var cursorWarning string
+	if cached {
+		cursorWarning = a.recoverCachedCursor(home, flags)
+	}
 	if !cached {
 		stop()
 		res = a.doScan(home, flags.Quiet, flags.Offline, flags.ASCII)
@@ -398,6 +410,22 @@ func (a *App) runReport(flags Flags, home adapter.Home) int {
 			return ExitUsage
 		}
 		return ExitFail
+	}
+	if (flags.Tool == "" || flags.Tool == "cursor") && flags.Vendor == "" && flags.Model == "" {
+		if note := cursorHistoryWarning(res.Events, a.Loc); note != "" {
+			snap.Notes = append(snap.Notes, note)
+			if snap.Total == 0 {
+				snap.TokensKnown = false
+				snap.Coverage = "unavailable"
+				snap.TotalM = "不可用"
+				snap.Notes = slices.DeleteFunc(snap.Notes, func(s string) bool { return strings.Contains(s, "还没有用量") })
+			} else {
+				snap.Coverage = "partial"
+			}
+		}
+		if cursorWarning != "" {
+			snap.Notes = append(snap.Notes, cursorWarning)
+		}
 	}
 	if cached {
 		const msg = cachedReportNotice
@@ -455,8 +483,13 @@ func (a *App) runSources(home adapter.Home, quiet, offline bool) int {
 	return ExitOK
 }
 
-func (a *App) runDoctor(home adapter.Home, quiet, offline bool) int {
-	res := a.doScan(home, quiet, offline, false)
+func (a *App) runDoctor(home adapter.Home, flags Flags) int {
+	if flags.Date != "" {
+		fmt.Fprint(a.Stdout, a.formatDayDiagnosis(home, flags.Date))
+		return ExitOK
+	}
+	offline := flags.Offline || flags.NoCommunity
+	res := a.doScanWithKeychainPolicy(home, flags.Quiet, offline, false, true, false)
 	fmt.Fprint(a.Stdout, FormatDoctor(scan.Diagnose(res)))
 	fmt.Fprint(a.Stdout, FormatCommunityDoctor(home, a.LookupEnv, offline))
 	fmt.Fprint(a.Stdout, FormatProfileRefreshDoctor(home))

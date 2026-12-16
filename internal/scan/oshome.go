@@ -56,3 +56,5 @@ func (h osHome) AppData(name string) string {
 	}
 	return filepath.Join(h.home, "AppData", "Roaming", name)
 }
+
+func (h osHome) OpenCodeDB() string { return os.Getenv("OPENCODE_DB") }

@@ -154,3 +154,15 @@ func verifiedResponse(snap publicprofile.Snapshot, now time.Time) (*http.Respons
 		"verified_total": snap.Periods.All.Totals.Total.Value, "verified_at": now.UTC().Format(time.RFC3339),
 	}})
 }
+
+func TestOlderHostedCollectorCanAcceptNewLocalSources(t *testing.T) {
+	now := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
+	c := &publicprofile.CollectionEvidence{}
+	for _, id := range []string{"cursor", "qoder", "grok"} {
+		c.Sources = append(c.Sources, publicprofile.SourceCheck{SourceCoverage: publicprofile.SourceCoverage{Source: id, Status: publicprofile.SourceUnknown}, LastAttemptAt: now})
+	}
+	exported := snapshotSources(c, now)
+	if len(exported) != 2 || exported[0].Source != "cursor" || exported[1].Source != "grok" || len(c.Sources) != 3 {
+		t.Fatal("source_status compatibility or local evidence lost", exported)
+	}
+}

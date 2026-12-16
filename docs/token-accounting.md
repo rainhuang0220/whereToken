@@ -161,6 +161,7 @@ guarantee for every row.
 | Codex | Δ `cache_write_input_tokens` | Cache Create | derived | authoritative | CLI 0.145+; often 0 on older logs. |
 | Codex | Δ `output_tokens` + Δ `reasoning_output_tokens` | Output | derived | authoritative | Reasoning is folded into Output. |
 | Codex | Δ `reasoning_output_tokens` | Reasoning | derived | authoritative | Also included in Output; not added again. |
+| Qoder | `message.usage.input_tokens`, `output_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens` | Miss, Output, Cache Read, Cache Create | raw | authoritative when populated | Require all four nonnegative meters and a positive sum. Redacted rows remain degraded. Credits are separate. |
 | OpenCode | `tokens.input` | Miss | raw | authoritative | From `message.data`. |
 | OpenCode | `tokens.cache.read` | Cache Read | raw | authoritative | |
 | OpenCode | `tokens.cache.write` | Cache Create | raw | authoritative | |

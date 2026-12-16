@@ -198,6 +198,17 @@ func Build(events []event.UsageEvent, turns []event.TurnEvent, errs []string, f 
 		snap.Notes = appendUniqueNote(snap.Notes, "有的模型只有请求次数、账本没写 token（Cursor 会话标题常这样）")
 	}
 	snap.Notes = pruneNotes(snap.Notes, f, snap.Tools)
+	var credits float64
+	seenCredit := map[string]bool{}
+	for _, e := range fe {
+		if e.Source == "qoder" && e.QoderCredits != nil && !seenCredit[e.RequestID] {
+			credits += *e.QoderCredits
+			seenCredit[e.RequestID] = true
+		}
+	}
+	if len(seenCredit) > 0 {
+		snap.Notes = append(snap.Notes, fmt.Sprintf("Qoder · %.4f Credits（本地记录，独立于 Token 和美元）", credits))
+	}
 	historyNote := cursorHistoryNote(fe)
 	if historyNote != "" {
 		snap.Notes = appendUniqueNote(snap.Notes, historyNote)

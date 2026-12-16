@@ -181,6 +181,13 @@ func (s *Store) load(source, path string, parse ParseFunc, incremental bool) ([]
 		return nil, nil, ModeFull, err
 	}
 	mode := decide(prev, ok, cur)
+	// WAL writes can change message rows without touching the main file.
+	// Re-read active databases, including when WAL size is reused.
+	if source == "opencode" || source == "kilo" && strings.HasSuffix(path, ".db") {
+		if wal, err := os.Stat(path + "-wal"); err == nil && wal.Size() > 0 || err != nil && !os.IsNotExist(err) {
+			mode = ModeFull
+		}
+	}
 	if mode == ModeIncremental && !incremental {
 		mode = ModeFull
 	}
@@ -231,6 +238,11 @@ func (s *Store) full(source, path string, cur fileRow, parse ParseFunc, replay b
 	evs, turns, consumed, err := parse(f)
 	f.Close()
 	if err != nil {
+		if replay && (source == "opencode" || source == "kilo") {
+			if cached, ct, readErr := s.getBlobs(path); readErr == nil && (len(cached) > 0 || len(ct) > 0) {
+				return cached, ct, ModeFull, err
+			}
+		}
 		return evs, turns, ModeFull, err
 	}
 	offset := consumed

@@ -68,15 +68,18 @@ function closeBitmaps(message) {
 }
 
 // Capture keys use the rendered DOM rather than a filter name. Runtime
-// labels, language, hosted refresh, dialogs and open details can all change
+// labels, language, hosted refresh and open details can all change
 // the ink without changing the URL.
 function inkFingerprint(target, styleKey) {
   // These elements can change their pixels without a markup change.
   if (!styleKey || document.querySelector('main img, main canvas, main video, main iframe, main input, main textarea, main select')) return null;
+  // captureProfile excludes the floating heatmap tooltip. Its hover text,
+  // position and focus state must not evict identical printed content.
+  const tip = document.getElementById('tip');
   const content = Array.from(document.body.children)
     .filter(node => !['SCRIPT', 'IFRAME'].includes(node.tagName) &&
       !['wt-paper-stock', 'wt-paper-light', 'wt-paper-fold'].includes(node.id))
-    .map(node => node.outerHTML);
+    .map(node => tip && node.contains(tip) ? node.outerHTML.replace(tip.outerHTML, '') : node.outerHTML);
   const heat = document.getElementById('heat-scroll');
   return JSON.stringify([
     styleKey, target.rgb, target.width, target.height, target.viewportWidth,

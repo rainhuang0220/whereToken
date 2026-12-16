@@ -122,7 +122,7 @@ func TestObservationAttributionSurvivesEveryRestore(t *testing.T) {
 }
 
 func TestBackfillPreservesEndpointProvenanceAndRemainsRepeatable(t *testing.T) {
-	for _, provenance := range []string{"cursor_dashboard_csv", "cursor_billing_v2", "cursor_filtered_usage", "/private/untrusted/path"} {
+	for _, provenance := range []string{"cursor_dashboard_csv", "cursor_dashboard_csv_grokbot", "cursor_billing_v2", "cursor_filtered_usage", "cursor_filtered_usage_grokbot", "/private/untrusted/path"} {
 		t.Run(provenance, func(t *testing.T) {
 			lg := openTest(t)
 			base := apiEvent(1, 100)
@@ -159,7 +159,7 @@ func TestBackfillPreservesEndpointProvenanceAndRemainsRepeatable(t *testing.T) {
 }
 
 func TestObservationProvenanceUsesFixedAllowlist(t *testing.T) {
-	for _, provenance := range []string{"cursor_dashboard_csv", "cursor_billing_v2", "cursor_filtered_usage", "/private/untrusted/path", "eyJcredential", "attribution_backfill"} {
+	for _, provenance := range []string{"cursor_dashboard_csv", "cursor_dashboard_csv_grokbot", "cursor_billing_v2", "cursor_filtered_usage", "cursor_filtered_usage_grokbot", "/private/untrusted/path", "eyJcredential", "attribution_backfill"} {
 		t.Run(provenance, func(t *testing.T) {
 			lg := openTest(t)
 			e := apiEvent(1, 10)

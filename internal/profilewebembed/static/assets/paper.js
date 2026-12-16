@@ -11,7 +11,7 @@
       !fine.matches || reduced.matches || small.matches) return;
     requested = true;
     const script = document.createElement('script');
-    script.src = './assets/paper-3d.js?v=977afc4b6be9d68818c41c51b67dbc459b951fab30f11fb71be7c6aee22b57ed';
+    script.src = './assets/paper-3d.js?v=cab11ec5f7dd649c74c2536ee4c767b9db9b4fe3b1c84188e24dc9b9e24d3d43';
     document.head.append(script);
   }
   new MutationObserver(load).observe(root, { attributes: true, attributeFilter: ['data-activity-palette'] });

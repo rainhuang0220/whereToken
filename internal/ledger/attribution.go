@@ -92,7 +92,7 @@ func safeProvenance(origin string) string {
 
 func endpointProvenance(value string) string {
 	switch value {
-	case "cursor_dashboard_csv", "cursor_billing_v2", "cursor_filtered_usage":
+	case "cursor_dashboard_csv", "cursor_dashboard_csv_grokbot", "cursor_billing_v2", "cursor_filtered_usage", "cursor_filtered_usage_grokbot":
 		return value
 	default:
 		return ""

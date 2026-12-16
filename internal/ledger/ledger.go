@@ -920,7 +920,7 @@ func upsertFact(tx *sql.Tx, f fact, origin string) error {
 	if err != nil || !ok {
 		return err
 	}
-	if !superset(f, cur) {
+	if cur.Derivation == grokReplay || !superset(f, cur) {
 		return nil
 	}
 	merged := maxFact(cur, f)

@@ -45,6 +45,7 @@ type CursorLink struct {
 	Subject  string
 	Decision string
 	At       time.Time
+	Initial  bool // explicit first connect, no previous observations
 }
 
 // CursorHistorySummary reads the unbound Cursor chain. It does not create rows.
@@ -115,6 +116,17 @@ func (l *Ledger) CommitCursorLink(in CursorLink) error {
 		return ErrCursorAccountMismatch
 	}
 
+	if in.Initial {
+		if in.Decision != "confirmed" || prevSubject != subject || prevDecision != "" || prevWho != "" || prevBase != "" {
+			return ErrCursorHistoryHeld
+		}
+		for _, origin := range summary.Origins {
+			if origin != "api" {
+				return ErrCursorHistoryHeld
+			}
+		}
+		audit = "initial_connect"
+	}
 	writes := map[string]string{}
 	switch in.Decision {
 	case "confirmed":

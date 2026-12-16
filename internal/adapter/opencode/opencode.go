@@ -17,10 +17,28 @@ func (Adapter) ID() string { return "opencode" }
 
 func (Adapter) Discover(home adapter.Home) []adapter.SourceRoot {
 	dir := home.XDGData("opencode")
-	if _, ok := dbFile(dir); ok {
-		return []adapter.SourceRoot{{ID: "opencode", Path: dir}}
+	// An explicit --home never follows the real user's environment.
+	if h, ok := home.(interface{ OpenCodeDB() string }); ok && h.OpenCodeDB() != "" {
+		p := h.OpenCodeDB()
+		if p == ":memory:" {
+			return nil
+		}
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(dir, p)
+		}
+		if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() {
+			return []adapter.SourceRoot{{ID: "opencode", Path: p}}
+		}
+		return nil
 	}
-	return nil
+	var roots []adapter.SourceRoot
+	for _, name := range []string{"opencode.db", "opencode-stable.db", "opencode-dev.db", "opencode-beta.db", "opencode-preview.db", "opencode-nightly.db", "opencode-canary.db"} {
+		p := filepath.Join(dir, name)
+		if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() {
+			roots = append(roots, adapter.SourceRoot{ID: "opencode", Path: p})
+		}
+	}
+	return roots
 }
 
 func (Adapter) Parse(root adapter.SourceRoot, emit func(event.UsageEvent), emitTurn func(event.TurnEvent)) error {

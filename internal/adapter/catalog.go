@@ -48,6 +48,7 @@ func Catalog() []Tool {
 		{ID: "cursor", Label: "Cursor", Cloud: true, Caps: cloud},
 		{ID: "trae", Label: "Trae", Cloud: true, Caps: Caps{Discovery: LevelYes, Usage: LevelUnavailable}},
 		{ID: "gemini", Label: "Gemini CLI", Caps: jsonl},
+		{ID: "qoder", Label: "Qoder", Caps: localLedgerCaps(false, true)},
 		{ID: "qwen", Label: "Qwen Code", Caps: jsonl},
 		{ID: "cline", Label: "Cline", Caps: localLedgerCaps(false, false)},
 		{ID: "roo", Label: "Roo Code", Caps: localLedgerCaps(false, false)},

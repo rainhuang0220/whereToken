@@ -24,6 +24,7 @@ const (
 )
 
 type UsageEvent struct {
+	QoderCredits                                    *float64 `json:",omitempty"` // native units, excluded from tokens and pricing
 	Source, Vendor, SourceRoot                      string
 	SessionID, RequestID                            string
 	Model, Provider, Workspace                      string
