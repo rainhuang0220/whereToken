@@ -265,6 +265,11 @@ func runWithProgress(home adapter.Home, adapters []adapter.Adapter, report func(
 						haveCursorLookback = true
 					}
 					cursorWindows = append(cursorWindows, cursor.TakeAccountCoverage(root.Path)...)
+					if c, ok := a.(cursor.Adapter); ok && lg != nil && !c.Offline && collection != nil {
+						if metaErr := lg.SetMeta(cursor.LastAttemptMeta, cursor.AttemptReason(err, c.NoOSKeychain)); metaErr != nil {
+							collection.ledgerFailure()
+						}
+					}
 					if collection != nil && err != nil {
 						cursorCategory = cursor.CollectionFailure(err)
 					}
@@ -398,10 +403,24 @@ func runWithProgress(home adapter.Home, adapters []adapter.Adapter, report func(
 		if err := lg.NoteComplete(complete); err != nil {
 			collection.ledgerFailure()
 		}
+		for _, root := range roots {
+			if root.ID == "grok" {
+				if _, _, err := lg.ReconcileGrok(grok.ResumeLinks(root.Path)); err != nil {
+					collection.ledgerFailure()
+					errs = append(errs, "grok: resume reconciliation failed")
+				}
+			}
+		}
 		if extra, err := lg.Unseen(events); err != nil {
 			collection.ledgerFailure()
 		} else {
 			events = append(events, extra...)
+		}
+		if visible, err := lg.WithoutGrokReplays(events); err == nil {
+			events = visible
+		} else {
+			collection.ledgerFailure()
+			errs = append(errs, "grok: corrections unavailable")
 		}
 	}
 	sum := metric.Aggregate(events, turns)

@@ -143,14 +143,123 @@ func (a Adapter) uncoveredWindows(all []usageSpan) []usageSpan {
 		// Keep revisiting the just-closed month during the first two UTC
 		// days so late-finishing requests around midnight can settle.
 		boundaryRecheck := i == len(all)-2 && ((!a.Scheduled && a.ProtectedThrough == "") || now.Day() <= 2)
-		if current || boundaryRecheck || !windowCovered(coverage, a.Covered) {
+		switch {
+		case current && a.AccountOnly && w.inclusive:
+			// A previously open day may regress. Isolate it so that
+			// the new tail can commit independently in foreground recovery.
+			for _, part := range remainderSpans(w, a.Covered) {
+				if part.end.Equal(exclusiveEnd(w)) {
+					part.end = w.end
+					part.inclusive = true
+				}
+				if part.start.After(w.start) {
+					out = append(out, isolateBoundaryDay(part)...)
+				} else {
+					out = append(out, part)
+				}
+			}
+		case current:
 			out = append(out, w)
+		case windowCovered(coverage, a.Covered):
+			if boundaryRecheck {
+				out = append(out, w)
+			}
+		default:
+			// A prefix that stopped early must not be downloaded again.
+			// The missing tail is its own window, so a regression check on
+			// the confirmed days cannot drop the days that were never stored.
+			// A month with no stored prefix keeps its original bounds. The
+			// retained-snapshot cutoff is applied by the billing fallback,
+			// not by shortening this request.
+			parts := remainderSpans(w, a.Covered)
+			whole := len(parts) == 1 && parts[0].start.Equal(w.start) && parts[0].end.Equal(exclusiveEnd(w))
+			if whole {
+				out = append(out, w)
+				continue
+			}
+			for _, part := range parts {
+				// The first day after a closed prefix can already have a
+				// stored total (the open boundary day). Keep it separate so
+				// a lower reread cannot reject the never-stored tail.
+				if part.start.After(w.start) {
+					out = append(out, isolateBoundaryDay(part)...)
+					continue
+				}
+				out = append(out, part)
+			}
 		}
 	}
 	if len(out) == 0 {
 		out = append(out, all[len(all)-1])
 	}
 	return out
+}
+
+// remainderSpans subtracts confirmed calendar days from w. Each result has
+// an exclusive end, so coverage() includes the last stored day.
+func remainderSpans(w usageSpan, covered []CoverageWindow) []usageSpan {
+	start, end := w.start, w.end
+	if w.inclusive {
+		end = end.Add(time.Millisecond)
+	}
+	type seg struct{ s, e time.Time }
+	parts := []seg{{start, end}}
+	for _, c := range covered {
+		from, err1 := time.Parse("2006-01-02", c.From)
+		to, err2 := time.Parse("2006-01-02", c.To)
+		if err1 != nil || err2 != nil || c.From == "" || c.To == "" || c.From > c.To {
+			continue
+		}
+		cs := time.Date(from.Year(), from.Month(), from.Day(), 0, 0, 0, 0, time.UTC)
+		ce := time.Date(to.Year(), to.Month(), to.Day(), 0, 0, 0, 0, time.UTC).AddDate(0, 0, 1)
+		next := make([]seg, 0, len(parts)+1)
+		for _, part := range parts {
+			if !ce.After(part.s) || !cs.Before(part.e) {
+				next = append(next, part)
+				continue
+			}
+			if cs.After(part.s) {
+				next = append(next, seg{part.s, cs})
+			}
+			if ce.Before(part.e) {
+				next = append(next, seg{ce, part.e})
+			}
+		}
+		parts = next
+	}
+	out := make([]usageSpan, 0, len(parts))
+	for _, part := range parts {
+		if part.e.After(part.s) {
+			out = append(out, usageSpan{start: part.s, end: part.e, inclusive: false})
+		}
+	}
+	return out
+}
+
+// isolateBoundaryDay splits a clipped tail into its first UTC day and the
+// remainder. A whole uncovered month is left intact by the caller.
+func isolateBoundaryDay(part usageSpan) []usageSpan {
+	end := part.end
+	if part.inclusive {
+		end = end.Add(time.Millisecond)
+	}
+	dayEnd := part.start.Add(24 * time.Hour)
+	if !end.After(dayEnd) {
+		return []usageSpan{part}
+	}
+	return []usageSpan{
+		{start: part.start, end: dayEnd, inclusive: false},
+		{start: dayEnd, end: part.end, inclusive: part.inclusive},
+	}
+}
+
+// exclusiveEnd is the instant just after the span. remainderSpans uses the
+// same bound, so an untouched month compares equal and stays whole.
+func exclusiveEnd(w usageSpan) time.Time {
+	if w.inclusive {
+		return w.end.Add(time.Millisecond)
+	}
+	return w.end
 }
 
 func windowCovered(w CoverageWindow, covered []CoverageWindow) bool {
@@ -790,6 +899,11 @@ func parseFiltered(raw []byte) ([]event.UsageEvent, int, int, bool, error) {
 			return nil, 0, 0, false, fmt.Errorf("%w [reason=missing_filtered_meter]", errSchemaChanged)
 		}
 		e := mapTokens(model, adapter.FlexString(adapter.Pick(m, "conversationId", "conversation_id")), ts, usage, 0)
+		if cursorProduct(m) == "grokbot" {
+			// Same meters and the same request id. The label only separates
+			// Grok Bot rows from Cursor IDE rows when the account API says so.
+			e.Provenance = "cursor_filtered_usage_grokbot"
+		}
 		if id := adapter.FlexString(adapter.Pick(m, "usageEventId", "usage_event_id", "requestId", "request_id")); id != "" {
 			e.RequestID = fmt.Sprintf("%s%x", filteredEventIDPrefix, sha256.Sum256([]byte(id)))
 		}
@@ -824,6 +938,40 @@ func parseAggregated(raw []byte, now time.Time) ([]event.UsageEvent, bool) {
 		out = append(out, ev)
 	}
 	return out, true
+}
+
+// cursorProduct recognizes a short account-API label. It does not infer
+// Grok Bot from a model id: Grok models are also used inside Cursor IDE.
+func cursorProduct(m map[string]any) string {
+	for _, key := range []string{"product", "surface", "billingProduct", "billing_product"} {
+		if grokBotLabel(adapter.FlexString(adapter.Pick(m, key))) {
+			return "grokbot"
+		}
+	}
+	return ""
+}
+
+func grokBotLabel(raw string) bool {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || len(raw) > 32 {
+		return false
+	}
+	switch strings.ToLower(raw) {
+	case "grok-bot", "grokbot", "grok_bot", "grok bot":
+		return true
+	}
+	return false
+}
+
+// GrokBotModelLabel reports a Grok Bot model id such as grok-bot-automation.
+// It is not the account API product label. A Grok model used inside Cursor
+// IDE does not use this prefix, so it is not labeled here.
+func GrokBotModelLabel(model string) bool {
+	model = strings.ToLower(strings.TrimSpace(model))
+	if model == "" || len(model) > 64 || strings.Contains(model, " ") {
+		return false
+	}
+	return strings.HasPrefix(model, "grok-bot-")
 }
 
 func mapTokens(model, session string, ts time.Time, usage map[string]any, i int) event.UsageEvent {

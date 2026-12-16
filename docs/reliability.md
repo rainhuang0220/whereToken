@@ -132,3 +132,15 @@ wheretoken profile refresh prepare-downgrade
 That copies the schedule to `profile-refresh-schedule.json.pre-downgrade`, refreshes the evidence file, and rewrites `attempts` to at most 3. Then install the 0.7.19 bottle. v0.7.19 can load that file, so KeepAlive does not restart a rejected schedule every minute. Its next save drops fields it does not know. The evidence file and the pre-downgrade copy stay. The ledger is not opened. Do not delete the schedule file to roll back. If `attempts` is already above 3 and the 0.7.19 binary is installed first, stop the watch, run the candidate `prepare-downgrade` against the same home, then start 0.7.19.
 
 Rollback of the host is the previous release directory. Do not delete ledger rows or projection rows to undo a bad publish.
+
+## Cursor recovery
+
+Use `wheretoken doctor --date YYYY-MM-DD` to read the ledger without fetching credentials or scanning. Compare the local date with both overlapping UTC days. An open end, an absent window and a verified quiet day have different meanings. The latest fetch reason describes the last recorded attempt, independently of the date requested. FOREGROUND_REQUIRED means local policy prevented opening a sealed session. HTTP_AUTH_REJECTED means an authentication error response. Neither proves expiry.
+
+Run `wheretoken cursor connect` in the foreground to opt in. On an empty ledger this associates the new measurements with the account. Legacy unbound history requires a separate answer. With macOS cached reports enabled, a normal interactive report can attempt a bounded foreground account refresh when today's UTC audit is over an hour old or missing. Failures have a 15-minute cooldown. Redirected input, offline mode and JSON output disable that shortcut. The scheduled watcher still cannot open a sealed session.
+
+`wheretoken cursor collect` fetches only account data. `wheretoken cursor watch` keeps the foreground collector open, retries failures after 1 to 30 minutes and runs hourly after success. It stops before the next collection after disconnect. The first unfinished day is checked separately from the new tail. Older uncovered spans rotate through a bounded batch. These commands do not update the public profile.
+
+An official, unmodified personal CSV can supplement a linked ledger offline. Include overlapping history. Preview with `wheretoken cursor check < usage.csv` and apply with `wheretoken cursor import < usage.csv`. Import requires three matching rows including timestamp, model and every component, with no conflicting or omitted prior rows on the supplied UTC days. This is a consistency check, not cryptographic identity. Never concatenate exports from different accounts. A CSV lacks coverage and request identifiers. It adds only measured usage and cannot certify a zero, prove freshness, or create request counts.
+
+See [the source comparison](cursor-usage-research.md) for authorization limits and alternatives.

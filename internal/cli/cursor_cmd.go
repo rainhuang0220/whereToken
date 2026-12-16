@@ -27,6 +27,12 @@ func (a *App) runCursor(flags Flags, home adapter.Home) int {
 			return ExitUsage
 		}
 		return a.cursorConnect(home)
+	case "collect":
+		return a.cursorCollect(home, flags)
+	case "watch":
+		return a.cursorWatch(home, flags)
+	case "import", "check":
+		return a.cursorExport(home, flags.CursorAction == "import")
 	case "backfill":
 		return a.cursorBackfill(flags, home)
 	case "disconnect":
@@ -66,7 +72,7 @@ func (a *App) cursorDisconnect(home adapter.Home) int {
 
 func (a *App) cursorConnect(home adapter.Home) int {
 	path := cursor.ConsentPath(home)
-	fmt.Fprintln(a.Stderr, "这一步会申请系统授权，读取操作系统保护的 Cursor 会话以采集账号用量。密封会话需要在前台采集。系统可能在重启或升级后再次询问。")
+	fmt.Fprintln(a.Stderr, "这一步会申请系统授权，读取操作系统保护的 Cursor 会话以采集账号用量。首次连接将把新采集的用量关联到当前账号。密封会话仅在前台采集，交互式报告可能自动补采。系统可能在重启或升级后再次询问。")
 	if runtime.GOOS == "linux" {
 		fmt.Fprintln(a.Stderr, "Linux 上的密封会话无法读取。明文 JWT 仍可统计。连接不会把密封会话变成可用账本。")
 	}
@@ -81,6 +87,7 @@ func (a *App) cursorConnect(home adapter.Home) int {
 		ConsentPath: path,
 		AllowPrompt: true,
 		Scheduled:   true,
+		AccountOnly: true,
 		Now:         a.Now,
 	}
 	roots := ad.Discover(home)
@@ -105,7 +112,7 @@ func (a *App) cursorConnect(home adapter.Home) int {
 	if stop {
 		return code
 	}
-	return a.finishCursorConnect(home, ad)
+	return a.finishCursorConnect(home, ad, sub)
 }
 
 func (a *App) confirmCursorHistory(lg *ledger.Ledger, sub string) (int, bool) {
@@ -130,9 +137,6 @@ func (a *App) confirmCursorHistory(lg *ledger.Ledger, sub string) (int, bool) {
 		fmt.Fprintln(a.Stderr, cursor.AccountMismatchError().Error())
 		return ExitFail, true
 	}
-	if prev == sub {
-		return 0, false
-	}
 	decision, err := lg.Meta(cursor.HistoryDecisionMeta)
 	if err != nil {
 		fmt.Fprintln(a.Stderr, "账号用量不可用：UNBOUND_HISTORY")
@@ -143,7 +147,7 @@ func (a *App) confirmCursorHistory(lg *ledger.Ledger, sub string) (int, bool) {
 		fmt.Fprintln(a.Stderr, "账号用量不可用：UNBOUND_HISTORY")
 		return ExitFail, true
 	}
-	if decision == cursor.HistoryConfirmed && who == sub {
+	if decision == cursor.HistoryConfirmed && who == sub && prev == sub {
 		return 0, false
 	}
 	if decision == cursor.HistoryDeclined && who == sub {
@@ -196,13 +200,28 @@ func (a *App) readHistoryAnswer() (string, bool) {
 	return line, true
 }
 
-func (a *App) finishCursorConnect(home adapter.Home, ad cursor.Adapter) int {
+func (a *App) finishCursorConnect(home adapter.Home, ad cursor.Adapter, subject string) int {
 	release, ok, err := proclock.TryLock(a.scanLockPath(home))
 	if err != nil || !ok {
 		fmt.Fprintln(a.Stderr, "已有扫描或扫描锁不可用，请稍后重试。")
 		return ExitFail
 	}
 	defer release()
+	// Only the first explicit connect on an empty ledger can associate
+	// its own newly measured history. A regular scan never makes this choice.
+	var fresh *ledger.Ledger
+	if subject != "" {
+		if path, err := ledger.PathFor(home); err == nil {
+			if lg, err := ledger.Open(path); err == nil {
+				defer lg.Close()
+				has, err := lg.HasObservation("cursor")
+				decision, readErr := lg.Meta(cursor.HistoryDecisionMeta)
+				if err == nil && !has && readErr == nil && decision == "" {
+					fresh = lg
+				}
+			}
+		}
+	}
 	// Subject already offered system authorization outside the scan lock.
 	// The scan can reuse that exact in-memory session. Another sealed row
 	// must wait for explicit foreground authorization.
@@ -255,6 +274,14 @@ func (a *App) finishCursorConnect(home adapter.Home, ad cursor.Adapter) int {
 		fmt.Fprintln(a.Stdout, "total: unavailable")
 		return ExitFail
 	}
+	if fresh != nil && from != "" && sum.All.Total() > 0 {
+		if current, err := fresh.Meta(cursor.AccountSubjectMeta); err == nil && current == subject {
+			if err := fresh.CommitCursorLink(ledger.CursorLink{Subject: subject, Decision: cursor.HistoryConfirmed, At: a.Now(), Initial: true}); err != nil {
+				fmt.Fprintln(a.Stderr, "已保留用量，但账号关联未完成。请在前台重新连接。")
+				return ExitFail
+			}
+		}
+	}
 	if from != "" {
 		fmt.Fprintf(a.Stdout, "window: %s..%s\n", from, to)
 	}
@@ -267,5 +294,51 @@ func (a *App) finishCursorConnect(home adapter.Home, ad cursor.Adapter) int {
 	if len(res.Errors) != 0 {
 		return ExitFail
 	}
+	return ExitOK
+}
+
+// Consume stdin only. No recursive Downloads scan, provider calls or login.
+func (a *App) cursorExport(home adapter.Home, apply bool) int {
+	var r io.Reader = os.Stdin
+	if a.Stdin != nil {
+		r = a.Stdin
+	}
+	now := a.Now()
+	events, raw, err := cursor.ReadExport(r, now)
+	if err != nil {
+		fmt.Fprintln(a.Stderr, "cursor export: invalid CSV or token columns")
+		return ExitFail
+	}
+	path, err := ledger.PathFor(home)
+	if err != nil {
+		return ExitFail
+	}
+	release, ok, err := proclock.TryLock(a.scanLockPath(home))
+	if err != nil || !ok {
+		fmt.Fprintln(a.Stderr, "cursor export: scan busy, retry later")
+		return ExitFail
+	}
+	defer release()
+	open := ledger.OpenReadOnly
+	if apply {
+		open = ledger.Open
+	}
+	lg, err := open(path)
+	if err != nil {
+		fmt.Fprintln(a.Stderr, "cursor export: ledger unavailable")
+		return ExitFail
+	}
+	defer lg.Close()
+	result, err := lg.ImportCursorExport(events, now, apply)
+	if err != nil {
+		switch err {
+		case ledger.ErrExportMismatch, ledger.ErrExportInvalid, ledger.ErrObservationRegression:
+			fmt.Fprintln(a.Stderr, err)
+		default:
+			fmt.Fprintln(a.Stderr, "cursor export: ledger transaction failed")
+		}
+		return ExitFail
+	}
+	fmt.Fprintf(a.Stdout, "cursor export applied=%t rows=%d unmetered=%d matched=%d added=%d days=%d added_tokens=%d through_utc=%s coverage=partial\n", apply, raw, raw-len(events), result.Matched, result.Added, result.Days, result.Tokens, result.Through)
 	return ExitOK
 }

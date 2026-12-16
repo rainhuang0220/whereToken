@@ -76,7 +76,7 @@ func checkWindowTotals(tx *sql.Tx, source, from, to string, days []dayComp) erro
 	}
 	rows, err := tx.Query(`SELECT day, MAX(d.miss+d.cache_read+d.cache_create+d.output)
 		FROM api_observation_days d JOIN api_observations o ON o.source=d.source AND o.payload_hash=d.payload_hash
-		WHERE d.source=? AND d.day BETWEEN ? AND ? AND o.origin IN ('api','verified_snapshot')
+		WHERE d.source=? AND d.day BETWEEN ? AND ? AND o.origin IN ('api','verified_snapshot','dashboard_csv')
 		GROUP BY d.day`, source, from, to)
 	if err != nil {
 		return err

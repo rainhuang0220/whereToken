@@ -46,3 +46,29 @@ func CollectionFailure(err error) string {
 		return "SOURCE_UNAVAILABLE"
 	}
 }
+
+// LastAttemptMeta records only a bounded cause for diagnostics. A local
+// policy stop carries no information about the server's view of the token.
+const LastAttemptMeta = "cursor_last_attempt_reason"
+
+func AttemptReason(err error, noOS bool) string {
+	var status adapter.ErrStatus
+	switch {
+	case err == nil:
+		return "OK"
+	case errors.Is(err, errOSPermission) && noOS:
+		return "FOREGROUND_REQUIRED"
+	case errors.Is(err, errOSPermission):
+		return KindOSPermission
+	case errors.Is(err, errAccountMismatch):
+		return KindAccountMismatch
+	case errors.Is(err, errUnboundHistory):
+		return KindUnboundHistory
+	case errors.Is(err, errTokenRejected):
+		return KindTokenRejected
+	case errors.As(err, &status) && (status.Code == 401 || status.Code == 403):
+		return "HTTP_AUTH_REJECTED"
+	default:
+		return CollectionFailure(err)
+	}
+}

@@ -66,6 +66,24 @@ func TestDashboardCSVParsesIndependentMetersAndMissingUsage(t *testing.T) {
 	}
 }
 
+func TestDashboardCSVLabelsGrokBotWithoutCopyingPrivateIDs(t *testing.T) {
+	header := append([]string{}, csvTestHeader...)
+	header = append(header, "Product")
+	row := append(csvTestRow(), "grok-bot")
+	plain := append(csvTestRow(), "cursor")
+	plain[0] = "2026-11-02T00:00:00Z"
+	got, err := decodeUsageCSV(strings.NewReader(csvTestBody(header, row, plain)), billingTestSpan())
+	if err != nil || len(got.events) != 2 {
+		t.Fatalf("events=%d err=%v", len(got.events), err)
+	}
+	if got.events[0].Provenance != "cursor_dashboard_csv_grokbot" || got.events[1].Provenance != "cursor_dashboard_csv" {
+		t.Fatalf("provenance %q %q", got.events[0].Provenance, got.events[1].Provenance)
+	}
+	if got.events[0].Miss != 2 || got.events[0].RequestID != "" || got.events[0].SessionID != "" {
+		t.Fatalf("label changed the measurement: %+v", got.events[0])
+	}
+}
+
 func TestDashboardCSVRejectsUnverifiableRowsWithoutPartialEvents(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -204,5 +222,14 @@ func TestDashboardCSVFetchTimeoutAndErrorsDoNotExposeSession(t *testing.T) {
 	_, err := (Adapter{HTTP: client}).fetchCSVWindow(billingTestJWT(), billingTestSpan())
 	if err == nil || strings.Contains(err.Error(), "private-") || strings.Contains(err.Error(), billingTestJWT()) || strings.Contains(err.Error(), "user_test") {
 		t.Fatalf("unsafe transport error: %v", err)
+	}
+}
+
+func TestExportRejectsMixedUsersWithoutEchoingLabels(t *testing.T) {
+	header := append(csvTestHeader, "User Email")
+	a, b := append(csvTestRow(), "private-one"), append(csvTestRow(), "private-two")
+	_, _, err := ReadExport(strings.NewReader(csvTestBody(header, a, b)), time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
+	if err == nil || strings.Contains(err.Error(), "private") {
+		t.Fatalf("mixed accounts: %v", err)
 	}
 }

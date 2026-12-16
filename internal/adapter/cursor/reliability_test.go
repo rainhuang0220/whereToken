@@ -73,7 +73,7 @@ func TestScheduledRecoveryMeasuresCurrentBeforeFailedHistory(t *testing.T) {
 	if len(got) != 1 || got[0].Miss+got[0].Output != 30 || CollectionFailure(err) != "SOURCE_UNAVAILABLE" {
 		t.Fatalf("current month did not survive historical failure: events=%+v err=%v", got, err)
 	}
-	if len(starts) < 2 || len(starts) > 3 || starts[0] != "2026-11-01" {
+	if len(starts) < 2 || len(starts) > 4 || starts[0] != "2026-11-01" {
 		t.Fatalf("unbounded or misordered UTC recovery: %v", starts)
 	}
 	covered := TakeAccountCoverage(t.Name())

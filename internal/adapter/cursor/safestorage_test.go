@@ -410,3 +410,9 @@ func TestNoOSKeychainCanReuseOnlyCurrentAuthorizedInProcessSession(t *testing.T)
 		t.Fatalf("revoked consent reused the session: err=%v", err)
 	}
 }
+
+func TestAttemptReasonDistinguishesPolicyFromRejection(t *testing.T) {
+	if AttemptReason(errOSPermission, true) != "FOREGROUND_REQUIRED" || AttemptReason(errOSPermission, false) != KindOSPermission || AttemptReason(errExpiredAuth, true) != "HTTP_AUTH_REJECTED" || AttemptReason(errAccountMismatch, false) != KindAccountMismatch {
+		t.Fatal("auth reasons collapsed")
+	}
+}

@@ -333,3 +333,33 @@ func TestCursorConnectPrintsAuditedZero(t *testing.T) {
 		t.Fatalf("audited zero unavailable: code=%d out=%s err=%s", code, out, errb)
 	}
 }
+
+func TestCursorConnectLinksOnlyNewMeasurements(t *testing.T) {
+	dir := t.TempDir()
+	writeCursorFixtureDB(t, dir, cursorFixtureJWT)
+	app, _, stderr := testApp([]string{"--home", dir, "cursor", "connect"})
+	app.Scan = func(adapter.Home) scan.Result {
+		lg := openCLILedger(t, dir)
+		defer lg.Close()
+		if err := lg.SetMeta(cursor.AccountSubjectMeta, "test-user"); err != nil {
+			t.Fatal(err)
+		}
+		rows := []event.UsageEvent{{Source: "cursor", Timestamp: app.Now().UTC(), Model: "test", Miss: 45, Quality: event.QualityAuthoritative, Derivation: event.DeriveProviderAPI, SkipRequest: true}}
+		day := rows[0].Timestamp.Format("2006-01-02")
+		if err := lg.NoteCoveredWindow("cursor", day, day, rows); err != nil {
+			t.Fatal(err)
+		}
+		return scan.Result{Events: rows}
+	}
+	if code := app.Run(); code != ExitOK {
+		t.Fatalf("connect: %s", stderr.String())
+	}
+	lg := openCLILedger(t, dir)
+	defer lg.Close()
+	if !confirmedCursorHistoryAccount(lg) {
+		t.Fatal("fresh account missing from cached reports")
+	}
+	if src, _ := lg.Meta("cursor_history_audit_source"); src != "initial_connect" {
+		t.Fatal("fresh account incorrectly logged as a legacy history decision")
+	}
+}

@@ -50,7 +50,10 @@ func (a *App) cachedReport(home adapter.Home) (scan.Result, bool) {
 		if err != nil {
 			return scan.Result{}, false
 		}
-		events = append(events, extra...)
+		events, err = lg.WithoutGrokReplays(append(events, extra...))
+		if err != nil {
+			return scan.Result{}, false
+		}
 	}
 	return scan.Result{
 		Events:  events,

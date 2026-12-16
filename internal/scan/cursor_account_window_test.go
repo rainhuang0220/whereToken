@@ -288,11 +288,20 @@ func TestHourlyScanKeepsAnEarlyDayAndSkipsCoveredMonths(t *testing.T) {
 	if strings.Contains(joined, "2026-08-01") || strings.Contains(joined, "2026-10-27") {
 		t.Fatalf("covered month was downloaded again: %v", starts)
 	}
-	if !strings.Contains(joined, "2027-11-01") || !strings.Contains(joined, "2026-11-01") {
+	// The first scan stored 2026-11-01..2026-11-02. The later scan requests
+	// the uncovered tail, from 2026-11-03, and the open month 2027-11-01.
+	if !strings.Contains(joined, "2027-11-01") || !strings.Contains(joined, "2026-11-03") {
 		t.Fatalf("gap or open month missing: %v", starts)
 	}
-	if len(starts) >= firstN {
-		t.Fatalf("second pass %d was not smaller than first pass %d", len(starts), firstN)
+	for _, day := range starts {
+		if day == "2026-11-01" || day == "2026-11-02" {
+			t.Fatalf("stored November prefix was requested again: %v", starts)
+		}
+	}
+	// One extra request isolates the first uncovered day from the rest of
+	// the tail. Covered months still have to stay off this pass.
+	if len(starts) > firstN {
+		t.Fatalf("second pass %d grew past first pass %d: %v", len(starts), firstN, starts)
 	}
 	lg, err = ledger.Open(p)
 	if err != nil {

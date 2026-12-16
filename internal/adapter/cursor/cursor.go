@@ -34,6 +34,7 @@ type Adapter struct {
 	// Scheduled keeps the current UTC month ahead of a rotating, bounded
 	// historical recovery batch.
 	Scheduled         bool
+	AccountOnly       bool // Foreground gap repair skips the local chat cache.
 	ConsentPath       string
 	AllowPrompt       bool
 	Probe             bool
@@ -89,13 +90,17 @@ func resolveDB(p string) string {
 
 func (a Adapter) parseDB(path string, root adapter.SourceRoot, emit func(event.UsageEvent), emitTurn func(event.TurnEvent)) error {
 	clearCoverage(root.Path)
-	localEvs, localTurns, _, err := index.LoadOrReplay("cursor", path, func(f *os.File) ([]event.UsageEvent, []event.TurnEvent, int64, error) {
-		return parseLocalDB(f.Name(), root)
-	})
-	if err != nil {
-		return index.Forward(localEvs, localTurns, err, emit, emitTurn)
+	var localEvs []event.UsageEvent
+	var localTurns []event.TurnEvent
+	if !a.AccountOnly {
+		var err error
+		localEvs, localTurns, _, err = index.LoadOrReplay("cursor", path, func(f *os.File) ([]event.UsageEvent, []event.TurnEvent, int64, error) {
+			return parseLocalDB(f.Name(), root)
+		})
+		if err != nil {
+			return index.Forward(localEvs, localTurns, err, emit, emitTurn)
+		}
 	}
-
 	token, refresh, err := authTokens(path, !a.Offline)
 	if err != nil {
 		return err
