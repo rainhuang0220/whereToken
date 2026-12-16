@@ -264,7 +264,7 @@ events. Sibling trajectory + JSONL is not added together.
 
 ## Qoder
 
-Read only `~/.qoder/projects/<project>/*.jsonl` and `<project>/<session>/subagents/*.jsonl`. Assistant records must have a timestamp, session ID and a usage request ID. Deduplicate by the latter. Billable releases may publish positive Credits and all-zero token placeholders. Show those as requests and local Credits with unavailable tokens. Do not convert the credit balance or context ratio to tokens. Ignore prompt content and request anchors.
+Read only `~/.qoder/projects/<project>/*.jsonl` and `<project>/<session>/subagents/*.jsonl`. Assistant records must have a timestamp, session ID and a usage request ID. Deduplicate by the latter. Billable releases may publish positive Credits and all-zero token placeholders. Show those as requests and local Credits with unavailable tokens. Do not convert the credit balance or context ratio to tokens. Ignore prompt content and request anchors. The local source check remains unknown for credit-only records. The public source status array omits Qoder for compatibility with earlier hosted validators. Aggregate requests and measured token breakdowns are preserved.
 
 ## OpenCode
 

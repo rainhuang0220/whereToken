@@ -285,7 +285,16 @@ func runWithProgress(home adapter.Home, adapters []adapter.Adapter, report func(
 					missing++
 				} else {
 					complete = append(complete, rootEvents...)
-					emitted += len(rootEvents)
+					if a.ID() == "qoder" {
+						// Credits prove activity, but do not certify token coverage.
+						for _, e := range rootEvents {
+							if e.Quality == event.QualityAuthoritative {
+								emitted++
+							}
+						}
+					} else {
+						emitted += len(rootEvents)
+					}
 					roots = append(roots, root)
 				}
 			}
