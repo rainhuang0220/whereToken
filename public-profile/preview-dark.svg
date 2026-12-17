@@ -2,12 +2,12 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 194" width="800" height="194" role="img">
 <title>whereToken public coding-agent usage preview</title>
 <desc>Coding-agent token usage through 2026-12-16. Partial source coverage. No prompts, paths, or identifiers.</desc>
-<metadata id="wheretoken-snapshot-id">sha256:b4284bf002df40491461a4f78e874fbf4f49a4599d69b5d507bcfedc9963e98e</metadata>
+<metadata id="wheretoken-snapshot-id">sha256:fd4cdf0f45d11827b94bcec64ea6eb0c7b529a89da0d002fb1e00fd033ffac2e</metadata>
 <text x="4.0" y="19.0" fill="#F0F3F6" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.0" font-weight="600" text-anchor="start">whereToken</text>
 <text x="86.0" y="19.0" fill="#9EA7B3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.0" font-weight="400" text-anchor="start">my coding-agent token usage</text>
 <text x="796.0" y="19.0" fill="#9EA7B3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.0" font-weight="400" text-anchor="end">partial coverage · updated Dec 16</text>
 <line x1="4" y1="31.5" x2="796" y2="31.5" stroke="#373E47" stroke-width="1"/>
-<text x="4.0" y="65.0" fill="#F0F3F6" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="30.0" font-weight="600" text-anchor="start">24.57B tokens</text>
+<text x="4.0" y="65.0" fill="#F0F3F6" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="30.0" font-weight="600" text-anchor="start">26.93B tokens</text>
 <text class="month" x="28.0" y="82.0" fill="#9EA7B3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.0" font-weight="500" text-anchor="start">Dec</text>
 <text class="month" x="71.5" y="82.0" fill="#9EA7B3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.0" font-weight="500" text-anchor="start">Jan</text>
 <text class="month" x="129.5" y="82.0" fill="#9EA7B3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.0" font-weight="500" text-anchor="start">Feb</text>
@@ -276,13 +276,13 @@
 <rect class="day" x="535.5" y="146.0" width="13.0" height="13.0" rx="1.5" fill="#444C56"/>
 <rect class="day" x="535.5" y="160.5" width="13.0" height="13.0" rx="1.5" fill="#466395"/>
 <rect class="day" x="535.5" y="175.0" width="13.0" height="13.0" rx="1.5" fill="#4F77B8"/>
-<rect class="day" x="550.0" y="88.0" width="13.0" height="13.0" rx="1.5" fill="#6998E6"/>
+<rect class="day" x="550.0" y="88.0" width="13.0" height="13.0" rx="1.5" fill="#628FDA"/>
 <rect class="day" x="550.0" y="102.5" width="13.0" height="13.0" rx="1.5" fill="#8EB9FF"/>
-<rect class="day" x="550.0" y="117.0" width="13.0" height="13.0" rx="1.5" fill="#97BFFF"/>
+<rect class="day" x="550.0" y="117.0" width="13.0" height="13.0" rx="1.5" fill="#97BEFF"/>
 <rect class="day" x="550.0" y="131.5" width="13.0" height="13.0" rx="1.5" fill="#6B9AE9"/>
 <rect class="day" x="550.0" y="146.0" width="13.0" height="13.0" rx="1.5" fill="#47679B"/>
-<rect class="day" x="550.0" y="160.5" width="13.0" height="13.0" rx="1.5" fill="#5C87CF"/>
-<rect class="day" x="550.0" y="175.0" width="13.0" height="13.0" rx="1.5" fill="#5D89D2"/>
+<rect class="day" x="550.0" y="160.5" width="13.0" height="13.0" rx="1.5" fill="#5984CA"/>
+<rect class="day" x="550.0" y="175.0" width="13.0" height="13.0" rx="1.5" fill="#5D89D1"/>
 <rect class="day" x="564.5" y="88.0" width="13.0" height="13.0" rx="1.5" fill="#5E8AD3"/>
 <rect class="day" x="564.5" y="102.5" width="13.0" height="13.0" rx="1.5" fill="#6998E7"/>
 <rect class="day" x="564.5" y="117.0" width="13.0" height="13.0" rx="1.5" fill="#608DD7"/>
@@ -315,7 +315,7 @@
 <rect class="day" x="622.5" y="102.5" width="13.0" height="13.0" rx="1.5" fill="#6999E7"/>
 <rect class="day" x="622.5" y="117.0" width="13.0" height="13.0" rx="1.5" fill="#5984CB"/>
 <rect class="day" x="622.5" y="131.5" width="13.0" height="13.0" rx="1.5" fill="#5E8AD3"/>
-<rect class="day" x="622.5" y="146.0" width="13.0" height="13.0" rx="1.5" fill="#628FDA"/>
+<rect class="day" x="622.5" y="146.0" width="13.0" height="13.0" rx="1.5" fill="#628FD9"/>
 <rect class="day" x="622.5" y="160.5" width="13.0" height="13.0" rx="1.5" fill="#4F76B7"/>
 <rect class="day" x="622.5" y="175.0" width="13.0" height="13.0" rx="1.5" fill="#6694E0"/>
 <rect class="day" x="637.0" y="88.0" width="13.0" height="13.0" rx="1.5" fill="#5077B9"/>
@@ -326,7 +326,7 @@
 <rect class="day" x="637.0" y="160.5" width="13.0" height="13.0" rx="1.5" fill="#5A85CC"/>
 <rect class="day" x="637.0" y="175.0" width="13.0" height="13.0" rx="1.5" fill="#5D89D2"/>
 <rect class="day" x="651.5" y="88.0" width="13.0" height="13.0" rx="1.5" fill="#527BBE"/>
-<rect class="day" x="651.5" y="102.5" width="13.0" height="13.0" rx="1.5" fill="#6491DD"/>
+<rect class="day" x="651.5" y="102.5" width="13.0" height="13.0" rx="1.5" fill="#6391DD"/>
 <rect class="day" x="651.5" y="117.0" width="13.0" height="13.0" rx="1.5" fill="#5781C6"/>
 <rect class="day" x="651.5" y="131.5" width="13.0" height="13.0" rx="1.5" fill="#456191"/>
 <rect class="day" x="651.5" y="146.0" width="13.0" height="13.0" rx="1.5" fill="#47679B"/>
@@ -382,13 +382,13 @@
 <rect class="day" x="753.0" y="160.5" width="13.0" height="13.0" rx="1.5" fill="#4F77B8"/>
 <rect class="day" x="753.0" y="175.0" width="13.0" height="13.0" rx="1.5" fill="#557EC2"/>
 <rect class="day" x="767.5" y="88.0" width="13.0" height="13.0" rx="1.5" fill="#6A99E8"/>
-<rect class="day" x="767.5" y="102.5" width="13.0" height="13.0" rx="1.5" fill="#5C88D0"/>
-<rect class="day" x="767.5" y="117.0" width="13.0" height="13.0" rx="1.5" fill="#6A9AE9"/>
-<rect class="day" x="767.5" y="131.5" width="13.0" height="13.0" rx="1.5" fill="#486AA0"/>
-<rect class="day" x="767.5" y="146.0" width="13.0" height="13.0" rx="1.5" fill="#547DC1"/>
-<rect class="day" x="767.5" y="160.5" width="13.0" height="13.0" rx="1.5" fill="#4C72B0"/>
-<rect class="day" x="767.5" y="175.0" width="13.0" height="13.0" rx="1.5" fill="#444C56"/>
-<rect class="day" x="782.0" y="88.0" width="13.0" height="13.0" rx="1.5" fill="#4F77B9"/>
-<rect class="day" x="782.0" y="102.5" width="13.0" height="13.0" rx="1.5" fill="#527ABD"/>
-<rect class="day" x="782.0" y="117.0" width="13.0" height="13.0" rx="1.5" fill="#4A6EA9"/>
+<rect class="day" x="767.5" y="102.5" width="13.0" height="13.0" rx="1.5" fill="#618ED8"/>
+<rect class="day" x="767.5" y="117.0" width="13.0" height="13.0" rx="1.5" fill="#6D9EEE"/>
+<rect class="day" x="767.5" y="131.5" width="13.0" height="13.0" rx="1.5" fill="#4F77B9"/>
+<rect class="day" x="767.5" y="146.0" width="13.0" height="13.0" rx="1.5" fill="#547CC0"/>
+<rect class="day" x="767.5" y="160.5" width="13.0" height="13.0" rx="1.5" fill="#5078BA"/>
+<rect class="day" x="767.5" y="175.0" width="13.0" height="13.0" rx="1.5" fill="#466597"/>
+<rect class="day" x="782.0" y="88.0" width="13.0" height="13.0" rx="1.5" fill="#547DC1"/>
+<rect class="day" x="782.0" y="102.5" width="13.0" height="13.0" rx="1.5" fill="#82B0FC"/>
+<rect class="day" x="782.0" y="117.0" width="13.0" height="13.0" rx="1.5" fill="#A2C5FF"/>
 </svg>
