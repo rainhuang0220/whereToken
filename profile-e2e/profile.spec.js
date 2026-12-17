@@ -1034,7 +1034,7 @@ test("switches Tokens and Requests without treating counts as tokens", async ({ 
   await expect(page.locator("#tip")).not.toContainText("tokens");
 });
 
-const hostedRoute = "https://wheretoken.plainlist.space/api/v1/public-profile/rainhuang0220";
+const hostedRoute = "https://wheretoken.plainlist.space/api/v1/public-profile/rainhuang0220?view=verified";
 
 async function serveHostedProfile(page, envelope) {
   await page.addInitScript(() => {

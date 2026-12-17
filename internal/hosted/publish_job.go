@@ -347,7 +347,13 @@ func (s *server) now() time.Time {
 }
 
 func (s *server) stampVerified(ctx context.Context, userID int64, snap publicprofile.Snapshot, cacheKey, snapshotID, lease string, jobStart time.Time) error {
-	return s.opts.Store.MarkReadmeVerified(ctx, userID, cacheKey, snapshotID, snap.AsOfDate, snap.Periods.All.Totals.Total.Value, publicprofile.EncodeLitDays(snap), lease, jobStart)
+	// Use the exact input that produced the checked SVGs. A newer upload
+	// can already have replaced public_projections during the GitHub calls.
+	raw, err := json.Marshal(snap)
+	if err != nil {
+		return err
+	}
+	return s.opts.Store.MarkReadmeVerified(ctx, userID, cacheKey, snapshotID, snap.AsOfDate, snap.Periods.All.Totals.Total.Value, publicprofile.EncodeLitDays(snap), lease, jobStart, raw)
 }
 
 func revisionOf(assetRev string) string {

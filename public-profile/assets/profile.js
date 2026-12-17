@@ -1298,7 +1298,7 @@
   }
 
   function refreshHosted(fallback, origin, owner) {
-    return fetch(origin + LIVE_PROFILE + encodeURIComponent(owner), { cache: "no-store" })
+    return fetch(origin + LIVE_PROFILE + encodeURIComponent(owner) + "?view=verified", { cache: "no-store" })
       .then((r) => { if (!r.ok) throw new Error("hosted status"); return r.json(); })
       .then((envelope) => {
         if (!hostedNewer(state.snap, envelope, owner)) throw new Error("hosted schema");

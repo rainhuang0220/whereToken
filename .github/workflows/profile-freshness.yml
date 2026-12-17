@@ -47,7 +47,11 @@ jobs:
 
       - name: Regenerate fallback only from the verified GitHub wall
         if: steps.wall.outputs.class != 'check_failed'
-        run: go run ./scripts/syncverifiedprofile --wall "$RUNNER_TEMP/wall.json" --dir public-profile
+        run: |
+          curl -fsS --connect-timeout 8 --max-time 20 --retry 2 --retry-delay 5 \
+            -o "$RUNNER_TEMP/verified.json" \
+            'https://wheretoken.plainlist.space/api/v1/public-profile/rainhuang0220?view=verified'
+          go run ./scripts/syncverifiedprofile --wall "$RUNNER_TEMP/verified.json" --dir public-profile
 
       - name: Commit the verified static bundle if changed
         if: steps.wall.outputs.class != 'check_failed'

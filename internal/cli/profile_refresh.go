@@ -33,8 +33,7 @@ import (
 // watch tests; production uses the calendar and a one-minute clock check.
 var profileRefreshInterval time.Duration
 
-// profileRefreshTimeout bounds one refresh GET or PUT. http.DefaultClient
-// has no timeout; refresh does not use it.
+// profileRefreshTimeout bounds each read attempt. Uploads include GitHub verification.
 var profileRefreshTimeout = 30 * time.Second
 
 func (a *App) refreshDo(req *http.Request) (*http.Response, error) {
@@ -48,7 +47,13 @@ func (a *App) refreshDo(req *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
-	client := &http.Client{Timeout: profileRefreshTimeout, Transport: scopedProfileRefreshTransport(a.hostedBase())}
+	timeout := profileRefreshTimeout
+	// PUT can include a GitHub commit and verification of all three files.
+	// On an ambiguous write, ApplyRefresh confirms via GET before any retry.
+	if req.Method == http.MethodPut {
+		timeout *= 3
+	}
+	client := &http.Client{Timeout: timeout, Transport: scopedProfileRefreshTransport(a.hostedBase())}
 	var last error
 	for attempt := 0; attempt < 3; attempt++ {
 		if attempt > 0 {
@@ -74,12 +79,12 @@ func (a *App) refreshDo(req *http.Request) (*http.Response, error) {
 			return resp, nil
 		}
 		last = err
-		if req.Context().Err() != nil || !retryableTransport(err) {
+		if req.Context().Err() != nil || !retryableTransport(err) || (req.Method == http.MethodPut && !proxyDialFailed(err)) {
 			return nil, err
 		}
 	}
 	if proxyDialFailed(last) {
-		direct := &http.Client{Timeout: profileRefreshTimeout, Transport: scopedProfileRefreshTransport(a.hostedBase())}
+		direct := &http.Client{Timeout: timeout, Transport: scopedProfileRefreshTransport(a.hostedBase())}
 		direct.Transport.(*http.Transport).Proxy = func(*http.Request) (*url.URL, error) { return nil, nil }
 		next := req.Clone(req.Context())
 		if body != nil {
@@ -803,15 +808,22 @@ func (p projectionClient) Fetch(ctx context.Context) (publicprofile.RemoteView, 
 	if err != nil {
 		return publicprofile.RemoteView{}, err
 	}
+	view, err := p.fetchOnce(req)
+	// Retry a timed-out read or interrupted response body once. A request
+	// canceled by the caller must never start another attempt.
+	var netErr net.Error
+	if ctx.Err() == nil && (errors.Is(err, io.ErrUnexpectedEOF) || (errors.As(err, &netErr) && netErr.Timeout())) {
+		return p.fetchOnce(req.Clone(ctx))
+	}
+	return view, err
+}
+
+func (p projectionClient) fetchOnce(req *http.Request) (publicprofile.RemoteView, error) {
 	resp, err := p.app.refreshDo(req)
 	if err != nil {
 		return publicprofile.RemoteView{}, err
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
-	if err != nil {
-		return publicprofile.RemoteView{}, err
-	}
 	switch {
 	case resp.StatusCode == http.StatusNotFound:
 		return publicprofile.RemoteView{}, nil
@@ -820,7 +832,15 @@ func (p projectionClient) Fetch(ctx context.Context) (publicprofile.RemoteView, 
 	case resp.StatusCode >= 400:
 		return publicprofile.RemoteView{}, publicprofile.RefreshHTTPStatus(resp.StatusCode)
 	}
-	return publicprofile.ParseLiveEnvelope(body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, (2<<20)+1))
+	if err != nil {
+		return publicprofile.RemoteView{}, err
+	}
+	view, err := publicprofile.ParseLiveEnvelope(body)
+	if err != nil || !view.Found || len(body) > 2<<20 {
+		return publicprofile.RemoteView{}, publicprofile.ErrRefreshResponse
+	}
+	return view, nil
 }
 
 func (p projectionClient) Put(ctx context.Context, body []byte) (publicprofile.PutResult, error) {

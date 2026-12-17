@@ -149,7 +149,7 @@ WHERE pr.verified_snapshot_id IS NOT NULL AND pr.verified_snapshot_id <> ''
 // MarkReadmeVerified records a GitHub wall only after the caller has read
 // the remote README and both SVGs. A stale lease or a newer verification
 // updates nothing. A nil total stays NULL.
-func (s *Store) MarkReadmeVerified(ctx context.Context, userID int64, cacheKey, snapshotID, asOf string, total *int64, litDays, leaseToken string, notAfter time.Time) error {
+func (s *Store) MarkReadmeVerified(ctx context.Context, userID int64, cacheKey, snapshotID, asOf string, total *int64, litDays, leaseToken string, notAfter time.Time, snapshotJSON []byte) error {
 	now := s.clock()
 	var totalArg any
 	if total != nil {
@@ -174,7 +174,7 @@ func (s *Store) MarkReadmeVerified(ctx context.Context, userID int64, cacheKey, 
 	res, err := s.db.ExecContext(ctx, `
 UPDATE public_presentations
 SET readme_cache_key=?, readme_snapshot_id=?, readme_materialized_at=?,
-    verified_snapshot_id=?, verified_total_tokens=?, verified_as_of_date=?, verified_lit_days=?, updated_at=?
+    verified_snapshot_id=?, verified_total_tokens=?, verified_as_of_date=?, verified_lit_days=?, verified_snapshot_json=?, updated_at=?
 WHERE user_id=?
   AND (
     readme_snapshot_id=''
@@ -183,7 +183,7 @@ WHERE user_id=?
   )
   AND EXISTS (
     SELECT 1 FROM public_projections WHERE user_id=? AND publish_lease_token=?
-  )`, cacheKey, snapshotID, now, snapshotID, totalArg, asOfArg, litArg, now, userID, snapshotID, notAfterArg, notAfterArg, userID, leaseToken)
+  )`, cacheKey, snapshotID, now, snapshotID, totalArg, asOfArg, litArg, snapshotJSON, now, userID, snapshotID, notAfterArg, notAfterArg, userID, leaseToken)
 	if err != nil {
 		return err
 	}

@@ -2,9 +2,13 @@ package publicprofile
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
+	"io"
+	"net"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -47,6 +51,36 @@ type RefreshPublisher interface {
 // Callers print the existing login hint and do not publish.
 var ErrNotSignedIn = errors.New("not signed in")
 
+// Only fixed labels cross into status and scheduler logs.
+var ErrRefreshResponse = errors.New("invalid public profile response")
+
+func refreshFailure(err error, write bool) string {
+	var dns *net.DNSError
+	var timeout net.Error
+	var cert *tls.CertificateVerificationError
+	switch {
+	case errors.Is(err, ErrRefreshResponse):
+		return "PROFILE_RESPONSE"
+	case errors.As(err, &dns):
+		return "NETWORK_DNS"
+	case errors.As(err, &cert):
+		return "NETWORK_TLS"
+	case strings.Contains(err.Error(), "proxyconnect"):
+		return "NETWORK_PROXY"
+	case errors.As(err, &timeout) && timeout.Timeout():
+		if write {
+			return "UPLOAD_TIMEOUT"
+		}
+		return "FETCH_TIMEOUT"
+	case errors.Is(err, io.ErrUnexpectedEOF):
+		return "NETWORK_TRUNCATED"
+	case write:
+		return "NETWORK_UPLOAD"
+	default:
+		return "NETWORK_FETCH"
+	}
+}
+
 // RefreshHTTPStatus carries an HTTP status without upstream response text.
 type RefreshHTTPStatus int
 
@@ -88,7 +122,7 @@ func ApplyRefresh(ctx context.Context, local Snapshot, now time.Time, offline bo
 		return ApplyResult{Auth: true}
 	}
 	if err != nil {
-		category := "NETWORK"
+		category := refreshFailure(err, false)
 		var status RefreshHTTPStatus
 		if errors.As(err, &status) {
 			category = "PUBLISH"
@@ -156,7 +190,7 @@ func ApplyRefresh(ctx context.Context, local Snapshot, now time.Time, offline bo
 		}
 		category := "PUBLISH"
 		if err != nil {
-			category = "NETWORK"
+			category = refreshFailure(err, true)
 		} else if res.Status == 429 {
 			category = "RATE_LIMIT"
 		}

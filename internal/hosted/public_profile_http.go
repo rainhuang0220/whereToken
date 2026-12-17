@@ -110,7 +110,11 @@ func (s *server) putPublicProjection(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "server error", http.StatusInternalServerError)
 		return
 	}
-	readme := s.considerPublication(r.Context(), user, snap, false, false)
+	// Once the upload is committed a disconnected client must not cancel
+	// the GitHub read-back or leave the publish lease behind.
+	publishCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 105*time.Second)
+	defer cancel()
+	readme := s.considerPublication(publishCtx, user, snap, false, false)
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"ok":          true,
@@ -457,6 +461,10 @@ func (s *server) getPublicProfile(w http.ResponseWriter, r *http.Request, login 
 		http.NotFound(w, r)
 		return
 	}
+	if r.URL.Query().Get("view") == "verified" {
+		s.getVerifiedProfile(w, r, user)
+		return
+	}
 	row, err := s.opts.Store.Projection(r.Context(), user.ID)
 	if err != nil {
 		http.NotFound(w, r)
@@ -477,6 +485,44 @@ func (s *server) getPublicProfile(w http.ResponseWriter, r *http.Request, login 
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
+	writePublicProfile(w, user, row, palette, revision, asset, s.wallJSON(r.Context(), user.ID, row))
+}
+
+// The browser and Pages mirror need one consistent read, independent of
+// the mutable candidate used by refresh clients. Require a live projection
+// so removing a profile cannot leave a publicly readable archive.
+func (s *server) getVerifiedProfile(w http.ResponseWriter, r *http.Request, user User) {
+	w.Header().Set("Cache-Control", "no-store")
+	var row projectionRow
+	var palette, revision, asset, date string
+	var total int64
+	err := s.opts.Store.db.QueryRowContext(r.Context(), `
+ SELECT pr.verified_snapshot_json,pr.verified_snapshot_id,pr.verified_total_tokens,
+ pr.verified_as_of_date,pr.readme_materialized_at,pr.palette,pr.revision,pr.asset_revision
+ FROM public_presentations pr JOIN public_projections p ON p.user_id=pr.user_id
+ WHERE pr.user_id=? AND pr.readme_snapshot_id=pr.verified_snapshot_id
+ AND pr.verified_snapshot_json IS NOT NULL`, user.ID).Scan(&row.SnapshotJSON, &row.SnapshotID, &total, &date, &row.UpdatedAt, &palette, &revision, &asset)
+	if errors.Is(err, sql.ErrNoRows) {
+		http.NotFound(w, r)
+		return
+	}
+	snap, canonical, validationErr := publicprofile.AcceptProjection(row.SnapshotJSON)
+	if err != nil || validationErr != nil || snap.SnapshotID != row.SnapshotID || snap.AsOfDate != date ||
+		snap.Periods.All.Totals.Total.Value == nil || *snap.Periods.All.Totals.Total.Value != total ||
+		(snap.Owner != nil && snap.Owner.GitHubLogin != "" && snap.Owner.GitHubLogin != user.Login) ||
+		row.UpdatedAt.IsZero() || !publicprofile.KnownPalette(palette) {
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	row.SnapshotJSON = canonical
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	writePublicProfile(w, user, row, palette, revision, asset, map[string]any{
+		"phase": "verified", "verified_snapshot_id": row.SnapshotID, "verified_total": total,
+		"verified_as_of_date": date, "verified_at": row.UpdatedAt.UTC().Format(time.RFC3339),
+	})
+}
+
+func writePublicProfile(w http.ResponseWriter, user User, row projectionRow, palette, revision, asset string, wall map[string]any) {
 	payload := map[string]any{
 		"schema":         publicprofile.LiveSchema,
 		"schema_version": publicprofile.LiveSchemaVersion,
@@ -495,7 +541,7 @@ func (s *server) getPublicProfile(w http.ResponseWriter, r *http.Request, login 
 			Revision:      revision,
 		},
 		"snapshot": json.RawMessage(row.SnapshotJSON),
-		"wall":     s.wallJSON(r.Context(), user.ID, row),
+		"wall":     wall,
 	}
 	_ = json.NewEncoder(w).Encode(payload)
 }

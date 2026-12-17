@@ -153,7 +153,8 @@ func cleanPublication(p PublicationEvidence) PublicationEvidence {
 		p.VerifiedSnapshotID = ""
 	}
 	switch p.Category {
-	case "", "PUBLISH", "NETWORK", "RATE_LIMIT", "AUTH", "COVERAGE":
+	case "", "PUBLISH", "NETWORK", "RATE_LIMIT", "AUTH", "COVERAGE", "PROFILE_RESPONSE",
+		"NETWORK_DNS", "NETWORK_TLS", "NETWORK_PROXY", "UPLOAD_TIMEOUT", "FETCH_TIMEOUT", "NETWORK_TRUNCATED", "NETWORK_UPLOAD", "NETWORK_FETCH":
 	default:
 		p.Category = "PUBLISH"
 	}

@@ -143,6 +143,7 @@ var migrations = []string{
   readme_snapshot_id VARCHAR(80) NOT NULL DEFAULT '',
   readme_materialized_at DATETIME NULL,
   verified_snapshot_id VARCHAR(80) NULL,
+  verified_snapshot_json MEDIUMTEXT NULL,
   verified_total_tokens BIGINT NULL,
   verified_as_of_date VARCHAR(10) NULL,
   verified_lit_days TEXT NULL,
@@ -204,7 +205,16 @@ func (s *Store) Migrate(ctx context.Context) error {
 	if err := s.backfillVerifiedIdentity(ctx); err != nil {
 		return err
 	}
-	return s.backfillVerifiedLitDays(ctx)
+	if err := s.backfillVerifiedLitDays(ctx); err != nil {
+		return err
+	}
+	// Never label a queued successor as the already published snapshot.
+	_, err := s.db.ExecContext(ctx, `UPDATE public_presentations pr
+ JOIN public_projections p ON p.user_id=pr.user_id AND p.snapshot_id=pr.readme_snapshot_id
+ SET pr.verified_snapshot_json=p.snapshot_json
+ WHERE pr.verified_snapshot_json IS NULL AND pr.verified_snapshot_id=pr.readme_snapshot_id
+ AND pr.verified_total_tokens=p.total_tokens AND pr.readme_materialized_at IS NOT NULL`)
+	return err
 }
 
 // ensureColumns adds the README cursor to databases created before it.
@@ -219,6 +229,7 @@ func (s *Store) ensureColumns(ctx context.Context) error {
 		{"public_projections", "publish_lease_until", "DATETIME NULL"},
 		{"public_projections", "publish_lease_token", "CHAR(36) NULL"},
 		{"public_projections", "publish_retry_count", "INT NOT NULL DEFAULT 0"},
+		{"public_presentations", "verified_snapshot_json", "MEDIUMTEXT NULL"},
 		{"public_presentations", "verified_snapshot_id", "VARCHAR(80) NULL"},
 		{"public_presentations", "verified_total_tokens", "BIGINT NULL"},
 		{"public_presentations", "verified_as_of_date", "VARCHAR(10) NULL"},

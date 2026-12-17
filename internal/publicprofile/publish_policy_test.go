@@ -147,6 +147,20 @@ func TestDeferredYesterdaySnapshotDoesNotPublishAtMidnight(t *testing.T) {
 	if stale.Action != ActionNoChange {
 		t.Fatalf("stale midnight replay %+v", stale)
 	}
+	for _, tc := range []struct {
+		after  time.Duration
+		worker bool
+		want   string
+	}{
+		{time.Hour - time.Second, true, ActionNoChange},
+		{time.Hour, false, ActionNoChange},
+		{time.Hour, true, ActionPublishNow},
+	} {
+		got := DecidePublication(PublicationInput{Candidate: prev, Verified: verified, Pending: pending, Now: midnight.Add(tc.after).UTC(), FromWorker: tc.worker})
+		if got.Action != tc.want {
+			t.Fatalf("grace %v worker=%v got %+v", tc.after, tc.worker, got)
+		}
+	}
 	updated := gateSnap("sha256:newday", StatusAvailable, "2026-11-05", intPtr(19_010_000_000))
 	updated.OwnerUTCOffsetMinutes = &off
 	rolled := DecidePublication(PublicationInput{Candidate: updated, Verified: verified, Pending: pending, Now: midnight.Add(time.Minute)})

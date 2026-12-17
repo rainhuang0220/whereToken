@@ -41,6 +41,28 @@ zero count or explicit zero-meter rows can report `CONFIRMED_ZERO`. An ambiguous
 coverage unknown. UTC windows and owner-local calendar cells use different day
 boundaries, so a gap can affect two displayed dates.
 
+### Verified GitHub snapshot
+
+The browser and Pages mirror request `?view=verified` on the public profile
+endpoint. The server stores one sanitized snapshot alongside the README
+verification stamp after reading back the README and both previews. A newer
+upload can be pending or failed without replacing this snapshot. Migration
+backfills the snapshot only when the current projection matches the verified
+identity. If that evidence is missing, the verified view stays unavailable
+until a successful verification. The default endpoint continues to report
+the current upload and pending state for refresh clients and monitoring.
+
+Evening uploads wait for the next owner-local midnight. If no new day
+arrives within an hour, the next maintenance pass can publish the pending
+snapshot with its original date and the usual coverage and regression checks.
+
+The CLI retries an interrupted or timed-out profile read once. A slow GitHub
+write has a 90-second client timeout. After an ambiguous PUT the client
+checks the stored snapshot before attempting another upload. A disconnected
+client no longer cancels server-side verification of an accepted upload.
+Diagnostics distinguish DNS, proxy connection, TLS certificate, truncated
+body, invalid response, fetch and upload failures without storing raw errors.
+
 ## Cursor authorization and backfill
 
 A readable, account-bound Cursor session can collect unattended. On macOS, the

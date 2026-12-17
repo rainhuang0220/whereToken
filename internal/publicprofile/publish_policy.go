@@ -158,10 +158,13 @@ func DecidePublication(in PublicationInput) PublicationDecision {
 	// A usage change held for midnight is waiting for the owner's new-day
 	// snapshot. Publishing the previous day's stored projection *at* midnight
 	// would create two GitHub commits when the client wakes and rolls its date.
-	// Keep the pending intent intact; the next new-day PUT wins the rollover.
+	// Allow one scheduled retry for the new-day PUT. If it never arrives,
+	// only maintenance may flush this exact intent, with its original date.
 	if !ownerNow.IsZero() && in.Pending.Reason == ReasonCooldown &&
 		validLocalDate(in.Candidate.AsOfDate) && earlierLocalDate(in.Candidate.AsOfDate, ownerNow.Format("2006-01-02")) {
-		return PublicationDecision{Action: ActionNoChange, Reason: ReasonEarlierDate, Code: CodeSkippedDelta}
+		if !in.FromWorker || in.Pending.SnapshotID != in.Candidate.SnapshotID || in.Pending.DueAt.IsZero() || in.Now.Before(in.Pending.DueAt.Add(time.Hour)) {
+			return PublicationDecision{Action: ActionNoChange, Reason: ReasonEarlierDate, Code: CodeSkippedDelta}
+		}
 	}
 	minDelta := RefreshMinDeltaTokens
 	switch {
