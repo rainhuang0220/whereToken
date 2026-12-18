@@ -34,6 +34,23 @@ func (Adapter) Discover(home adapter.Home) []adapter.SourceRoot {
 	return nil
 }
 
+// Worktrees contain arbitrary project checkouts, including copies of
+// rollout test data. Scope the exclusion to the top-level Codex worktrees
+// directory so nested directories in real archives remain readable.
+func inWorktrees(root, path string) bool {
+	return strings.HasPrefix(filepath.Clean(path), filepath.Join(root, "worktrees")+string(filepath.Separator))
+}
+
+// SkipCachedRollout applies the same boundary to pre-upgrade index rows.
+// Keep deleted files outside the worktree and entries from other adapters.
+func SkipCachedRollout(home adapter.Home) func(string) bool {
+	root := home.DotDir("codex")
+	custom := strings.TrimSpace(os.Getenv("CODEX_HOME"))
+	return func(path string) bool {
+		return isRollout(path) && (inWorktrees(root, path) || (custom != "" && inWorktrees(custom, path)))
+	}
+}
+
 func (Adapter) Parse(root adapter.SourceRoot, emit func(event.UsageEvent), emitTurn func(event.TurnEvent)) error {
 	var first error
 	var rows []event.UsageEvent
@@ -65,6 +82,9 @@ func (Adapter) Parse(root adapter.SourceRoot, emit func(event.UsageEvent), emitT
 			return err
 		}
 		if d.IsDir() {
+			if path == filepath.Join(root.Path, "worktrees") {
+				return fs.SkipDir
+			}
 			return nil
 		}
 		if d.Name() == "auth.json" {
@@ -96,7 +116,7 @@ func replayDeletedRollouts(root string, visited map[string]struct{}, liveSession
 		if _, ok := visited[blob.Path]; ok {
 			continue
 		}
-		if !isRollout(blob.Path) {
+		if inWorktrees(root, blob.Path) || !isRollout(blob.Path) {
 			continue
 		}
 		if _, err := os.Stat(blob.Path); !os.IsNotExist(err) {

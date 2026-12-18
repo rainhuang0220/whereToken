@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"github.com/rainhuang0220/whereToken/internal/adapter/codex"
 	"github.com/rainhuang0220/whereToken/internal/adapter/qoder"
 	"github.com/rainhuang0220/whereToken/internal/event"
 	"os"
@@ -35,7 +36,7 @@ func (a *App) cachedReport(home adapter.Home) (scan.Result, bool) {
 		return scan.Result{}, false
 	}
 	defer st.Close()
-	events, turns, gaps, err := st.ExportCached()
+	events, turns, gaps, err := st.ExportCached(codex.SkipCachedRollout(home))
 	if err != nil || gaps != 0 || len(events)+len(turns) == 0 {
 		return scan.Result{}, false
 	}

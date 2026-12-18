@@ -83,6 +83,8 @@ baseline payload and checksum, repeated imports replace it, and new measured
 observations take precedence. Backfill does not change token totals, mark old
 windows newly complete, or grant a correction permit.
 
+Codex skips the top-level `worktrees/` directory in its home during live scans, deleted-file recovery and cache reads. Project checkouts can contain test copies of session logs. Real `sessions/` and `archived_sessions/` remain eligible.
+
 The ledger stores counts, time, model, vendor, quality, derivation, and the
 stable identity. It does not store prompts, transcripts, paths, or credentials.
 A path-scoped request id is reduced to the source session id plus the suffix

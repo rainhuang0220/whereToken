@@ -82,7 +82,7 @@ func TestBackupAndExportKeepDeletedFiles(t *testing.T) {
 	if err := store.BackupTo(dest); err != nil {
 		t.Fatal(err)
 	}
-	got, gaps, err := store.ExportUsage()
+	got, gaps, err := store.ExportUsage(nil)
 	if err != nil || gaps != 0 || len(got) != 1 || got[0].Miss != 8 {
 		t.Fatalf("export %+v gaps=%d err=%v", got, gaps, err)
 	}
@@ -95,7 +95,7 @@ func TestBackupAndExportKeepDeletedFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer opened.Close()
-	got, gaps, err = opened.ExportUsage()
+	got, gaps, err = opened.ExportUsage(nil)
 	if err != nil || gaps != 0 || len(got) != 1 || got[0].Miss != 8 || got[0].Output != 2 {
 		t.Fatalf("backup export %+v gaps=%d err=%v", got, gaps, err)
 	}

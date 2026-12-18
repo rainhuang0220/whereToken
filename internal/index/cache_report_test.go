@@ -41,7 +41,7 @@ func TestReadOnlyCacheExportsUsageAndTurns(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer reader.Close()
-	events, turns, gaps, err := reader.ExportCached()
+	events, turns, gaps, err := reader.ExportCached(nil)
 	if err != nil || gaps != 0 || len(events) != 1 || len(turns) != 1 ||
 		events[0].Miss != 42 || turns[0].SessionID != "s" {
 		t.Fatalf("events=%+v turns=%+v gaps=%d err=%v", events, turns, gaps, err)

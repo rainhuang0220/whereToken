@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/rainhuang0220/whereToken/internal/adapter"
+	"github.com/rainhuang0220/whereToken/internal/adapter/testhome"
 	"github.com/rainhuang0220/whereToken/internal/event"
 	"github.com/rainhuang0220/whereToken/internal/index"
 )
@@ -110,5 +111,43 @@ func TestDeletedRolloutDoesNotReplayOverLiveSession(t *testing.T) {
 	writeRollout(t, live, 7, 1)
 	if got := parseSum(t, dir); got != 8 {
 		t.Fatalf("overlap %d", got)
+	}
+}
+
+func TestIgnoreWorktreeRolloutsAcrossLiveAndCachedReads(t *testing.T) {
+	for _, custom := range []bool{false, true} {
+		dir := t.TempDir()
+		home := testhome.New(dir)
+		root := home.DotDir("codex")
+		t.Setenv("CODEX_HOME", "")
+		if custom {
+			root = filepath.Join(dir, "custom")
+			t.Setenv("CODEX_HOME", root)
+		}
+		bindIndex(t, dir)
+		fixture := filepath.Join(root, "worktrees", "checkout", "testdata", "sessions", "rollout-dup.jsonl")
+		real := filepath.Join(root, "archived_sessions", "worktrees", "rollout-real.jsonl")
+		writeRollout(t, fixture, 100, 20)
+		writeRollout(t, real, 130, 30)
+		if got := parseSum(t, root); got != 160 {
+			t.Fatal("counted project data", got)
+		}
+		// Simulate a pre-upgrade index containing the same fixture.
+		if got := parseSum(t, filepath.Dir(filepath.Dir(fixture))); got != 120 {
+			t.Fatal(got)
+		}
+		if err := os.Remove(fixture); err != nil {
+			t.Fatal(err)
+		}
+		if got := parseSum(t, root); got != 160 {
+			t.Fatal("replayed deleted fixture", got)
+		}
+		st := index.Active()
+		if evs, _, gaps, err := st.ExportCached(SkipCachedRollout(home)); err != nil || gaps != 0 || len(evs) != 1 || evs[0].Miss != 130 {
+			t.Fatal("cache", len(evs), gaps, err)
+		}
+		if evs, gaps, err := st.ExportUsage(SkipCachedRollout(home)); err != nil || gaps != 0 || len(evs) != 1 || evs[0].Miss != 130 {
+			t.Fatal("import", len(evs), gaps, err)
+		}
 	}
 }

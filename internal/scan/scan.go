@@ -614,7 +614,7 @@ func attachLedger(home adapter.Home, st *index.Store) *ledger.Ledger {
 	if st != nil && !lg.Imported() {
 		// A failed import leaves the ledger unmarked. The next scan retries.
 		// The scan cache is not deleted.
-		_ = importIndexIntoLedger(st, lg)
+		_ = importIndexIntoLedger(home, st, lg)
 	}
 	if st != nil {
 		st.SetFacts(lg)
@@ -622,7 +622,7 @@ func attachLedger(home adapter.Home, st *index.Store) *ledger.Ledger {
 	return lg
 }
 
-func importIndexIntoLedger(st *index.Store, lg *ledger.Ledger) error {
+func importIndexIntoLedger(home adapter.Home, st *index.Store, lg *ledger.Ledger) error {
 	dir := filepath.Join(filepath.Dir(lg.Path()), "backups")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -631,7 +631,7 @@ func importIndexIntoLedger(st *index.Store, lg *ledger.Ledger) error {
 	if err := st.BackupTo(dest); err != nil {
 		return err
 	}
-	evs, gaps, err := st.ExportUsage()
+	evs, gaps, err := st.ExportUsage(codex.SkipCachedRollout(home))
 	if err != nil {
 		return err
 	}

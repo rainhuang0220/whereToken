@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.26 — 2026-12-19 (Alpha)
+
+- Skip project checkouts under Codex worktrees during scans, deleted-session recovery, cached reports and index imports. Copies of rollout test files in these checkouts could inflate usage.
+
 ## 0.7.25 — 2026-12-19 (Alpha)
 
 - Keep the live profile on the same verified snapshot as the GitHub README while another upload is pending. Retry a delayed midnight publication if the client misses its next upload.

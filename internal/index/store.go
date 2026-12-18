@@ -375,10 +375,10 @@ func (s *Store) BackupTo(dest string) error {
 // turns. The index has no global full-scan commit marker. It does not stat
 // or reparse sources, touch credentials, or mutate the cache; label it cached.
 // A corrupt blob increments gaps; consumers must fail closed on nonzero gaps.
-func (s *Store) ExportCached() ([]event.UsageEvent, []event.TurnEvent, int, error) {
+func (s *Store) ExportCached(skip func(string) bool) ([]event.UsageEvent, []event.TurnEvent, int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rows, err := s.db.Query(`SELECT events, turns FROM blobs`)
+	rows, err := s.db.Query(`SELECT path, events, turns FROM blobs`)
 	if err != nil {
 		return nil, nil, 0, err
 	}
@@ -387,9 +387,13 @@ func (s *Store) ExportCached() ([]event.UsageEvent, []event.TurnEvent, int, erro
 	var turns []event.TurnEvent
 	gaps := 0
 	for rows.Next() {
+		var path string
 		var eb, tb []byte
-		if err := rows.Scan(&eb, &tb); err != nil {
+		if err := rows.Scan(&path, &eb, &tb); err != nil {
 			return nil, nil, gaps, err
+		}
+		if skip != nil && skip(path) {
+			continue
 		}
 		evs, ts, err := decodeBlob(eb, tb)
 		if err != nil {
@@ -405,10 +409,10 @@ func (s *Store) ExportCached() ([]event.UsageEvent, []event.TurnEvent, int, erro
 // ExportUsage returns every cached usage event, including files that are no
 // longer on disk. A blob that cannot be decoded increments gaps and is
 // skipped. The missing tokens are not invented.
-func (s *Store) ExportUsage() ([]event.UsageEvent, int, error) {
+func (s *Store) ExportUsage(skip func(string) bool) ([]event.UsageEvent, int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rows, err := s.db.Query(`SELECT events FROM blobs`)
+	rows, err := s.db.Query(`SELECT path, events FROM blobs`)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -416,9 +420,13 @@ func (s *Store) ExportUsage() ([]event.UsageEvent, int, error) {
 	var out []event.UsageEvent
 	gaps := 0
 	for rows.Next() {
+		var path string
 		var evB []byte
-		if err := rows.Scan(&evB); err != nil {
+		if err := rows.Scan(&path, &evB); err != nil {
 			return nil, gaps, err
+		}
+		if skip != nil && skip(path) {
+			continue
 		}
 		if len(evB) == 0 {
 			gaps++
