@@ -1,8 +1,8 @@
 class Wheretoken < Formula
   desc "Local coding-agent token usage as a character table"
   homepage "https://github.com/rainhuang0220/whereToken"
-  url "https://github.com/rainhuang0220/whereToken/archive/refs/tags/v0.7.24.tar.gz"
-  sha256 "d8c79e68348ecae2155a8a4275402afd67bb9a14769ed8ac736a38dfc7bd85c0"
+  url "https://github.com/rainhuang0220/whereToken/archive/refs/tags/v0.7.25.tar.gz"
+  sha256 "20efd2cd0aa768903dfb9a7b90b32ba7a90dd0ce55f562fcef41bba7a8f1ffe4"
   license "MIT"
   head "https://github.com/rainhuang0220/whereToken.git", branch: "main"
 
