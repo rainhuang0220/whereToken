@@ -88,6 +88,19 @@ func (a *App) saveRefreshCollection(home adapter.Home, collection *publicprofile
 	p.PagesExpected = pagesExpected
 	if t, err := time.Parse(time.RFC3339, snap.GeneratedAt); err == nil {
 		p.SnapshotGeneratedAt, p.SnapshotAsOfDate = &t, snap.AsOfDate
+		p.CandidateTotal, p.PublicationFloor = nil, nil
+		if applied.Decision.Code == publicprofile.CodeBlockedRegression {
+			p.CandidateTotal = snap.Periods.All.Totals.Total.Value
+			if applied.VerifiedWall.Proven {
+				p.PublicationFloor = applied.VerifiedWall.Total
+			}
+			if applied.Remote != nil {
+				accepted := applied.Remote.Periods.All.Totals.Total.Value
+				if accepted != nil && (p.PublicationFloor == nil || *accepted > *p.PublicationFloor) {
+					p.PublicationFloor = accepted
+				}
+			}
+		}
 	}
 	if t := applied.HostedAcceptedAt; !t.IsZero() {
 		p.HostedAcceptedAt = &t
@@ -101,7 +114,9 @@ func (a *App) saveRefreshCollection(home adapter.Home, collection *publicprofile
 		p.Category = "AUTH"
 	case applied.Rejected || applied.Decision.Code == publicprofile.CodePendingGitHub:
 		p.Category = "PUBLISH"
-	case applied.Decision.Code == publicprofile.CodeBlockedData || applied.Decision.Code == publicprofile.CodeBlockedRegression:
+	case applied.Decision.Code == publicprofile.CodeBlockedRegression:
+		p.Category = "REGRESSION"
+	case applied.Decision.Code == publicprofile.CodeBlockedData:
 		p.Category = "COVERAGE"
 	}
 	return publicprofile.SaveRefreshState(path, st)

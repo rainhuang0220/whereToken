@@ -515,3 +515,44 @@ func TestScheduledCursorAuthReminderSurvivesSlotsAndRestart(t *testing.T) {
 		t.Fatal("an ongoing auth gap did not get a reminder after cooldown")
 	}
 }
+
+func TestProfileRegressionRetriesAndReportsGap(t *testing.T) {
+	home := testhome.New(t.TempDir())
+	now := time.Date(2026, 12, 19, 3, 0, 0, 0, time.UTC)
+	app := failingScheduleApp(t, home, &now)
+	app.RunRefreshChild = func(context.Context, string, []string) error {
+		if err := publicprofile.SaveRefreshState(publicprofile.RefreshStatePath(home), publicprofile.RefreshState{
+			Phase: publicprofile.PhaseSkipped, Code: publicprofile.CodeBlockedRegression, CheckedAt: now,
+		}); err != nil {
+			return err
+		}
+		candidate, verified, accepted := int64(90), int64(100), int64(105)
+		snap, remote := publicprofile.Snapshot{GeneratedAt: now.Format(time.RFC3339)}, publicprofile.Snapshot{}
+		snap.Periods.All.Totals.Total.Value = &candidate
+		remote.Periods.All.Totals.Total.Value = &accepted
+		return app.saveRefreshCollection(home, &publicprofile.CollectionEvidence{Sources: []publicprofile.SourceCheck{{
+			SourceCoverage: publicprofile.SourceCoverage{Source: "trae", Status: publicprofile.SourceUnavailable}, Category: "LOCAL_READ", LastAttemptAt: now,
+		}}}, snap, publicprofile.ApplyResult{
+			Decision: publicprofile.Decision{Code: publicprofile.CodeBlockedRegression}, Remote: &remote,
+			VerifiedWall: publicprofile.VerifiedWall{Proven: true, PublishedAt: now, Total: &verified},
+		}, true)
+	}
+	got := app.runProfileRefreshChild(context.Background(), Flags{}, home)
+	if !got.retry || got.reason != "REGRESSION" {
+		t.Fatalf("hidden regression %+v", got)
+	}
+	st, next, err := app.refreshSchedule(home, now)
+	if err != nil || st.Done || !next.Equal(now.Add(time.Hour)) {
+		t.Fatal(st, next, err)
+	}
+	result, err := publicprofile.LoadRefreshState(publicprofile.RefreshStatePath(home))
+	if err != nil || result.Publication.Category != "REGRESSION" {
+		t.Fatal(result.Publication, err)
+	}
+	var out strings.Builder
+	app.Stdout = &out
+	app.printRefreshHealth(home, refreshHealth{Last: result.Code, Publication: result.Publication}, false)
+	if !strings.Contains(out.String(), "candidate_tokens=90\npublication_floor=105\nshortfall_tokens=15") {
+		t.Fatal(out.String())
+	}
+}

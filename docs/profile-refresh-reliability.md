@@ -10,6 +10,20 @@ wheretoken profile refresh status --json
 wheretoken profile refresh doctor
 ```
 
+## When the published date stops advancing
+
+A `BLOCKED_REGRESSION` result means the candidate would reduce a stored
+total. A ledger correction can cause this even with new activity. Check
+`wheretoken profile refresh status` for `candidate_tokens`,
+`publication_floor` and `shortfall_tokens`. The floor is the higher known
+total from the accepted projection and the verified GitHub snapshot. Older
+checkpoints or concurrent updates may lack a measured gap.
+
+The scheduler reports `REGRESSION` and retries hourly. Individual collector
+warnings remain visible. Compare source coverage and ledger revisions before
+considering any correction. Keep the verified snapshot until a normal upload
+passes the checks. A newer date alone cannot override the total.
+
 ## Collection and publication
 
 The refresh worker reads local usage records and supported account APIs. The

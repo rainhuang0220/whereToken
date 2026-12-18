@@ -257,6 +257,13 @@ func (a *App) printRefreshHealth(home adapter.Home, h refreshHealth, doctor bool
 	if h.Publication.VerifiedAt != nil {
 		print("publication_verified_at=%s\npublication_date=%s\n", h.Publication.VerifiedAt.Format(time.RFC3339), h.Publication.VerifiedAsOfDate)
 	}
+	if h.Last == publicprofile.CodeBlockedRegression {
+		p := h.Publication
+		threshold := p.PublicationFloor
+		if p.CandidateTotal != nil && *p.CandidateTotal >= 0 && threshold != nil && *threshold > *p.CandidateTotal {
+			print("candidate_tokens=%d\npublication_floor=%d\nshortfall_tokens=%d\n", *p.CandidateTotal, *threshold, *threshold-*p.CandidateTotal)
+		}
+	}
 	if doctor && !h.CursorAuthNoticeAt.IsZero() {
 		print("cursor_auth_notice_at=%s\n", h.CursorAuthNoticeAt.Format(time.RFC3339))
 	}

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.25 — 2026-12-19 (Alpha)
+
+- Keep the live profile on the same verified snapshot as the GitHub README while another upload is pending. Retry a delayed midnight publication if the client misses its next upload.
+- Report the candidate total, publication floor and shortfall when a corrected ledger falls below a published total. Retry hourly even when all collectors are healthy. Keep the regression guard on every upload.
+
 ## 0.7.24 — 2026-12-17 (Alpha)
 
 - Correct inclusive Codex reasoning and uniquely matched inherited counters with reversible, versioned ledger revisions. Preserve ambiguous historical usage.

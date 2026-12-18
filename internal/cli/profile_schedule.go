@@ -82,7 +82,7 @@ func (a *App) refreshSchedule(home adapter.Home, now time.Time) (profileRefreshS
 		// Migrate the earlier result-only checkpoint.
 		prev, err := publicprofile.LoadRefreshState(publicprofile.RefreshStatePath(home))
 		if err == nil && !prev.CheckedAt.Before(slot) {
-			if prev.Code == publicprofile.CodeBusy || prev.Code == publicprofile.CodeWillRetry {
+			if prev.Code == publicprofile.CodeBusy || prev.Code == publicprofile.CodeWillRetry || prev.Code == publicprofile.CodeBlockedRegression {
 				st.Attempts, st.Failures = 1, 1
 				st.RetryAt = prev.CheckedAt.Add(profileRefreshBackoff[0])
 			} else {

@@ -30,6 +30,8 @@ type RefreshState struct {
 }
 
 type PublicationEvidence struct {
+	CandidateTotal      *int64     `json:"candidate_total,omitempty"`
+	PublicationFloor    *int64     `json:"publication_floor,omitempty"`
 	SnapshotGeneratedAt *time.Time `json:"snapshot_generated_at,omitempty"`
 	SnapshotAsOfDate    string     `json:"as_of_date,omitempty"`
 	HostedAcceptedAt    *time.Time `json:"hosted_accepted_at,omitempty"`
@@ -153,7 +155,7 @@ func cleanPublication(p PublicationEvidence) PublicationEvidence {
 		p.VerifiedSnapshotID = ""
 	}
 	switch p.Category {
-	case "", "PUBLISH", "NETWORK", "RATE_LIMIT", "AUTH", "COVERAGE", "PROFILE_RESPONSE",
+	case "", "REGRESSION", "PUBLISH", "NETWORK", "RATE_LIMIT", "AUTH", "COVERAGE", "PROFILE_RESPONSE",
 		"NETWORK_DNS", "NETWORK_TLS", "NETWORK_PROXY", "UPLOAD_TIMEOUT", "FETCH_TIMEOUT", "NETWORK_TRUNCATED", "NETWORK_UPLOAD", "NETWORK_FETCH":
 	default:
 		p.Category = "PUBLISH"

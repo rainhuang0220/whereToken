@@ -84,6 +84,10 @@ func (a *App) runProfileRefreshChild(ctx context.Context, flags Flags, home adap
 	outcome := profileRefreshOutcome{phase: st.Phase, code: st.Code,
 		cursorAuthDue: cursorAuthReminderDue(st.Collection, a.Now())}
 	switch st.Code {
+	case publicprofile.CodeBlockedRegression:
+		// A local source warning must not hide a blocked publication. Check
+		// again after the normal backoff even if every collector is healthy.
+		outcome.reason, outcome.retry = "REGRESSION", true
 	case publicprofile.CodeBusy:
 		outcome.reason, outcome.retry = "LOCK_BUSY", true
 	case publicprofile.CodeWillRetry:
