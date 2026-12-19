@@ -37,7 +37,8 @@ func (f *fakePublisher) Preflight(_ context.Context, palette string) (publicprof
 	}, nil
 }
 
-func (f *fakePublisher) Approve(_ context.Context, palette string, report func(publicprofile.Job)) (publicprofile.Job, error) {
+func (f *fakePublisher) Approve(_ context.Context, plan publicprofile.Preflight, report func(publicprofile.Job)) (publicprofile.Job, error) {
+	palette := plan.Palette
 	f.mu.Lock()
 	f.approve++
 	f.mu.Unlock()
@@ -51,7 +52,8 @@ func (f *fakePublisher) Approve(_ context.Context, palette string, report func(p
 	return job, nil
 }
 
-func (f *fakePublisher) RetryReadme(_ context.Context, palette string, report func(publicprofile.Job)) (publicprofile.Job, error) {
+func (f *fakePublisher) RetryReadme(_ context.Context, plan publicprofile.Preflight, report func(publicprofile.Job)) (publicprofile.Job, error) {
+	palette := plan.Palette
 	f.mu.Lock()
 	f.retry++
 	f.mu.Unlock()

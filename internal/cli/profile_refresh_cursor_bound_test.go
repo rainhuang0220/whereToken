@@ -34,7 +34,7 @@ func TestRefreshRetainsCursorOnlyForExplicitlyConfirmedAccount(t *testing.T) {
 	}
 	check := func(want bool, errs []string) {
 		t.Helper()
-		evs, restored := app.retainAccountObservations(home, local(), errs, nil)
+		evs, restored := app.retainAccountObservations(home, local(), errs)
 		if restored != want {
 			t.Fatalf("confirmed=%t restored=%t events=%+v", want, restored, evs)
 		}
@@ -75,7 +75,7 @@ func TestRefreshRetainsCursorOnlyForExplicitlyConfirmedAccount(t *testing.T) {
 	check(true, []string{"cursor: ENDPOINT_UNAVAILABLE"})
 	fresh := event.UsageEvent{Source: "cursor", RequestID: "live", Timestamp: day,
 		Miss: 1234, Quality: event.QualityAuthoritative, Derivation: event.DeriveProviderAPI, SkipRequest: true}
-	got, restored := app.retainAccountObservations(home, append(local(), fresh), nil, nil)
+	got, restored := app.retainAccountObservations(home, append(local(), fresh), nil)
 	if restored || len(got) != 2 || got[1].Miss != 1234 {
 		t.Fatalf("fresh API must not be replaced by stale history: restored=%v events=%+v", restored, got)
 	}

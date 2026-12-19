@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"strings"
 	"time"
 
@@ -56,13 +57,49 @@ type publishJob struct {
 	UpdatedAt     time.Time
 }
 
-func (s *Store) SaveProjection(ctx context.Context, userID int64, canonical []byte, snap publicprofile.Snapshot) error {
-	now := s.clock()
-	_, err := s.db.ExecContext(ctx, `
-INSERT INTO public_projections (user_id, snapshot_json, snapshot_id, total_tokens, updated_at, desired_snapshot_id)
-VALUES (?,?,?,?,?,?)
-ON DUPLICATE KEY UPDATE snapshot_json=VALUES(snapshot_json), snapshot_id=VALUES(snapshot_id), total_tokens=VALUES(total_tokens), updated_at=VALUES(updated_at), desired_snapshot_id=VALUES(desired_snapshot_id)`,
-		userID, canonical, snap.SnapshotID, publicprofile.TotalTokens(snap), now, snap.SnapshotID)
+// acceptProjection compares and replaces a projection under the same
+// lock, including the first upload. The pending flag survives a process
+// exit between this commit and the publication decision.
+func (s *Store) acceptProjection(ctx context.Context, userID int64, canonical []byte, snap publicprofile.Snapshot) (previous publicprofile.Snapshot, kept string, err error) {
+	err = s.withUserTx(ctx, userID, func(tx *sql.Tx) error {
+		var raw []byte
+		var id string
+		err := tx.QueryRowContext(ctx, `SELECT snapshot_json,snapshot_id FROM public_projections WHERE user_id=? FOR UPDATE`, userID).Scan(&raw, &id)
+		switch err {
+		case sql.ErrNoRows:
+		case nil:
+			if json.Unmarshal(raw, &previous) != nil || id == "" || previous.SnapshotID != id || publicprofile.Validate(previous) != nil {
+				return errors.New("invalid stored projection")
+			}
+			if !publicprofile.ShouldReplaceProjection(previous, snap) {
+				kept = "coverage"
+				return nil
+			}
+			if tokenRegressed(previous, snap) {
+				kept = "regression"
+				return nil
+			}
+			// Preserve only the already verified wall's activity baseline.
+			if _, err := tx.ExecContext(ctx, saveVerifiedLitDaysSQL, publicprofile.EncodeLitDays(previous), userID, id); err != nil {
+				return err
+			}
+		default:
+			return err
+		}
+		return s.writeProjection(ctx, tx, userID, canonical, snap)
+	})
+	return
+}
+
+func (s *Store) writeProjection(ctx context.Context, tx *sql.Tx, userID int64, canonical []byte, snap publicprofile.Snapshot) error {
+	_, err := tx.ExecContext(ctx, `
+INSERT INTO public_projections (user_id, snapshot_json, snapshot_id, total_tokens, updated_at, desired_snapshot_id,readme_status)
+VALUES (?,?,?,?,?,?,'pending')
+ON DUPLICATE KEY UPDATE
+ readme_status=IF(snapshot_id<>VALUES(snapshot_id) AND readme_status NOT IN ('failed','blocked_auth'),'pending',readme_status),
+ snapshot_json=VALUES(snapshot_json), snapshot_id=VALUES(snapshot_id), total_tokens=VALUES(total_tokens),
+ updated_at=VALUES(updated_at), desired_snapshot_id=VALUES(desired_snapshot_id)`,
+		userID, canonical, snap.SnapshotID, publicprofile.TotalTokens(snap), s.clock(), snap.SnapshotID)
 	return err
 }
 
@@ -201,6 +238,11 @@ WHERE user_id=?
 	return errVerifiedMoved
 }
 
+const saveVerifiedLitDaysSQL = `
+UPDATE public_presentations
+SET verified_lit_days=?
+WHERE user_id=? AND verified_snapshot_id=? AND (verified_lit_days IS NULL OR verified_lit_days='')`
+
 // SaveVerifiedLitDays records the cells of a wall that is already verified.
 // It does not move the snapshot id, the total, or the watermark. A later
 // verification replaces the value in MarkReadmeVerified.
@@ -208,10 +250,7 @@ func (s *Store) SaveVerifiedLitDays(ctx context.Context, userID int64, snapshotI
 	if snapshotID == "" || !strings.HasPrefix(litDays, publicprofile.LitDaysPrefix) {
 		return nil
 	}
-	_, err := s.db.ExecContext(ctx, `
-UPDATE public_presentations
-SET verified_lit_days=?
-WHERE user_id=? AND verified_snapshot_id=? AND (verified_lit_days IS NULL OR verified_lit_days='')`,
+	_, err := s.db.ExecContext(ctx, saveVerifiedLitDaysSQL,
 		litDays, userID, snapshotID)
 	return err
 }
@@ -296,8 +335,8 @@ func (s *Store) SetPublicationIntent(ctx context.Context, userID int64, desired,
 	if len(reason) > 32 {
 		reason = reason[:32]
 	}
-	_, err := s.db.ExecContext(ctx, `UPDATE public_projections SET desired_snapshot_id=?, readme_status=?, readme_last_error=?, pending_reason=?, pending_due_at=?, publish_retry_count=? WHERE user_id=?`,
-		desired, status, errCode, reason, due, retry, userID)
+	_, err := s.db.ExecContext(ctx, `UPDATE public_projections SET readme_status=?, readme_last_error=?, pending_reason=?, pending_due_at=?, publish_retry_count=? WHERE user_id=? AND desired_snapshot_id=? AND snapshot_id=?`,
+		status, errCode, reason, due, retry, userID, desired, desired)
 	return err
 }
 
@@ -306,13 +345,13 @@ func (s *Store) SetReadmeApplied(ctx context.Context, userID int64, snapshotID s
 	return err
 }
 
-func (s *Store) AcquirePublishLease(ctx context.Context, userID int64, token string, until time.Time) (bool, error) {
+func (s *Store) AcquirePublishLease(ctx context.Context, userID int64, expected, token string, until time.Time) (bool, error) {
 	now := s.clock()
 	res, err := s.db.ExecContext(ctx, `
 UPDATE public_projections
 SET publish_lease_until=?, publish_lease_token=?
-WHERE user_id=? AND (publish_lease_until IS NULL OR publish_lease_until < ? OR publish_lease_token=?)`,
-		until, token, userID, now, token)
+WHERE user_id=? AND snapshot_id=? AND (publish_lease_until IS NULL OR publish_lease_until < ? OR publish_lease_token=?)`,
+		until, token, userID, expected, now, token)
 	if err != nil {
 		return false, err
 	}

@@ -15,16 +15,14 @@ import (
 
 type profilePublisher interface {
 	Preflight(ctx context.Context, palette string) (publicprofile.Preflight, error)
-	Approve(ctx context.Context, palette string, report func(publicprofile.Job)) (publicprofile.Job, error)
-	RetryReadme(ctx context.Context, palette string, report func(publicprofile.Job)) (publicprofile.Job, error)
+	Approve(ctx context.Context, approved publicprofile.Preflight, report func(publicprofile.Job)) (publicprofile.Job, error)
+	RetryReadme(ctx context.Context, approved publicprofile.Preflight, report func(publicprofile.Job)) (publicprofile.Job, error)
 }
 
 type publishTicket struct {
-	ID       string
-	CSRF     string
-	Palette  string
-	CacheKey string
-	Expires  time.Time
+	Plan    publicprofile.Preflight
+	CSRF    string
+	Expires time.Time
 }
 
 func (s *server) publisherOrNew() profilePublisher {
@@ -89,8 +87,13 @@ func (s *server) publishPreflight(w http.ResponseWriter, r *http.Request) {
 	if s.tickets == nil {
 		s.tickets = map[string]publishTicket{}
 	}
+	for id, ticket := range s.tickets {
+		if time.Now().After(ticket.Expires) {
+			delete(s.tickets, id)
+		}
+	}
 	s.tickets[pf.ID] = publishTicket{
-		ID: pf.ID, CSRF: token, Palette: pf.Palette, CacheKey: pf.CacheKey,
+		Plan: pf, CSRF: token,
 		Expires: time.Now().Add(20 * time.Minute),
 	}
 	s.publishMu.Unlock()
@@ -136,7 +139,7 @@ func (s *server) publishExecute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ticket, ok := s.tickets[body.PreflightID]
-	if !ok || time.Now().After(ticket.Expires) || ticket.CSRF != body.CSRF || ticket.Palette != body.Palette {
+	if !ok || time.Now().After(ticket.Expires) || ticket.CSRF != body.CSRF || ticket.Plan.Palette != body.Palette {
 		s.publishMu.Unlock()
 		http.Error(w, "localhost only", http.StatusForbidden)
 		return
@@ -157,9 +160,9 @@ func (s *server) publishExecute(w http.ResponseWriter, r *http.Request) {
 		var job publicprofile.Job
 		var err error
 		if body.Action == "retry_readme" {
-			job, err = pub.RetryReadme(ctx, body.Palette, report)
+			job, err = pub.RetryReadme(ctx, ticket.Plan, report)
 		} else if body.Action == "approve" {
-			job, err = pub.Approve(ctx, body.Palette, report)
+			job, err = pub.Approve(ctx, ticket.Plan, report)
 		} else {
 			job = publicprofile.Job{Phase: publicprofile.PhaseFailed, PhaseLabel: publicprofile.PhaseLabel(publicprofile.PhaseFailed), Palette: body.Palette, Error: "未知动作"}
 			err = errUnknownPublish

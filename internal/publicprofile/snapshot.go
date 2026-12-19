@@ -164,7 +164,7 @@ type Period struct {
 	Portrait      Portrait    `json:"portrait"`
 	ByAgent       []Breakdown `json:"by_agent"`
 	ByVendor      []Breakdown `json:"by_vendor"`
-	ByModel       []Breakdown `json:"by_model,omitempty"`
+	ByModel       []Breakdown `json:"by_model,omitzero"`
 	Cost          *Cost       `json:"cost,omitempty"`
 }
 

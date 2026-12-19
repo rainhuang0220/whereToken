@@ -478,7 +478,11 @@ func (a *App) executeProfileRefresh(ctx context.Context, flags Flags, home adapt
 	}
 	defer release()
 	res := a.doScanWithKeychainPolicy(home, flags.Quiet, flags.Offline, flags.ASCII, false, true)
-	events, restored := a.retainAccountObservations(home, res.Events, res.Errors, nil)
+	if res.Failure != "" {
+		a.noteRefresh(home, publicprofile.PhaseFailed, publicprofile.CodeWillRetry)
+		return a.refreshFailed()
+	}
+	events, _ := a.retainAccountObservations(home, res.Events, res.Errors)
 	prev, _ := publicprofile.LoadRefreshState(publicprofile.RefreshStatePath(home))
 	res.Collection = mergeRefreshCollection(res, prev.Collection, a.Now())
 	if err := a.saveRefreshCollection(home, res.Collection, publicprofile.Snapshot{}, publicprofile.ApplyResult{}, prev.Publication.PagesExpected); err != nil {
@@ -511,17 +515,6 @@ func (a *App) executeProfileRefresh(ctx context.Context, flags Flags, home adapt
 	ctx = a.withCorrectionPermit(ctx, home)
 	publisher := projectionClient{app: a, token: token, login: login}
 	applied := publicprofile.ApplyRefresh(ctx, snap, a.Now(), false, publisher)
-	if !restored && applied.Decision.Code == publicprofile.CodeBlockedData && applied.Remote != nil {
-		seeded, ok := a.retainAccountObservations(home, res.Events, res.Errors, applied.Remote)
-		if ok {
-			snap, err = a.refreshSnapshot(home, res, seeded)
-			if err != nil {
-				a.noteRefresh(home, publicprofile.PhaseFailed, publicprofile.CodeWillRetry)
-				return a.refreshFailed()
-			}
-			applied = publicprofile.ApplyRefresh(ctx, snap, a.Now(), false, publisher)
-		}
-	}
 	if err := a.saveRefreshCollection(home, res.Collection, snap, applied, pagesExpected); err != nil {
 		a.noteRefresh(home, publicprofile.PhaseFailed, publicprofile.CodeWillRetry)
 		return a.refreshFailed()
@@ -566,11 +559,9 @@ func (a *App) refreshSnapshot(home adapter.Home, res scan.Result, events []event
 	})
 }
 
-// retainAccountObservations reuses a confirmed account-API observation when
-// the fresh fetch failed. remote, when set, can seed that observation from
-// the accepted public snapshot. Local token rows for that source are cleared
-// so the observation is not added on top of them.
-func (a *App) retainAccountObservations(home adapter.Home, events []event.UsageEvent, errs []string, remote *publicprofile.Snapshot) ([]event.UsageEvent, bool) {
+// Only local, account-bound observations can seed a retry. A remote
+// display projection cannot establish the account or per-day composition.
+func (a *App) retainAccountObservations(home adapter.Home, events []event.UsageEvent, errs []string) ([]event.UsageEvent, bool) {
 	if os.Getenv("WHERETOKEN_NO_LEDGER") == "1" {
 		return events, false
 	}
@@ -617,26 +608,7 @@ func (a *App) retainAccountObservations(home adapter.Home, events []event.UsageE
 			changed = true
 			continue
 		}
-		if remote == nil {
-			continue
-		}
-		days, ok := publicprofile.DaysFromSnapshot(*remote, source)
-		if !ok {
-			continue
-		}
-		observed, err := time.Parse(time.RFC3339, remote.GeneratedAt)
-		if err != nil {
-			continue
-		}
-		if err := lg.SaveObservation(source, "verified_snapshot", "retained", observed, publicprofile.EventsFromDays(source, days)); err != nil {
-			continue
-		}
-		got, ok, err = lg.ChainedRetainedEvents(source)
-		if err != nil || !ok {
-			continue
-		}
-		events = publicprofile.ApplyRetainedEvents(events, got)
-		changed = true
+
 	}
 	return events, changed
 }

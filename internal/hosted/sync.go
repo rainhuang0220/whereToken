@@ -53,7 +53,6 @@ func (s *server) putSyncBatch(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	_ = s.opts.Store.TouchSync(r.Context(), dev.ID)
 	w.WriteHeader(http.StatusOK)
 }
 

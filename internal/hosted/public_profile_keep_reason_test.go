@@ -261,7 +261,7 @@ func TestAuditedCorrectionMayLowerTheVerifiedTotal(t *testing.T) {
 	puts := git.puts
 	s := &server{opts: opts, limiter: map[string][]time.Time{}}
 	ctx := publicprofile.ContextWithCorrection(context.Background(), publicprofile.Correction{Reason: "audited-revision", Delta: drop})
-	if _, err := s.publishPalette(ctx, user, publicprofile.DefaultPalette, "usage", nil); err != nil {
+	if _, err := s.publishPalette(ctx, user, publicprofile.DefaultPalette, "usage", lower.snap.SnapshotID, nil); err != nil {
 		t.Fatal(err)
 	}
 	if git.puts == puts {

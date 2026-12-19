@@ -128,45 +128,6 @@ func TestSealedCursorWithoutHistoryIsUnavailableNotLoggedOut(t *testing.T) {
 	}
 }
 
-func TestSnapshotSeriesWithAGapIsNotImportedAsZero(t *testing.T) {
-	total := int64(10)
-	miss := int64(10)
-	zero := int64(0)
-	snap := Snapshot{
-		Periods: Periods{All: Period{ByAgent: []Breakdown{{
-			ID: "cursor",
-			Totals: Totals{
-				Miss:        Component{Value: &miss, Status: StatusAvailable},
-				CacheRead:   Component{Value: &zero, Status: StatusAvailable},
-				CacheCreate: Component{Value: &zero, Status: StatusAvailable},
-				Output:      Component{Value: &zero, Status: StatusAvailable},
-				Total:       Component{Value: &total, Status: StatusAvailable},
-			},
-			Coverage: Coverage{Tokens: StatusAvailable},
-		}}}},
-		Activity: Activity{
-			Dates:  []string{"2026-10-01", "2026-10-03"},
-			Series: []Series{{ID: "cursor", Metric: MetricTokens, Values: []int64{4, 6}}},
-		},
-	}
-	if _, ok := DaysFromSnapshot(snap, "cursor"); ok {
-		t.Fatal("a gap in the series was imported")
-	}
-	snap.Activity.Dates = []string{"2026-10-01", "2026-10-02"}
-	snap.Activity.Series[0].Values = []int64{4, 6}
-	days, ok := DaysFromSnapshot(snap, "cursor")
-	if !ok || len(days) != 2 {
-		t.Fatalf("contiguous series ok=%v days=%d", ok, len(days))
-	}
-	var sum int64
-	for _, d := range days {
-		sum += d.Miss + d.CacheRead + d.CacheCreate + d.Output
-	}
-	if sum != 10 || days[0].Miss+days[1].Miss != 10 {
-		t.Fatalf("allocation changed the observation: %+v", days)
-	}
-}
-
 func TestApplyRetainedWithoutAnObservationDoesNotInventZero(t *testing.T) {
 	local := ev("cursor", "cursor", time.Date(2026, 10, 26, 0, 0, 0, 0, time.UTC), 5, 0, 1)
 	got := ApplyRetainedEvents([]event.UsageEvent{local}, nil)

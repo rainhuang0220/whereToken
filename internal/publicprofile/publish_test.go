@@ -159,7 +159,7 @@ func TestAssemblePlanKeepsSnapshotAndRequiresApproval(t *testing.T) {
 func TestAssemblePlanBlocksDirtyBundleAndBadPalette(t *testing.T) {
 	dir := copyPublicBundle(t)
 	in := readyPlan(dir)
-	in.Git.Porcelain = " M public-profile/presentation.json\n"
+	in.Git.Porcelain = " M public-profile/presentation.json\x00"
 	got, err := AssemblePlan(in)
 	if err != nil {
 		t.Fatal(err)
@@ -198,7 +198,7 @@ func TestApproveStopsWhenPagesFails(t *testing.T) {
 	dir := copyPublicBundle(t)
 	pub, script := scriptedPublisher(t, dir, "magenta")
 	script.pages = "failure"
-	job, err := pub.Approve(context.Background(), "magenta", nil)
+	job, err := pub.Approve(context.Background(), mustPlan(t, pub), nil)
 	if err == nil {
 		t.Fatal("expected pages failure")
 	}
@@ -216,7 +216,9 @@ func TestApprovePartialReadmeCanRetry(t *testing.T) {
 	dir := copyPublicBundle(t)
 	pub, script := scriptedPublisher(t, dir, "magenta")
 	script.readmePut = "conflict"
-	job, err := pub.Approve(context.Background(), "magenta", nil)
+	approved := mustPlan(t, pub)
+	pub.Now = func() time.Time { return timeZero().Add(3 * time.Minute) }
+	job, err := pub.Approve(context.Background(), approved, nil)
 	if err == nil || job.Phase != PhasePartiallyPublished || !job.RetryReadme {
 		t.Fatalf("job %+v err %v", job, err)
 	}
@@ -228,7 +230,7 @@ func TestApprovePartialReadmeCanRetry(t *testing.T) {
 	}
 	script.readmePut = ""
 	script.calls = nil
-	job, err = pub.RetryReadme(context.Background(), "magenta", nil)
+	job, err = pub.RetryReadme(context.Background(), mustPlan(t, pub), nil)
 	if err != nil || job.Phase != PhaseVerified {
 		t.Fatalf("retry %+v err %v", job, err)
 	}
@@ -349,17 +351,18 @@ func copyPublicBundle(t *testing.T) string {
 }
 
 type scriptRunner struct {
-	t         *testing.T
-	repo      string
-	bundle    string
-	calls     []string
-	pages     string
-	readmePut string
-	pushed    bool
-	head      string
-	readme    string
-	asset     string
-	palette   string
+	failCommand string
+	t           *testing.T
+	repo        string
+	bundle      string
+	calls       []string
+	pages       string
+	readmePut   string
+	pushed      bool
+	head        string
+	readme      string
+	asset       string
+	palette     string
 }
 
 func scriptedPublisher(t *testing.T, bundle, palette string) (*Publisher, *scriptRunner) {
@@ -402,6 +405,9 @@ func timeZero() time.Time { return time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC) 
 func (s *scriptRunner) Run(_ context.Context, name string, args []string, stdin string) (string, error) {
 	call := name + " " + strings.Join(args, " ")
 	s.calls = append(s.calls, call)
+	if s.failCommand != "" && strings.Contains(call, s.failCommand) {
+		return "", os.ErrPermission
+	}
 	switch {
 	case strings.Contains(call, "rev-parse --show-toplevel"):
 		return s.repo, nil
@@ -491,4 +497,90 @@ func (s *scriptRunner) Get(_ context.Context, rawURL string) ([]byte, int, error
 		return raw, 200, nil
 	}
 	return nil, 404, os.ErrNotExist
+}
+
+func TestGitPorcelainPreservesLeadingColumn(t *testing.T) {
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	dir := t.TempDir()
+	t.Setenv("GIT_DIR", filepath.Join(dir, ".git"))
+	t.Setenv("GIT_WORK_TREE", dir)
+	t.Setenv("GIT_INDEX_FILE", filepath.Join(dir, ".git", "index"))
+	git := func(args ...string) string {
+		t.Helper()
+		out, err := (ExecRunner{}).Run(t.Context(), "git", append([]string{"-C", dir}, args...), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	git("init", "--quiet")
+	if err := os.Mkdir(filepath.Join(dir, "public-profile"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	const name = "public-profile/presentation.json"
+	write := func(value string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(value), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("initial")
+	git("add", "--", name)
+	// Populate HEAD without invoking hooks, signing or a network transport.
+	tree := git("write-tree")
+	commit := git("-c", "user.name=Test", "-c", "user.email=t@example.invalid", "commit-tree", tree, "-m", "fixture")
+	git("update-ref", "HEAD", commit)
+	write("changed")
+	got, err := porcelainPaths(git("status", "--porcelain=v1", "-z"))
+	if err != nil || len(got) != 1 || got[0] != name {
+		t.Fatalf("paths=%q", got)
+	}
+}
+
+func TestChangedHeadInvalidatesApproval(t *testing.T) {
+	pub, script := scriptedPublisher(t, copyPublicBundle(t), "magenta")
+	approved, err := pub.Preflight(t.Context(), "magenta")
+	if err != nil || !approved.Ready {
+		t.Fatalf("preflight %v %v", err, approved.Blockers)
+	}
+	script.head = strings.Repeat("a", 40)
+	job, err := pub.Approve(t.Context(), approved, nil)
+	if err == nil || job.Phase != PhaseFailed || script.pushed {
+		t.Fatalf("stale approval: phase=%s err=%v pushed=%t", job.Phase, err, script.pushed)
+	}
+}
+
+func TestPreflightFailsClosedOnGitInspectionError(t *testing.T) {
+	pub, script := scriptedPublisher(t, copyPublicBundle(t), "magenta")
+	for _, cmd := range []string{" fetch ", " status ", " diff --cached "} {
+		script.failCommand = cmd
+		if pf, err := pub.Preflight(t.Context(), "magenta"); err == nil && pf.Ready {
+			t.Errorf("ready despite failed %s", cmd)
+		}
+	}
+}
+
+func TestPorcelainIncludesBothSidesOfRename(t *testing.T) {
+	got, err := porcelainPaths("R  outside\x00public-profile/line\nbreak.json\x00")
+	if err != nil || len(got) != 2 || got[0] != "outside" || got[1] != "public-profile/line\nbreak.json" {
+		t.Fatalf("paths=%q", got)
+	}
+}
+
+func mustPlan(t *testing.T, pub *Publisher) Preflight {
+	t.Helper()
+	pf, err := pub.Preflight(t.Context(), "magenta")
+	if err != nil || !pf.Ready {
+		t.Fatalf("preflight %v %v", err, pf.Blockers)
+	}
+	return pf
+}
+
+func TestPublishRequiresConcreteCommit(t *testing.T) {
+	script := &scriptRunner{t: t}
+	pub := Publisher{Run: script}
+	if err := pub.push(t.Context(), Preflight{ProductBranch: "main"}, ""); err == nil || script.pushed {
+		t.Fatal("empty source could delete the remote branch")
+	}
 }

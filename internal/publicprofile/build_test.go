@@ -570,3 +570,65 @@ func seriesBy(s Snapshot, dim, id, metricName string) Series {
 	}
 	return Series{}
 }
+
+func TestEmptyModelPeriodRoundTrip(t *testing.T) {
+	now := timeZero()
+	for _, include := range []bool{true, false} {
+		snap, err := Build(Input{Events: []event.UsageEvent{ev("codex", "openai", now.AddDate(0, 0, -1), 10, 0, 0)}, Now: now, IncludeModels: include})
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := Marshal(snap)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var reloaded Snapshot
+		if err = json.Unmarshal(raw, &reloaded); err != nil {
+			t.Fatal(err)
+		}
+		if err = Validate(reloaded); err != nil {
+			t.Fatal(err)
+		}
+		if (reloaded.Periods.Today.ByModel != nil) != include || len(reloaded.Periods.Today.ByModel) != 0 {
+			t.Fatalf("include=%t today=%v", include, reloaded.Periods.Today.ByModel)
+		}
+		if !include && strings.Contains(string(raw), "\"by_model\":") {
+			t.Fatal("opted-out model key present")
+		}
+	}
+}
+
+func TestMeasuredAgentRankSwapRetainsCoverage(t *testing.T) {
+	now := timeZero()
+	var rows []event.UsageEvent
+	for i, id := range []string{"codex", "claude", "kimi", "gemini", "cline", "grok", "qwen", "opencode", "openclaw"} {
+		rows = append(rows, ev(id, "openai", now.Add(-time.Hour), int64(10-i), 0, 0))
+	}
+	snapshot := func() Snapshot {
+		t.Helper()
+		snap, err := Build(Input{Events: rows, Now: now})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = Validate(snap); err != nil {
+			t.Fatal(err)
+		}
+		return snap
+	}
+	before := snapshot()
+	rows[8].Miss = 4
+	after := snapshot()
+	if !ShouldReplaceProjection(before, after) {
+		t.Fatalf("rank swap lost %s", lostProviderIDs(before, after))
+	}
+	// Before agent completeness, the last row of a public snapshot could
+	// stand for several known agents folded into "other".
+	before.Periods.All.ByAgent[8].ID = AgentOtherID
+	if !ShouldReplaceProjection(before, after) {
+		t.Fatal("legacy other blocked expansion")
+	}
+	rows = rows[:7]
+	if ShouldReplaceProjection(before, snapshot()) {
+		t.Fatal("known measured agent was lost")
+	}
+}

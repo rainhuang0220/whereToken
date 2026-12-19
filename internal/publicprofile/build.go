@@ -57,7 +57,7 @@ func Build(in Input) (Snapshot, error) {
 
 	canonicalEvents := metric.CanonicalEvents(in.Events)
 	in.Events = canonicalEvents
-	allSum := metric.AggregateProjectionAt(canonicalEvents, in.Turns, now, loc)
+	allSum := canonicalEvents.ProjectionAt(in.Turns, now, loc)
 	status := dataStatus(allSum)
 	if status == StatusAvailable && incompleteCollection(in.SourceStatus) {
 		status = StatusPartial
@@ -241,11 +241,11 @@ func midnight(now time.Time, loc *time.Location) time.Time {
 	return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, loc)
 }
 
-func filterWindow(events []event.UsageEvent, turns []event.TurnEvent, w metric.Window, loc *time.Location) ([]event.UsageEvent, []event.TurnEvent) {
+func filterWindow(events metric.Requests, turns []event.TurnEvent, w metric.Window, loc *time.Location) (metric.Requests, []event.TurnEvent) {
 	if w.IsAll() {
 		return events, turns
 	}
-	var evs []event.UsageEvent
+	var evs metric.Requests
 	for _, e := range events {
 		if w.Contains(e.Timestamp, loc) {
 			evs = append(evs, e)
@@ -267,7 +267,7 @@ func projectPeriod(id string, w metric.Window, in Input, now time.Time, loc *tim
 	if id != PeriodAll {
 		evs, turns := filterWindow(in.Events, in.Turns, w, loc)
 		periodEvents = evs
-		sum = metric.AggregateProjectionAt(evs, turns, now, loc)
+		sum = evs.ProjectionAt(turns, now, loc)
 	}
 	from := rangeFrom(w)
 	to := now.Format("2006-01-02")
@@ -442,9 +442,9 @@ func projectBreakdown(rows []metric.Slice, all int64, asSource, asVendor bool, i
 	var rest metric.Slice
 	out := []Breakdown{}
 	for i, a := range list {
-		// Vendor ids have already passed a finite allowlist. Preserve each
-		// provider and unknown routing instead of folding measured usage away.
-		if asVendor || i < maxBreakdown || (asSource && cloudSource(a.id)) {
+		// Keep every allowlisted agent and vendor for coverage checks.
+		// Only the optional model breakdown has a long tail.
+		if asSource || asVendor || i < maxBreakdown {
 			out = append(out, breakdownRow(a.id, a.label, a.s, all, asSource, in, loc))
 			continue
 		}
@@ -455,11 +455,7 @@ func projectBreakdown(rows []metric.Slice, all int64, asSource, asVendor bool, i
 		rest.Requests = satAdd(rest.Requests, a.s.Requests)
 	}
 	if rest.Total() > 0 || rest.Requests > 0 {
-		id, label := AgentOtherID, AgentOtherLabel
-		if asVendor {
-			id, label = VendorOtherID, VendorOtherLabel
-		}
-		out = append(out, breakdownRow(id, label, rest, all, asSource, in, loc))
+		out = append(out, breakdownRow(ModelOtherID, ModelOtherLabel, rest, all, false, in, loc))
 	}
 	if out == nil {
 		return []Breakdown{}

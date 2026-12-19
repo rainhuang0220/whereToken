@@ -2,6 +2,7 @@ package publicprofile
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -93,6 +94,9 @@ type FileChange struct {
 // Preflight is the read-only proposal shown before any remote write.
 // Checkout is kept off the JSON so a local path is not returned to the page.
 type Preflight struct {
+	plannedAt          time.Time
+	origin             string
+	remoteDigest       [32]byte
 	ID                 string       `json:"preflight_id"`
 	Phase              string       `json:"phase"`
 	PhaseLabel         string       `json:"phase_label"`
@@ -425,6 +429,7 @@ func AssemblePlan(in PlanInput) (Preflight, error) {
 		return Preflight{}, err
 	}
 	out := Preflight{
+		plannedAt: in.Now, origin: in.Git.Origin, remoteDigest: sha256.Sum256([]byte(in.Git.RemoteURL)),
 		ID:               newID(),
 		Palette:          in.Palette,
 		LivePalette:      in.LivePalette,
@@ -476,7 +481,10 @@ func AssemblePlan(in PlanInput) (Preflight, error) {
 	if strings.TrimSpace(in.Git.Staged) != "" {
 		blockers = append(blockers, "索引里已有暂存文件。先提交或取消暂存后再发布。")
 	}
-	dirty := porcelainPaths(in.Git.Porcelain)
+	dirty, err := porcelainPaths(in.Git.Porcelain)
+	if err != nil {
+		blockers = append(blockers, "无法确认本机文件的修改状态。")
+	}
 	var otherDirty []string
 	for _, p := range dirty {
 		if p == "public-profile" || strings.HasPrefix(p, "public-profile/") {
@@ -595,24 +603,27 @@ func snapshotFromJSON(raw []byte) string {
 	return body.SnapshotID
 }
 
-func porcelainPaths(s string) []string {
+// Git porcelain v1 -z emits XY, a space and a NUL-terminated raw path.
+// Renames and copies have a second path with no status prefix.
+func porcelainPaths(s string) ([]string, error) {
 	var out []string
-	for _, line := range strings.Split(s, "\n") {
-		if strings.TrimSpace(line) == "" || len(line) < 4 {
-			continue
+	for s != "" {
+		entry, rest, ok := strings.Cut(s, "\x00")
+		if !ok || len(entry) < 4 || entry[2] != ' ' {
+			return nil, errors.New("invalid git status")
 		}
-		p := strings.TrimSpace(line[3:])
-		if strings.HasPrefix(p, `"`) {
-			continue
-		}
-		if i := strings.LastIndex(p, " -> "); i >= 0 {
-			p = strings.TrimSpace(p[i+4:])
-		}
-		if p != "" {
-			out = append(out, filepath.ToSlash(p))
+		out = append(out, filepath.ToSlash(entry[3:]))
+		s = rest
+		if strings.ContainsAny(entry[:2], "RC") {
+			old, rest, ok := strings.Cut(s, "\x00")
+			if !ok || old == "" {
+				return nil, errors.New("invalid git rename")
+			}
+			out = append(out, filepath.ToSlash(old))
+			s = rest
 		}
 	}
-	return out
+	return out, nil
 }
 
 func remoteMatches(remote, repo string) bool {

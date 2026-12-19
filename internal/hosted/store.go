@@ -217,22 +217,41 @@ func (s *Store) InsertDevice(ctx context.Context, userID int64, meta DeviceMeta)
 	return Device{ID: pk, UserID: userID, PublicID: publicID, Label: meta.Label, OS: meta.OS, Arch: meta.Arch, ClientVersion: meta.ClientVersion}, raw, nil
 }
 
-func (s *Store) ApplyUsage(ctx context.Context, userID, deviceID int64, rows []syncagg.DailyModel) error {
+// Serialize a user's competing device writes even when no aggregate or
+// projection row exists yet. Callers keep network I/O outside this lock.
+func (s *Store) withUserTx(ctx context.Context, userID int64, write func(*sql.Tx) error) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	var id int64
+	if err := tx.QueryRowContext(ctx, "SELECT id FROM users WHERE id=? FOR UPDATE", userID).Scan(&id); err != nil {
+		return err
+	}
+	if err := write(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Store) ApplyUsage(ctx context.Context, userID, deviceID int64, rows []syncagg.DailyModel) error {
+	return s.withUserTx(ctx, userID, func(tx *sql.Tx) error {
+		return s.applyUsage(ctx, tx, userID, deviceID, rows)
+	})
+}
+
+func (s *Store) applyUsage(ctx context.Context, tx *sql.Tx, userID, deviceID int64, rows []syncagg.DailyModel) error {
 	now := s.clock()
 	for _, row := range rows {
 		canonDevice := deviceID
 		if row.SourceScope == syncagg.ScopeAccountGlobal {
 			canonDevice = 0
 		}
-		var storedRev, storedMiss sql.NullInt64
-		err := tx.QueryRowContext(ctx, `SELECT revision, miss FROM usage_daily_model WHERE user_id=? AND source_scope=? AND device_id=? AND tool=? AND source_key_hash=? AND date=? AND vendor=? AND model=?`,
+		stored := row // The key is fixed. Load every mutable field for equality.
+		err := tx.QueryRowContext(ctx, `SELECT revision, miss, cache_read, cache_create, output, requests, user_turns, quality, derivation FROM usage_daily_model WHERE user_id=? AND source_scope=? AND device_id=? AND tool=? AND source_key_hash=? AND date=? AND vendor=? AND model=?`,
 			userID, string(row.SourceScope), canonDevice, row.Tool, row.SourceKeyHash, row.Date, row.Vendor, row.Model,
-		).Scan(&storedRev, &storedMiss)
+		).Scan(&stored.Revision, &stored.Miss, &stored.CacheRead, &stored.CacheCreate, &stored.Output, &stored.Requests, &stored.UserTurns, &stored.Quality, &stored.Derivation)
 		switch {
 		case err == sql.ErrNoRows:
 			if _, err := tx.ExecContext(ctx, `INSERT INTO usage_daily_model (user_id, device_id, source_scope, tool, source_key_hash, date, vendor, model, miss, cache_read, cache_create, output, requests, user_turns, quality, derivation, revision, writer_device_id, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
@@ -244,11 +263,11 @@ func (s *Store) ApplyUsage(ctx context.Context, userID, deviceID int64, rows []s
 		case err != nil:
 			return err
 		default:
-			if row.Revision < storedRev.Int64 {
+			if row.Revision < stored.Revision {
 				return ErrStaleRevision
 			}
-			if row.Revision == storedRev.Int64 {
-				if row.Miss != storedMiss.Int64 {
+			if row.Revision == stored.Revision {
+				if row != stored {
 					return ErrRevisionClash
 				}
 				continue
@@ -261,42 +280,60 @@ func (s *Store) ApplyUsage(ctx context.Context, userID, deviceID int64, rows []s
 			}
 		}
 	}
-	return tx.Commit()
+	return nil
 }
 
 func (s *Store) SyncBatch(ctx context.Context, userID, deviceID int64, batch syncagg.Batch) error {
-	body, err := json.Marshal(batch.DailyModelUsage)
+	body, err := json.Marshal(batch)
 	if err != nil {
 		return err
 	}
 	sum := sha256.Sum256(body)
-	var existing []byte
-	err = s.db.QueryRowContext(ctx, `SELECT body_hash FROM sync_revisions WHERE device_id=? AND idempotency_key=?`, deviceID, batch.IdempotencyKey).Scan(&existing)
-	if err == nil {
-		if string(existing) != string(sum[:]) {
+	return s.withUserTx(ctx, userID, func(tx *sql.Tx) error {
+		var existing []byte
+		err := tx.QueryRowContext(ctx, `SELECT body_hash FROM sync_revisions WHERE device_id=? AND idempotency_key=?`, deviceID, batch.IdempotencyKey).Scan(&existing)
+		if err == nil {
+			if string(existing) == string(sum[:]) {
+				return nil
+			}
+			// Older successful batches stored a row-only hash. Recognize a
+			// replay without applying any metadata from the new request.
+			rows, err := json.Marshal(batch.DailyModelUsage)
+			if err != nil {
+				return err
+			}
+			legacy := sha256.Sum256(rows)
+			if string(existing) == string(legacy[:]) {
+				return nil
+			}
 			return ErrIdempotency
 		}
-		return nil
-	}
-	if err != sql.ErrNoRows {
-		return err
-	}
-	if err := s.ApplyUsage(ctx, userID, deviceID, batch.DailyModelUsage); err != nil {
-		return err
-	}
-	if tz := strings.TrimSpace(batch.Timezone); tz != "" {
-		_, _ = s.db.ExecContext(ctx, `UPDATE users SET timezone=? WHERE id=?`, tz, userID)
-	}
-	if len(batch.Sources) > 0 {
+		if err != sql.ErrNoRows {
+			return err
+		}
+		if err := s.applyUsage(ctx, tx, userID, deviceID, batch.DailyModelUsage); err != nil {
+			return err
+		}
+		if tz := strings.TrimSpace(batch.Timezone); tz != "" {
+			if _, err := tx.ExecContext(ctx, `UPDATE users SET timezone=? WHERE id=?`, tz, userID); err != nil {
+				return err
+			}
+		}
 		now := s.clock()
 		for _, src := range batch.Sources {
-			_, _ = s.db.ExecContext(ctx, `INSERT INTO source_states (user_id, device_id, tool, source_scope, source_key_hash, status, quality, detected, updated_at) VALUES (?,?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE status=VALUES(status), quality=VALUES(quality), detected=VALUES(detected), updated_at=VALUES(updated_at)`,
+			_, err := tx.ExecContext(ctx, `INSERT INTO source_states (user_id, device_id, tool, source_scope, source_key_hash, status, quality, detected, updated_at) VALUES (?,?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE status=VALUES(status), quality=VALUES(quality), detected=VALUES(detected), updated_at=VALUES(updated_at)`,
 				userID, deviceID, src.Tool, string(src.SourceScope), src.SourceKeyHash, src.Status, src.Quality, boolToInt(src.Detected), now)
+			if err != nil {
+				return err
+			}
 		}
-	}
-	_, err = s.db.ExecContext(ctx, `INSERT INTO sync_revisions (user_id, device_id, idempotency_key, body_hash, schema_version, created_at) VALUES (?,?,?,?,?,?)`,
-		userID, deviceID, batch.IdempotencyKey, sum[:], batch.SchemaVersion, s.clock())
-	return err
+		if _, err := tx.ExecContext(ctx, `UPDATE devices SET last_sync_at=?, last_seen_at=? WHERE id=? AND user_id=?`, now, now, deviceID, userID); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO sync_revisions (user_id, device_id, idempotency_key, body_hash, schema_version, created_at) VALUES (?,?,?,?,?,?)`,
+			userID, deviceID, batch.IdempotencyKey, sum[:], batch.SchemaVersion, now)
+		return err
+	})
 }
 
 func boolToInt(v bool) int {
@@ -408,11 +445,6 @@ func (s *Store) DeviceByToken(ctx context.Context, raw string) (Device, User, er
 	}
 	_, _ = s.db.ExecContext(ctx, `UPDATE devices SET last_seen_at=? WHERE id=?`, s.clock(), d.ID)
 	return d, u, nil
-}
-
-func (s *Store) TouchSync(ctx context.Context, deviceID int64) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE devices SET last_sync_at=?, last_seen_at=? WHERE id=?`, s.clock(), s.clock(), deviceID)
-	return err
 }
 
 func (s *Store) RevokeDevice(ctx context.Context, userID int64, publicID string) error {
