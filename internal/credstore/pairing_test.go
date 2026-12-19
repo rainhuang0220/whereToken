@@ -179,3 +179,60 @@ func TestZeroLengthJournalCannotAuthorizeUpload(t *testing.T) {
 		t.Fatal("empty undo record treated as absent")
 	}
 }
+
+func TestReplaceWithRunsOnlyWinningEnrollment(t *testing.T) {
+	dir := t.TempDir()
+	p := NewPairings(DirStore(dir), dir)
+	var enrolled int
+	var wg sync.WaitGroup
+	results := make(chan error, 8)
+	for range cap(results) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			results <- p.ReplaceWith(Pairing{}, func() (Pairing, error) {
+				enrolled++
+				if _, err := p.TrySnapshot(); err == nil {
+					t.Error("credential lock not held during enrollment")
+				}
+				return first, nil
+			})
+		}()
+	}
+	wg.Wait()
+	close(results)
+	var wins int
+	for err := range results {
+		if err == nil {
+			wins++
+		} else if !errors.Is(err, ErrChanged) {
+			t.Fatal(err)
+		}
+	}
+	if wins != 1 || enrolled != 1 {
+		t.Fatalf("wins=%d enroll=%d", wins, enrolled)
+	}
+}
+
+func TestReplaceWithRejectsLateExternalChangeAndPreparationErrors(t *testing.T) {
+	dir := t.TempDir()
+	store := DirStore(dir)
+	p := NewPairings(store, dir)
+	if err := p.Replace(Pairing{}, first); err != nil {
+		t.Fatal(err)
+	}
+	failed := errors.New("enrollment failed")
+	if err := p.ReplaceWith(first, func() (Pairing, error) { return second, failed }); !errors.Is(err, failed) {
+		t.Fatal(err)
+	}
+	if got, err := p.Snapshot(); err != nil || got != first {
+		t.Fatal("unsuccessful enrollment replaced the old tuple")
+	}
+	err := p.ReplaceWith(first, func() (Pairing, error) { return second, store.Set(KeyDeviceToken, "externally-changed") })
+	if !errors.Is(err, ErrChanged) {
+		t.Fatal(err)
+	}
+	if got, err := p.Snapshot(); err != nil || got.Token != "externally-changed" || got.DeviceID != first.DeviceID {
+		t.Fatal("external edit overwritten")
+	}
+}

@@ -200,7 +200,24 @@ func (p Pairings) WithCurrent(want Pairing, fn func() error) error {
 }
 
 func (p Pairings) Replace(old, next Pairing) error {
+	return p.ReplaceWith(old, func() (Pairing, error) { return next, nil })
+}
+
+// ReplaceWith prepares and commits a replacement only if the initial
+// snapshot still matches. The callback runs under the pairing lock and must
+// not reenter Pairings, wait for a scan, or ask for interactive approval.
+func (p Pairings) ReplaceWith(old Pairing, prepare func() (Pairing, error)) error {
 	return p.WithCurrent(old, func() error {
+		next, err := prepare()
+		if err != nil {
+			return err
+		}
+		// A legacy writer or external credential manager might not take our lock.
+		if current, err := p.current(); err != nil {
+			return err
+		} else if current != old {
+			return ErrChanged
+		}
 		if !p.write(pendingKey, journal(old)) {
 			return errUnavailable
 		}

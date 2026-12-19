@@ -158,9 +158,33 @@ func (a *App) runLogin(flags Flags, home adapter.Home) int {
 				return ExitFail
 			}
 			approved := credstore.Pairing{Login: login, DeviceID: dev, HMAC: hmacKey, Token: tok, Service: serviceID(base)}
-			if err := pairings.Replace(prior, approved); err != nil {
+			binding, err := a.loginBinding(home, base, prior, approved, flags, st)
+			if err == nil {
+				err = pairings.ReplaceWith(prior, func() (credstore.Pairing, error) {
+					if a.hostedBase() != base {
+						return credstore.Pairing{}, credstore.ErrChanged
+					}
+					if binding != "" {
+						if e := a.enrollSource(base, binding, prior, &approved, flags); e != nil {
+							return credstore.Pairing{}, e
+						}
+					}
+					return approved, nil
+				})
+			}
+			if err != nil {
+				if _, advertised := st["usage_binding_version"]; advertised || errors.Is(err, errUpgradeSource) {
+					// A credential backend can report an error after committing.
+					// Recover and confirm the token is unused before revoking.
+					if cur, e := pairings.Snapshot(); e == nil && cur.Token != tok {
+						a.discardApproval(base, tok)
+					}
+				}
 				fmt.Fprintln(a.Stderr, err)
 				return ExitFail
+			}
+			if binding != "" && prior.Token != "" && prior.Token != tok && prior.HMAC == approved.HMAC && prior.DeviceID == approved.DeviceID && checkPairingService(prior, base) == nil {
+				a.discardApproval(base, prior.Token)
 			}
 			fmt.Fprintf(a.Stdout, "✓ Signed in as %s\n✓ Device connected\n", login)
 			if flags.NoSync {
