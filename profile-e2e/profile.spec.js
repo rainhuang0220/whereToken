@@ -522,10 +522,7 @@ test("makes no external runtime request", async ({ page }) => {
   if (canFold) {
     await expect.poll(() => servedRequests.some(url => url.includes("paper-3d.js")), { timeout: 12000 }).toBe(true);
     await expect.poll(() => servedRequests.some(url => url.includes("paper-worker.js"))).toBe(true);
-    await expect.poll(() => page.evaluate(() => {
-      const paper = window.__WT_PAPER3D__?.getDiagnostics();
-      return paper?.snapshotReady || paper?.state === "degraded";
-    }), { timeout: 15000 }).toBe(true);
+    await waitForPaperStartup(page);
   }
   const networkRequests = observedRequests.map(url => new URL(url))
     .filter(url => url.protocol === "http:" || url.protocol === "https:");
@@ -539,7 +536,7 @@ test("makes no external runtime request", async ({ page }) => {
   }
 });
 
-async function waitForPhysicalPaper(page) {
+async function waitForPaperStartup(page) {
   // Some headless environments expose OffscreenCanvas but cannot allocate a
   // Worker WebGL context. Assert the explicit degradation in those cases.
   await expect.poll(() => page.evaluate(() => {
@@ -551,8 +548,13 @@ async function waitForPhysicalPaper(page) {
     expect(paper.error).toMatch(/Worker WebGL2 unavailable|Worker or OffscreenCanvas unavailable/);
     await expect(page.locator("#wt-paper-resident")).toHaveCount(0);
     await expect(page.locator(".overview")).toHaveCSS("opacity", "1");
-    test.skip(true, paper.error);
   }
+  return paper;
+}
+
+async function waitForPhysicalPaper(page) {
+  const paper = await waitForPaperStartup(page);
+  if (paper.state === "degraded") test.skip(true, paper.error);
   return paper;
 }
 
@@ -924,14 +926,17 @@ test("printed Newsprint sleeps at rest and falls back when WebGL is unavailable"
 test("Newsprint keeps controls usable while worker startup is blocked and without Worker", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await page.setViewportSize({ width: 1440, height: 900 });
+  let intercepted = false;
   let allowStartup;
   const blocked = new Promise(resolve => { allowStartup = resolve; });
   await page.route("**/paper-worker.js?*", async route => {
+    intercepted = true;
     await blocked;
     await route.continue();
   });
   try {
     await page.goto(baseURL + "?palette=newsprint");
+    await expect.poll(() => intercepted).toBe(true);
     await expect(page.locator(".overview")).toHaveCSS("opacity", "1");
     await page.getByRole("tab", { name: "7d", exact: true }).click();
     await expect(page.locator("#hero-value")).toHaveText(snapshot.periods["7d"].totals.total.display);
@@ -943,6 +948,12 @@ test("Newsprint keeps controls usable while worker startup is blocked and withou
   } finally {
     allowStartup();
   }
+  // Verify recovery on the same document before testing a new one without
+  // Worker. The scroll and range choice must survive a late first frame.
+  await waitForPaperStartup(page);
+  await expect(page.locator("#hero-value")).toHaveText(snapshot.periods["30d"].totals.total.display);
+  expect(await page.evaluate(() => scrollY)).toBeGreaterThan(0);
+
   await page.addInitScript(() => { window.Worker = undefined; });
   await page.reload();
   await expect.poll(() => page.evaluate(() => window.__WT_PAPER3D__?.getDiagnostics().state)).toBe("degraded");
