@@ -15,6 +15,7 @@ const (
 	KeyHMAC        = "source-hmac-key"
 	KeyDeviceID    = "device-id"
 	KeyLogin       = "user-login"
+	KeyService     = "hosted-service"
 )
 
 type Store interface {
@@ -45,7 +46,7 @@ func (s *FileStore) Get(key string) (string, error) {
 	}
 	v := strings.TrimSpace(string(raw))
 	if v == "" {
-		return "", ErrNotFound
+		return "", errUnavailable
 	}
 	return v, nil
 }

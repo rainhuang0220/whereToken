@@ -65,6 +65,9 @@ func (a *App) syncCreds(home adapter.Home) (credstore.Pairing, error) {
 	if err != nil || len(key) != 32 {
 		return credstore.Pairing{}, fmt.Errorf("invalid pairing key; run wheretoken login")
 	}
+	if err := checkPairingService(pair, a.hostedBase()); err != nil {
+		return credstore.Pairing{}, err
+	}
 	return pair, nil
 }
 
@@ -194,7 +197,7 @@ func (a *App) uploadPublicProjection(flags Flags, home adapter.Home, res scan.Re
 	if err != nil {
 		return err
 	}
-	if put.Status >= 400 {
+	if put.Status >= 300 {
 		return fmt.Errorf("HTTP %d", put.Status)
 	}
 	return nil
@@ -225,7 +228,7 @@ func (a *App) putSanitizedProjectionDo(ctx context.Context, token string, raw []
 	readme := ""
 	reason := ""
 	accepted := ""
-	if resp.StatusCode < 400 && len(body) > 0 {
+	if resp.StatusCode < 300 && len(body) > 0 {
 		var env struct {
 			OK         bool   `json:"ok"`
 			SnapshotID string `json:"snapshot_id"`

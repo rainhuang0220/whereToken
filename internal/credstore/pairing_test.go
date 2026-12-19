@@ -115,3 +115,67 @@ func TestPairingNeverSplicesStorageBackends(t *testing.T) {
 		t.Fatal("spliced credentials")
 	}
 }
+
+func TestPrimaryIgnoresStaleFileTransaction(t *testing.T) {
+	primary, legacy := DirStore(t.TempDir()), DirStore(t.TempDir())
+	p := NewPairings(&chain{primary, legacy}, t.TempDir())
+	if err := p.Replace(Pairing{}, first); err != nil {
+		t.Fatal(err)
+	}
+	if err := legacy.Set(pendingKey, journal(second)); err != nil {
+		t.Fatal(err)
+	}
+	got, err := p.Snapshot()
+	if err != nil || got != first {
+		t.Fatal("legacy undo record changed the active pairing")
+	}
+}
+
+type lostDeleteReply struct{ Store }
+
+func (s lostDeleteReply) Delete(k string) error {
+	err := s.Store.Delete(k)
+	if k == pendingKey && err == nil {
+		return errors.New("reply lost")
+	}
+	return err
+}
+
+func TestCommitPointIsVerifiedAfterLostDeleteReply(t *testing.T) {
+	dir := t.TempDir()
+	p := NewPairings(lostDeleteReply{DirStore(dir)}, dir)
+	if err := p.Replace(Pairing{}, first); err != nil {
+		t.Fatal("reported failure despite confirmed commit")
+	}
+	if got, err := p.Snapshot(); err != nil || got != first {
+		t.Fatal("committed tuple lost")
+	}
+}
+
+func TestSecurityWriteNeverExposesValueInArgv(t *testing.T) {
+	args := []string{"add-generic-password", "-U", "-s", keychainService, "-a", "hosted.device-token", "-w", "wtd_1.secret"}
+	argv, stdin, err := securityInvocation(args)
+	if err != nil || len(argv) != 1 || argv[0] != "-i" || stdin != "add-generic-password -U -s whereToken -a hosted.device-token -w wtd_1.secret\n" {
+		t.Fatal("unsafe security invocation")
+	}
+	for _, bad := range []string{"\nextra", "mixed words", "a\x00b", `"quoted"`, "bad\\escape", ""} {
+		args[len(args)-1] = bad
+		if _, _, err := securityInvocation(args); err == nil {
+			t.Fatal("accepted unsafe interactive argument")
+		}
+	}
+}
+
+func TestZeroLengthJournalCannotAuthorizeUpload(t *testing.T) {
+	dir := t.TempDir()
+	p := NewPairings(DirStore(dir), dir)
+	if err := p.Replace(Pairing{}, first); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, pendingKey), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Snapshot(); err == nil {
+		t.Fatal("empty undo record treated as absent")
+	}
+}

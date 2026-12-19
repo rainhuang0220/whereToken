@@ -53,7 +53,7 @@ func (a *App) refreshDo(req *http.Request) (*http.Response, error) {
 	if req.Method == http.MethodPut {
 		timeout *= 3
 	}
-	client := &http.Client{Timeout: timeout, Transport: scopedProfileRefreshTransport(a.hostedBase())}
+	client := &http.Client{CheckRedirect: stopHostedRedirect, Timeout: timeout, Transport: scopedProfileRefreshTransport(a.hostedBase())}
 	var last error
 	for attempt := 0; attempt < 3; attempt++ {
 		if attempt > 0 {
@@ -84,7 +84,7 @@ func (a *App) refreshDo(req *http.Request) (*http.Response, error) {
 		}
 	}
 	if proxyDialFailed(last) {
-		direct := &http.Client{Timeout: timeout, Transport: scopedProfileRefreshTransport(a.hostedBase())}
+		direct := &http.Client{CheckRedirect: stopHostedRedirect, Timeout: timeout, Transport: scopedProfileRefreshTransport(a.hostedBase())}
 		direct.Transport.(*http.Transport).Proxy = func(*http.Request) (*url.URL, error) { return nil, nil }
 		next := req.Clone(req.Context())
 		if body != nil {
@@ -758,7 +758,7 @@ func (a *App) profileRefreshCreds(home adapter.Home) (credstore.Pairing, error) 
 	if pair.Token == "" || !refreshLoginOK(pair.Login) {
 		return credstore.Pairing{}, fmt.Errorf("not logged in; run wheretoken login")
 	}
-	return pair, nil
+	return pair, checkPairingService(pair, a.hostedBase())
 }
 
 func refreshLoginOK(login string) bool {
@@ -813,7 +813,7 @@ func (p projectionClient) fetchOnce(req *http.Request) (publicprofile.RemoteView
 		return publicprofile.RemoteView{}, nil
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
 		return publicprofile.RemoteView{}, publicprofile.ErrNotSignedIn
-	case resp.StatusCode >= 400:
+	case resp.StatusCode >= 300:
 		return publicprofile.RemoteView{}, publicprofile.RefreshHTTPStatus(resp.StatusCode)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, (2<<20)+1))

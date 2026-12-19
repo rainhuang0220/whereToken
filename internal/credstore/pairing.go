@@ -12,7 +12,10 @@ import (
 
 // Pairing is a single authorization. Never log it or combine fields from
 // different snapshots, even when the token appears to be unchanged.
-type Pairing struct{ Login, DeviceID, HMAC, Token string }
+type Pairing struct {
+	Login, DeviceID, HMAC, Token string
+	Service                      string `json:",omitempty"`
+}
 
 type Pairings struct {
 	store Store
@@ -22,10 +25,11 @@ type Pairings struct {
 const pendingKey = "pairing-undo-v1"
 
 var (
-	ErrChanged     = errors.New("device pairing changed")
-	errUnavailable = errors.New("local credentials unavailable")
+	ErrChanged       = errors.New("device pairing changed")
+	errUnavailable   = errors.New("local credentials unavailable")
+	ErrCommitUnknown = errors.New("pairing commit could not be confirmed. Check the signed-in device before retrying")
 )
-var fields = [...]string{KeyLogin, KeyDeviceID, KeyHMAC, KeyDeviceToken}
+var fields = [...]string{KeyLogin, KeyDeviceID, KeyHMAC, KeyService, KeyDeviceToken}
 
 func NewPairings(store Store, configDir string) Pairings {
 	// The macOS service is per user, even across alternate data roots.
@@ -54,7 +58,7 @@ func read(s Store, key string) (string, error) {
 
 func readTuple(s Store) (Pairing, error) {
 	var p Pairing
-	for i, field := range []*string{&p.Login, &p.DeviceID, &p.HMAC, &p.Token} {
+	for i, field := range []*string{&p.Login, &p.DeviceID, &p.HMAC, &p.Service, &p.Token} {
 		v, err := read(s, fields[i])
 		if err != nil {
 			return Pairing{}, err
@@ -95,7 +99,7 @@ func (p Pairings) install(v Pairing) bool {
 	if !p.write(KeyDeviceToken, "") {
 		return false
 	}
-	for i, value := range []string{v.Login, v.DeviceID, v.HMAC, v.Token} {
+	for i, value := range []string{v.Login, v.DeviceID, v.HMAC, v.Service, v.Token} {
 		if !p.write(fields[i], value) {
 			return false
 		}
@@ -112,8 +116,23 @@ func journal(v Pairing) string {
 // The undo record remains in the same protected backend until the entire
 // replacement has been read back. Recovery is idempotent across crashes.
 func (p Pairings) recover() error {
-	pending, err := read(p.store, pendingKey)
+	// A stale file journal can never authorize replacing a primary tuple.
+	backend := p.store
+	if c, ok := p.store.(*chain); ok && c.os != nil {
+		backend = c.os
+	}
+	pending, err := read(backend, pendingKey)
 	if err != nil || pending == "" {
+		if c, ok := p.store.(*chain); ok && err == nil && c.os != nil {
+			// Files pre-dating this protocol need no journal. Refuse a partial
+			// file transaction if the primary is empty.
+			legacy, readErr := read(c.file, pendingKey)
+			if readErr != nil || legacy != "" {
+				if cur, e := readTuple(c.os); e != nil || cur == (Pairing{}) {
+					return errUnavailable
+				}
+			}
+		}
 		return err
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(pending)
@@ -174,17 +193,32 @@ func (p Pairings) Replace(old, next Pairing) error {
 			return errUnavailable
 		}
 		if !p.write(pendingKey, "") {
-			return errUnavailable
+			// A backend may have removed the record before reporting an error.
+			// Resolve the commit point from storage, never from that reply alone.
+			pending, err := read(p.store, pendingKey)
+			if err != nil {
+				return ErrCommitUnknown
+			}
+			if pending != "" {
+				if p.recover() != nil {
+					return ErrCommitUnknown
+				}
+				return errUnavailable
+			}
+			if got, err := p.current(); err != nil || got != next {
+				return ErrCommitUnknown
+			}
 		}
 		return nil
 	})
 }
 
 // Clear follows a successful remote revoke. Never restore revoked secrets.
-// Keep the token last so a failed cleanup can be retried after a 401.
+// Keep the token until the per-device fields are gone so cleanup can
+// retry after a 401. Never remove the service binding ahead of the token.
 func (p Pairings) Clear(old Pairing) error {
 	return p.WithCurrent(old, func() error {
-		for _, key := range fields {
+		for _, key := range []string{KeyLogin, KeyDeviceID, KeyHMAC, KeyDeviceToken, KeyService} {
 			if !p.write(key, "") {
 				return errUnavailable
 			}

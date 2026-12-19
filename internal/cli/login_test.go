@@ -8,7 +8,9 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -205,6 +207,7 @@ func TestLogoutRequiresRemoteRevokeBeforeDeleting(t *testing.T) {
 	app, _, errb := testApp([]string{"logout"})
 	app.Home = testhome.New(t.TempDir())
 	app.Creds = creds
+	creds.m[credstore.KeyService] = serviceID("https://example.test")
 	app.LookupEnv = func(k string) string {
 		if k == "WHERETOKEN_HOSTED_URL" {
 			return "https://example.test"
@@ -550,6 +553,82 @@ func TestNoUploadAcrossPairingOrCountingChanges(t *testing.T) {
 					t.Fatalf("scanned=%t uploads=%d exit=%d", scanned, uploads, code)
 				}
 			})
+		}
+	}
+}
+
+func TestPairingIsBoundToService(t *testing.T) {
+	for _, command := range []string{"sync", "sync reconcile --dry-run", "profile refresh --quiet", "logout"} {
+		t.Run(command, func(t *testing.T) {
+			a, _, _ := testApp(strings.Fields(command))
+			a.Home = testhome.New(t.TempDir())
+			a.Creds = &memCreds{m: priorPairing()}
+			a.LookupEnv = func(k string) string {
+				if k == "WHERETOKEN_HOSTED_URL" {
+					return "https://changed.invalid"
+				}
+				return ""
+			}
+			a.HTTPDo = func(*http.Request) (*http.Response, error) {
+				t.Fatal("sent data to a different service")
+				return nil, io.EOF
+			}
+			a.Run()
+		})
+	}
+}
+
+func TestHostedRedirectDoesNotReplayRequest(t *testing.T) {
+	var leaked atomic.Bool
+	dst := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { leaked.Store(true) }))
+	defer dst.Close()
+	src := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, dst.URL, 307) }))
+	defer src.Close()
+	a, _, _ := testApp(nil)
+	for _, do := range []func(*http.Request) (*http.Response, error){a.doHTTP, a.refreshDo} {
+		req, _ := http.NewRequest(http.MethodPut, src.URL, strings.NewReader("private-usage"))
+		req.Header.Set("Authorization", "Bearer fake-test-token")
+		resp, _ := do(req)
+		if resp != nil {
+			resp.Body.Close()
+		}
+		if leaked.Load() {
+			t.Fatal("followed hosted redirect")
+		}
+	}
+}
+
+func TestLateApprovalCannotReplaceMoreRecentLogin(t *testing.T) {
+	a, _, _ := testApp([]string{"login", "--no-sync"})
+	a.Home = testhome.New(t.TempDir())
+	cs := &memCreds{m: priorPairing()}
+	a.Creds = cs
+	a.Sleep = func(time.Duration) {}
+	a.OpenURL = func(string) error { return nil }
+	winner := priorPairing()
+	winner[credstore.KeyDeviceToken] = "already-committed"
+	a.HTTPDo = func(r *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(r.URL.Path, "/start") {
+			return jsonRes(200, map[string]string{"display_code": "A", "device_secret": "local", "verification_url": "https://example.test/"})
+		}
+		cs.m = maps.Clone(winner)
+		return jsonRes(200, map[string]string{"status": "approved", "device_token": "stale", "user_login": "other", "device_id": "device", "source_hmac_key": winner[credstore.KeyHMAC]})
+	}
+	if a.Run() != ExitFail || !maps.Equal(cs.m, winner) {
+		t.Fatal("late approval overwrote a newer pairing")
+	}
+}
+
+func TestCustomServiceRequiresMatchingBinding(t *testing.T) {
+	for _, base := range []string{"http://outside.invalid", "https://name@example.test", "https://example.test/?q=1", "https://example.test/#fragment"} {
+		if validHostedBase(base) {
+			t.Fatal("unsafe endpoint")
+		}
+	}
+	for _, base := range []string{"https://example.test", "https://example.test/custom", "http://127.0.0.1:5323", "http://[::1]:5323"} {
+		pair := credstore.Pairing{Service: serviceID(base)}
+		if checkPairingService(pair, base) != nil || checkPairingService(pair, HostedWebURL) == nil {
+			t.Fatal("service binding mismatch")
 		}
 	}
 }

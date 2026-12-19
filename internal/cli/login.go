@@ -2,13 +2,16 @@ package cli
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -25,8 +28,29 @@ func (a *App) hostedBase() string {
 			return strings.TrimRight(v, "/")
 		}
 	}
-	return "https://wheretoken.plainlist.space"
+	return HostedWebURL
 }
+
+func validHostedBase(base string) bool {
+	u, err := url.Parse(base)
+	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(base, "#") {
+		return false
+	}
+	return u.Scheme == "https" || u.Scheme == "http" && (net.ParseIP(u.Hostname()).IsLoopback() || strings.EqualFold(u.Hostname(), "localhost"))
+}
+
+func serviceID(base string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(base))) }
+
+func checkPairingService(pair credstore.Pairing, base string) error {
+	// Legacy pairings predate endpoint binding. A custom service requires
+	// a fresh login before receiving historical usage.
+	if validHostedBase(base) && (pair.Service == serviceID(base) || pair.Service == "" && base == HostedWebURL) {
+		return nil
+	}
+	return errors.New("hosted service differs from the pairing. Verify WHERETOKEN_HOSTED_URL and run wheretoken login")
+}
+
+func stopHostedRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
 func (a *App) credStore(home adapter.Home) credstore.Store {
 	if a.Creds != nil {
@@ -41,6 +65,13 @@ func (a *App) pairings(home adapter.Home) credstore.Pairings {
 
 func (a *App) pairedDo(home adapter.Home, pairing credstore.Pairing, do func(*http.Request) (*http.Response, error)) func(*http.Request) (*http.Response, error) {
 	return func(req *http.Request) (*http.Response, error) {
+		base := a.hostedBase()
+		if err := checkPairingService(pairing, base); err != nil {
+			return nil, err
+		}
+		if !strings.HasPrefix(req.URL.String(), base+"/api/v1/") {
+			return nil, credstore.ErrChanged
+		}
 		var resp *http.Response
 		err := a.pairings(home).WithCurrent(pairing, func() error {
 			if pairing.Token == "" || req.Header.Get("Authorization") != "Bearer "+pairing.Token {
@@ -65,6 +96,10 @@ func (a *App) runLogin(flags Flags, home adapter.Home) int {
 		return ExitFail
 	}
 	base := a.hostedBase()
+	if !validHostedBase(base) {
+		fmt.Fprintln(a.Stderr, "pairing requires HTTPS or a loopback server")
+		return ExitFail
+	}
 	label := defaultDeviceLabel(a.GOOS, a.GOARCH)
 	body, _ := json.Marshal(map[string]string{
 		"os":             a.GOOS,
@@ -122,9 +157,9 @@ func (a *App) runLogin(flags Flags, home adapter.Home) int {
 				fmt.Fprintln(a.Stderr, "invalid pairing response. Run wheretoken login again.")
 				return ExitFail
 			}
-			approved := credstore.Pairing{Login: login, DeviceID: dev, HMAC: hmacKey, Token: tok}
+			approved := credstore.Pairing{Login: login, DeviceID: dev, HMAC: hmacKey, Token: tok, Service: serviceID(base)}
 			if err := pairings.Replace(prior, approved); err != nil {
-				fmt.Fprintln(a.Stderr, err, "Run wheretoken login again.")
+				fmt.Fprintln(a.Stderr, err)
 				return ExitFail
 			}
 			fmt.Fprintf(a.Stdout, "✓ Signed in as %s\n✓ Device connected\n", login)
@@ -156,10 +191,18 @@ func (a *App) runLogout(flags Flags, home adapter.Home) int {
 		return ExitFail
 	}
 	if tok == "" {
+		if old.Service != "" && old.Login == "" && old.DeviceID == "" && old.HMAC == "" && pairings.Clear(old) == nil {
+			fmt.Fprintln(a.Stdout, "logged out")
+			return ExitOK
+		}
 		fmt.Fprintln(a.Stderr, "not logged in")
 		return ExitFail
 	}
 	base := a.hostedBase()
+	if err := checkPairingService(old, base); err != nil {
+		fmt.Fprintln(a.Stderr, err, "Local credentials were not deleted.")
+		return ExitFail
+	}
 	req, err := http.NewRequest(http.MethodPost, base+"/api/v1/devices/self/revoke", nil)
 	if err != nil {
 		fmt.Fprintln(a.Stderr, "invalid server URL. Local credentials were not deleted.")
@@ -213,7 +256,7 @@ func (a *App) doHTTP(req *http.Request) (*http.Response, error) {
 	if err := refuseProductionFromTest(req); err != nil {
 		return nil, err
 	}
-	client := &http.Client{Timeout: 2 * time.Minute}
+	client := &http.Client{Timeout: 2 * time.Minute, CheckRedirect: stopHostedRedirect}
 	return client.Do(req)
 }
 
@@ -250,7 +293,7 @@ func (a *App) jsonRequest(method, url string, body []byte, bearer string) (map[s
 	if err != nil {
 		return nil, err
 	}
-	if res.StatusCode >= 400 {
+	if res.StatusCode >= 300 {
 		return nil, fmt.Errorf("HTTP %d", res.StatusCode)
 	}
 	if len(raw) == 0 {

@@ -27,7 +27,7 @@ func (k *cmdStore) Get(key string) (string, error) {
 	}
 	v := strings.TrimSpace(out)
 	if v == "" {
-		return "", ErrNotFound
+		return "", errUnavailable
 	}
 	return v, nil
 }
@@ -45,10 +45,46 @@ func (k *cmdStore) Delete(key string) error {
 	return err
 }
 
+// security -i reads one command from stdin. All service, key and value
+// arguments are fixed identifiers, UUIDs or URL-safe encoded values. Reject
+// anything the command reader could interpret as quoting or another word.
+func securityInvocation(args []string) ([]string, string, error) {
+	if len(args) == 0 || args[0] != "add-generic-password" {
+		return args, "", nil
+	}
+	for _, word := range args {
+		if word == "" {
+			return nil, "", errUnavailable
+		}
+		for _, c := range word {
+			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == '-' || c == '=') {
+				return nil, "", errUnavailable
+			}
+		}
+	}
+	line := strings.Join(args, " ") + "\n"
+	if len(line) > 1023 {
+		return nil, "", errUnavailable
+	}
+	return []string{"-i"}, line, nil
+}
+
 func runSecurity(args []string) (string, error) {
+	argv, input, err := securityInvocation(args)
+	if err != nil {
+		return "", err
+	}
+	// Never send a secret to a program shadowing the system executable.
+	const systemSecurity = "/usr/bin/security"
+	if path, err := exec.LookPath("security"); err != nil || path != systemSecurity {
+		return "", errUnavailable
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "security", args...)
+	cmd := exec.CommandContext(ctx, systemSecurity, argv...)
+	if input != "" {
+		cmd.Stdin = strings.NewReader(input)
+	}
 	cmd.WaitDelay = time.Second
 	out, err := cmd.Output()
 	if err != nil {
@@ -64,9 +100,6 @@ func runSecurity(args []string) (string, error) {
 
 func osBackend() Store {
 	if runtime.GOOS != "darwin" {
-		return nil
-	}
-	if _, err := exec.LookPath("security"); err != nil {
 		return nil
 	}
 	return &cmdStore{service: keychainService, run: runSecurity}
