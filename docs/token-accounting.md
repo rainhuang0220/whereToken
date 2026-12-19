@@ -234,12 +234,18 @@ Missing usage (detected tool, no ledger) is **unavailable**, never `0.00 M`.
 
 If source files only append, a later successful scan must not drop tokens.
 A `/reset` that renames `session.jsonl` to `session.jsonl.reset.<ts>` is
-still visible data. Truncation, deletion of the archive, a rolling cloud
-window (Cursor ~53 weeks), or Trae `empty_result` can lower the number
-and must be explainable. One exception: a Codex rollout jsonl this machine
-already parsed, which Codex later deletes, stays in the normalized scan
-cache so the published total is not forgotten. `wheretoken rebuild` drops
-that cache, and the total can then fall. The refresh report says so.
+still visible data. The scan cache can replay deleted Codex rollouts.
+Stable facts survive an index rebuild in the durable ledger. Truncation,
+unkeyed records, coverage changes and unavailable provider observations
+must be diagnosed separately. A missing window must not be converted into
+an invented daily breakdown from a public snapshot.
+
+## Checking a total
+
+Use `wheretoken --offline --explain` with the same date and model filters as
+the original report. Review the four components, contributions and unpriced
+token count. [Accounting design](accounting-design.md) describes the
+reconciliation order, coverage flags, upgrade boundaries and test fixtures.
 
 ## Local scan index
 
@@ -247,8 +253,9 @@ The SQLite file under `~/.cache/wheretoken/` is a performance cache. File
 identity is path + size + mtime + inode, not a content hash. `wheretoken rebuild`
 deletes it. Incremental JSONL stores the last **consumed** byte offset, which
 stays behind EOF while the last line is still being written. A parse error
-on the new tail keeps the cached events for that file. Codex also replays a
-cached rollout after the jsonl is gone; rebuild forgets those rows.
+on the new tail keeps the cached events for that file. A first-run rebuild
+preserves an unimported index before deleting it. Existing confirmed facts
+remain available even if the original rollout has since disappeared.
 
 ## Cost
 

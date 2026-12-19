@@ -146,7 +146,7 @@ brew install wheretoken
 go install github.com/rainhuang0220/whereToken/cmd/wheretoken@latest
 ```
 
-Release 二进制和 `brew tap` 包含仪表盘。`go install` 和 `brew --HEAD` 只编命令行。从克隆目录启动仪表盘时，先构建网页（`cd web && npm run build`），再设置 `WHERETOKEN_WEB` 为 `web/dist`。
+当前源码已内嵌本机仪表盘，直接构建即可运行。开发前端时，可用 `cd web && npm ci && npm run build` 构建，再把 `WHERETOKEN_WEB` 指向生成的 `web/dist` 绝对路径。
 
 `npm/` 包装 **还没上 npm 源**。GitHub Release 二进制目前 **未签名**。
 
@@ -175,6 +175,7 @@ wheretoken
 wheretoken --today
 wheretoken --since 7d
 wheretoken --json
+wheretoken --offline --since 7d --explain
 wheretoken serve
 wheretoken doctor
 wheretoken pricing
@@ -185,6 +186,8 @@ wheretoken uninstall
 ```
 
 `wheretoken doctor` 说明哪些 agent 被发现、用量是否完整。`wheretoken rebuild` 删除本机扫描缓存并重新读取 agent 数据。完整命令见 `wheretoken --help`。
+
+想核对某天的数字，可以用 `wheretoken --offline --today --explain`。它列出未命中输入、缓存读取、缓存写入和输出，分别标明本机记录、账号明细、保留历史的贡献，并告诉你多少 Token 缺少完整单价。加 `--json` 可读取同一份明细。没有可确认用量时显示“不可用”。[核算与迁移说明](docs/accounting-design.md)
 
 ## 仪表盘
 
