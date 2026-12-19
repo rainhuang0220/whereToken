@@ -207,6 +207,12 @@ func TestDeclinedHistoryStaysSeparateFromTheNewAccount(t *testing.T) {
 	*hits = 0
 	restored := runHistoryLink(t, home, srv, windowJWT, when)
 	assertHistoryLinkErrors(t, restored.Errors)
+	if restored.AccountStableIDs()["cursor"] != "test-user" || other.AccountStableIDs()["cursor"] != "" {
+		t.Fatal("sync identity must come from the accepted scan")
+	}
+	if raw, err := json.Marshal(restored); err != nil || strings.Contains(string(raw), "test-user") {
+		t.Fatal("account identity escaped into scan JSON")
+	}
 	want := chainObserved + 10
 	if sum := tokenSum(restored.Events, "cursor"); sum != want {
 		t.Fatalf("restored sum=%d want=%d", sum, want)
@@ -492,7 +498,7 @@ func TestDeclinedBillingAccountDoesNotInheritOldSnapshotCutoff(t *testing.T) {
 		t.Fatal(err)
 	}
 	source := "cursor"
-	got := prepareCursor(h, []adapter.Adapter{cursor.Adapter{}}, lg, &source)
+	got := prepareCursor(h, []adapter.Adapter{cursor.Adapter{}}, lg, &source, new(string))
 	ad, ok := got[0].(cursor.Adapter)
 	if !ok || ad.ProtectedThrough != "" {
 		t.Fatalf("declined account inherited legacy cutoff: %+v", ad)
@@ -500,7 +506,7 @@ func TestDeclinedBillingAccountDoesNotInheritOldSnapshotCutoff(t *testing.T) {
 	if err := ApplyCursorHistory(lg, "test-user", "yes", when.Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	got = prepareCursor(h, []adapter.Adapter{cursor.Adapter{}}, lg, &source)
+	got = prepareCursor(h, []adapter.Adapter{cursor.Adapter{}}, lg, &source, new(string))
 	ad = got[0].(cursor.Adapter)
 	if ad.ProtectedThrough != "2026-10-23" {
 		t.Fatalf("confirmed account lost verified cutoff: %q", ad.ProtectedThrough)

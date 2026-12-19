@@ -148,11 +148,21 @@ func (p Pairings) recover() error {
 	return nil
 }
 
-func (p Pairings) locked(fn func(Pairing) error) error {
+func (p Pairings) locked(wait bool, fn func(Pairing) error) error {
 	if p.lock == "" {
 		return errUnavailable
 	}
-	release, err := proclock.Lock(p.lock)
+	var release proclock.Unlock
+	var err error
+	if wait {
+		release, err = proclock.Lock(p.lock)
+	} else {
+		var acquired bool
+		release, acquired, err = proclock.TryLock(p.lock)
+		if !acquired {
+			return errUnavailable
+		}
+	}
 	if err != nil {
 		return errUnavailable
 	}
@@ -168,14 +178,20 @@ func (p Pairings) locked(fn func(Pairing) error) error {
 }
 
 func (p Pairings) Snapshot() (v Pairing, err error) {
-	err = p.locked(func(cur Pairing) error { v = cur; return nil })
+	err = p.locked(true, func(cur Pairing) error { v = cur; return nil })
+	return
+}
+
+// TrySnapshot lets opportunistic sync yield to a concurrent device request.
+func (p Pairings) TrySnapshot() (v Pairing, err error) {
+	err = p.locked(false, func(cur Pairing) error { v = cur; return nil })
 	return
 }
 
 // WithCurrent serializes the final authorization check and one bounded
 // action. Never hold this lock during scans or interactive login approval.
 func (p Pairings) WithCurrent(want Pairing, fn func() error) error {
-	return p.locked(func(cur Pairing) error {
+	return p.locked(true, func(cur Pairing) error {
 		if cur != want {
 			return ErrChanged
 		}

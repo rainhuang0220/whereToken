@@ -122,7 +122,7 @@ func (a *App) reconcile(flags Flags, home adapter.Home) error {
 		if len(res.Errors) > 0 {
 			return errors.New("incomplete scan. Run wheretoken doctor before reviewing history")
 		}
-		in.Batch, err = a.syncBatch(flags, home, res, pair)
+		in.Batch, err = a.syncBatch(flags, res, pair)
 	case "apply":
 		in.Batch, err = a.loadReview(home, in.PlanID, pair.DeviceID)
 	case "undo":

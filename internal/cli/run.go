@@ -509,7 +509,9 @@ func (a *App) runScanJSON(home adapter.Home, quiet, offline bool) int {
 	flags := Flags{Quiet: true, Offline: offline}
 	var pair credstore.Pairing
 	if !a.wantOffline(flags) {
-		pair, _ = a.syncCreds(home)
+		if candidate, err := a.pairings(home).TrySnapshot(); err == nil {
+			pair, _ = a.validateSyncPairing(candidate)
+		}
 	}
 	res := a.doScan(home, quiet, offline, false)
 	if res.Failure != "" {

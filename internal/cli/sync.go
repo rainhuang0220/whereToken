@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/rainhuang0220/whereToken/internal/adapter"
-	"github.com/rainhuang0220/whereToken/internal/adapter/cursor"
 	"github.com/rainhuang0220/whereToken/internal/credstore"
 	"github.com/rainhuang0220/whereToken/internal/event"
 	"github.com/rainhuang0220/whereToken/internal/price"
@@ -55,6 +54,10 @@ func (a *App) syncCreds(home adapter.Home) (credstore.Pairing, error) {
 	if err != nil {
 		return credstore.Pairing{}, err
 	}
+	return a.validateSyncPairing(pair)
+}
+
+func (a *App) validateSyncPairing(pair credstore.Pairing) (credstore.Pairing, error) {
 	if pair.Token == "" {
 		return credstore.Pairing{}, fmt.Errorf("not logged in; run wheretoken login")
 	}
@@ -71,7 +74,7 @@ func (a *App) syncCreds(home adapter.Home) (credstore.Pairing, error) {
 	return pair, nil
 }
 
-func (a *App) syncBatch(flags Flags, home adapter.Home, res scan.Result, pair credstore.Pairing) (syncagg.Batch, error) {
+func (a *App) syncBatch(flags Flags, res scan.Result, pair credstore.Pairing) (syncagg.Batch, error) {
 	if res.Offline || a.wantOffline(flags) {
 		return syncagg.Batch{}, fmt.Errorf("sync requires network access")
 	}
@@ -85,6 +88,12 @@ func (a *App) syncBatch(flags Flags, home adapter.Home, res scan.Result, pair cr
 	if err != nil || len(key) != 32 {
 		return syncagg.Batch{}, fmt.Errorf("invalid pairing key")
 	}
+	accounts := res.AccountStableIDs()
+	for _, e := range res.Events {
+		if syncagg.ScopeOf(e) == syncagg.ScopeAccountGlobal && accounts[e.Source] == "" {
+			return syncagg.Batch{}, fmt.Errorf("sync skipped: no confirmed account for this scan")
+		}
+	}
 	now := a.Now()
 	return syncagg.Build(syncagg.BuildInput{
 		DeviceID:            pair.DeviceID,
@@ -94,7 +103,7 @@ func (a *App) syncBatch(flags Flags, home adapter.Home, res scan.Result, pair cr
 		GeneratedAt:         now,
 		Loc:                 a.Loc,
 		UserHashKey:         key,
-		AccountStableID:     a.accountIDs(home),
+		AccountStableID:     accounts,
 		Revision:            now.Unix(),
 		IdempotencyKey:      fmt.Sprintf("%d", now.UnixNano()),
 		Events:              res.Events,
@@ -104,7 +113,7 @@ func (a *App) syncBatch(flags Flags, home adapter.Home, res scan.Result, pair cr
 }
 
 func (a *App) syncResult(flags Flags, home adapter.Home, res scan.Result, pair credstore.Pairing) (days, sources int, err error) {
-	batch, err := a.syncBatch(flags, home, res, pair)
+	batch, err := a.syncBatch(flags, res, pair)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -246,14 +255,6 @@ func (a *App) putSanitizedProjectionDo(ctx context.Context, token string, raw []
 		}
 	}
 	return publicprofile.PutResult{Status: resp.StatusCode, AcceptedSnapshotID: accepted, KeptPrevious: kept, Readme: readme, Reason: reason}, nil
-}
-
-func (a *App) accountIDs(home adapter.Home) map[string]string {
-	sub := cursor.Adapter{}.AccountSubject(home)
-	if sub == "" {
-		return map[string]string{}
-	}
-	return map[string]string{"cursor": sub}
 }
 
 func sourceInputs(res scan.Result) []syncagg.SourceInput {

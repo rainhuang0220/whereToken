@@ -61,7 +61,17 @@ type Result struct {
 	// home is the scanned home, carried so buildSummaryJSON can seed the
 	// portrait with the install identity. Unexported: it identifies the
 	// machine, so it never enters the JSON. Struct copies keep it.
-	home adapter.Home
+	home          adapter.Home
+	cursorSubject string
+}
+
+// AccountStableIDs supplies sync's private hash inputs from the very scan
+// that collected account usage. Never re-open a possibly changed session.
+func (r Result) AccountStableIDs() map[string]string {
+	if r.cursorSubject == "" {
+		return nil
+	}
+	return map[string]string{"cursor": r.cursorSubject}
 }
 
 // PortraitSeed resolves the anonymous install identity that seeds the
@@ -249,7 +259,8 @@ func runWithProgress(home adapter.Home, adapters []adapter.Adapter, report func(
 		defer lg.Close()
 	}
 	cursorSource := "cursor"
-	adapters = prepareCursor(home, adapters, lg, &cursorSource)
+	var subject string
+	adapters = prepareCursor(home, adapters, lg, &cursorSource, &subject)
 	var events []event.UsageEvent
 	var cursorWindows []cursor.CoverageWindow
 	var cursorExpected, cursorObserved bool
@@ -525,15 +536,16 @@ func runWithProgress(home adapter.Home, adapters []adapter.Adapter, report func(
 	sum := metric.AggregateAt(events, turns, now, time.Local)
 	fillMissingSources(&sum, roots, errs, events)
 	return Result{
-		Summary:    sum,
-		Roots:      roots,
-		Errors:     errs,
-		Events:     events,
-		Turns:      turns,
-		ScannedAt:  now,
-		Collection: collection.finish(lg, cursorSource, cursorCategory, cursorExpected, cursorObserved),
-		Deltas:     index.Deltas(),
-		home:       home,
+		Summary:       sum,
+		Roots:         roots,
+		Errors:        errs,
+		Events:        events,
+		Turns:         turns,
+		ScannedAt:     now,
+		Collection:    collection.finish(lg, cursorSource, cursorCategory, cursorExpected, cursorObserved),
+		Deltas:        index.Deltas(),
+		home:          home,
+		cursorSubject: subject,
 	}
 }
 
@@ -545,7 +557,7 @@ func scanError(err error) string {
 	return report.Redact(err.Error())
 }
 
-func prepareCursor(home adapter.Home, adapters []adapter.Adapter, lg *ledger.Ledger, cursorSource *string) []adapter.Adapter {
+func prepareCursor(home adapter.Home, adapters []adapter.Adapter, lg *ledger.Ledger, cursorSource, accepted *string) []adapter.Adapter {
 	out := make([]adapter.Adapter, len(adapters))
 	copy(out, adapters)
 	for i, item := range out {
@@ -640,6 +652,19 @@ func prepareCursor(home adapter.Home, adapters []adapter.Adapter, lg *ledger.Led
 				}
 				return nil
 			}
+		}
+		accept := c.AcceptSubject
+		c.AcceptSubject = func(sub string) error {
+			if *accepted != "" && sub != *accepted {
+				return cursor.AccountMismatchError()
+			}
+			if accept != nil {
+				if err := accept(sub); err != nil {
+					return err
+				}
+			}
+			*accepted = sub
+			return nil
 		}
 		out[i] = c
 	}

@@ -70,7 +70,7 @@ func TestLocalCorrectionReviewAndUndo(t *testing.T) {
 	}
 	var id string
 	for _, v := range strings.Fields(out.String()) {
-		if len(v) == 64 {
+		if validPlanID(v) {
 			id = v
 		}
 	}

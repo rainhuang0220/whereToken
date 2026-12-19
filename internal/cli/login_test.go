@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -16,9 +17,11 @@ import (
 
 	"github.com/rainhuang0220/whereToken/internal/adapter"
 	"github.com/rainhuang0220/whereToken/internal/adapter/testhome"
+	"github.com/rainhuang0220/whereToken/internal/community"
 	"github.com/rainhuang0220/whereToken/internal/credstore"
 	"github.com/rainhuang0220/whereToken/internal/event"
 	"github.com/rainhuang0220/whereToken/internal/metric"
+	"github.com/rainhuang0220/whereToken/internal/proclock"
 	"github.com/rainhuang0220/whereToken/internal/scan"
 )
 
@@ -630,5 +633,28 @@ func TestCustomServiceRequiresMatchingBinding(t *testing.T) {
 		if checkPairingService(pair, base) != nil || checkPairingService(pair, HostedWebURL) == nil {
 			t.Fatal("service binding mismatch")
 		}
+	}
+}
+
+func TestOpportunisticScanSkipsBusyPairing(t *testing.T) {
+	home := testhome.New(t.TempDir())
+	a, out, _ := testApp([]string{"scan"})
+	a.Home = home
+	a.Creds = &memCreds{m: priorPairing()}
+	a.HTTPDo = func(*http.Request) (*http.Response, error) { t.Fatal("sync ran on busy pairing"); return nil, io.EOF }
+	path := filepath.Join(filepath.Dir(community.ConfigPath(home)), "hosted", "pairing.lock")
+	unlock, err := proclock.Lock(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	timer := time.AfterFunc(3*time.Second, unlock)
+	defer func() {
+		if timer.Stop() {
+			unlock()
+		}
+	}()
+	started := time.Now()
+	if a.Run() != ExitOK || out.Len() == 0 || time.Since(started) > time.Second {
+		t.Fatal("optional upload blocked the local scan")
 	}
 }
