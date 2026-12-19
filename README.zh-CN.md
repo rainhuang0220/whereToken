@@ -189,6 +189,8 @@ wheretoken uninstall
 
 想核对某天的数字，可以用 `wheretoken --offline --today --explain`。它列出未命中输入、缓存读取、缓存写入和输出，分别标明本机记录、账号明细、保留历史的贡献，并告诉你多少 Token 缺少完整单价。加 `--json` 可读取同一份明细。没有可确认用量时显示“不可用”。[核算与迁移说明](docs/accounting-design.md)
 
+用 `wheretoken corrections` 查看 [Codex 本地重复计数更正](docs/token-accounting.md#mixed-codex-counters-parser-version-4)。如果同步提示历史记录需要核对，运行 `wheretoken sync reconcile --dry-run`，用脱敏后的每日汇总和已配对服务比对。预览不会改写远端数据。确认之前请阅读[迁移与撤销说明](docs/hosted-reconciliation.md)。
+
 ## 仪表盘
 
 启动本机仪表盘：

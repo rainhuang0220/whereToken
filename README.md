@@ -195,6 +195,8 @@ wheretoken uninstall
 
 To check a daily total, run `wheretoken --offline --today --explain`. See the four token components, contributions from local records, account observations and retained history, and how many tokens lack full pricing. Add `--json` for the same breakdown. When usage is unavailable, the report omits the breakdown. [Accounting and migration notes](docs/accounting-design.md)
 
+Use `wheretoken corrections` to review [local Codex overlap corrections](docs/token-accounting.md#mixed-codex-counters-parser-version-4). If sync asks for a review, `wheretoken sync reconcile --dry-run` compares sanitized daily rows with the paired service. No remote changes are made during preview. See [Hosted migration and rollback](docs/hosted-reconciliation.md) before confirming.
+
 ## Dashboard
 
 Start the local dashboard with:
