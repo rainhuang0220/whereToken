@@ -27,6 +27,10 @@ type CodexCorrection struct {
 	FromVersion, ToVersion                                int
 	Before, After, Current, Anchor, Standalone, NextTotal CodexAmounts
 	Inclusive                                             bool
+	// An immediately preceding inclusive correction is linked, never a
+	// second independent debit against the same request.
+	PriorID     string
+	PriorBefore CodexAmounts
 }
 
 func (a *CodexAmounts) add(b CodexAmounts) bool {
@@ -92,10 +96,15 @@ func (l *Ledger) ActiveCodexCorrections(loc *time.Location) ([]CodexCorrection, 
 	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM codex_mixed_pending)").Scan(&pending); err != nil || pending {
 		return nil, err
 	}
-	revisions, err := codexHistory(tx, `AND EXISTS(SELECT 1 FROM codex_revision_evidence e WHERE e.revision_id=r.id)
-		AND NOT EXISTS(SELECT 1 FROM omissions WHERE id=r.fact_id)`)
+	revisions, err := codexHistory(tx, `AND NOT EXISTS(SELECT 1 FROM omissions WHERE id=r.fact_id)`)
 	if err != nil {
 		return nil, err
+	}
+	// Include predecessors even when an old binary had no evidence table.
+	// A missing proof must not erase a superseded revision from the chain.
+	history := map[string][]int{}
+	for i, r := range revisions {
+		history[r.factID] = append(history[r.factID], i)
 	}
 	var out []CodexCorrection
 	groups := map[codexGroup]CodexAmounts{}
@@ -103,14 +112,12 @@ func (l *Ledger) ActiveCodexCorrections(loc *time.Location) ([]CodexCorrection, 
 		if !r.active || !r.valid() || !safeCodexLabel(r.after.Model) || !safeCodexLabel(r.after.Vendor) || len(r.after.Vendor) > 32 {
 			continue
 		}
-		var raw []byte
-		var checksum string
-		if err := tx.QueryRow("SELECT proof,checksum FROM codex_revision_evidence WHERE revision_id=?", r.rev).Scan(&raw, &checksum); err != nil {
+		proof, present, err := r.readEvidence(tx)
+		if err != nil {
 			return nil, err
 		}
-		var proof codexEvidence
-		if checksum != r.checksum(raw) || json.Unmarshal(raw, &proof) != nil {
-			return nil, ErrCorrectionRejected
+		if !present {
+			continue
 		}
 		ok, err := proof.current(tx)
 		if err != nil {
@@ -124,6 +131,21 @@ func (l *Ledger) ActiveCodexCorrections(loc *time.Location) ([]CodexCorrection, 
 			ID: r.id, Date: date, Model: r.after.Model, Vendor: r.after.Vendor, Reason: r.reason,
 			FromVersion: r.from, ToVersion: r.to, Before: codexTokens(r.before), After: codexTokens(r.after),
 			Anchor: proof.Anchor, NextTotal: proof.NextTotal, Standalone: proof.Standalone, Inclusive: proof.Inclusive,
+		}
+		chain := history[r.factID]
+		if len(chain) != 1 || proof.PriorRevision != 0 {
+			if len(chain) != 2 || revisions[chain[1]].rev != proof.PriorRevision {
+				continue
+			}
+			prior := revisions[chain[1]]
+			linked, err := r.linkedInclusive(tx, prior, proof)
+			if err != nil {
+				return nil, err
+			}
+			if !linked {
+				continue
+			}
+			item.PriorID, item.PriorBefore = prior.id, codexTokens(prior.before)
 		}
 		out = append(out, item)
 		groups[codexGroup{date, item.Model, item.Vendor}] = CodexAmounts{}
@@ -181,6 +203,7 @@ type codexWitness struct {
 	Version  int
 }
 type codexEvidence struct {
+	PriorRevision                 int64
 	Anchor, NextTotal, Standalone CodexAmounts
 	Inclusive                     bool
 	Witnesses                     []codexWitness
@@ -249,6 +272,9 @@ func recordCodexEvidence(tx *sql.Tx, events []event.UsageEvent) error {
 		}
 		if !ok {
 			continue
+		}
+		if err := tx.QueryRow("SELECT COALESCE(MAX(id),0) FROM revisions WHERE fact_id=? AND id<?", r.factID, r.rev).Scan(&proof.PriorRevision); err != nil {
+			return err
 		}
 		raw, err := json.Marshal(proof)
 		if err != nil {
@@ -344,4 +370,50 @@ func (r codexRevision) evidence(tx *sql.Tx, events []event.UsageEvent, i int, pa
 		proof.Witnesses = append(proof.Witnesses, ref)
 	}
 	return proof, true, nil
+}
+
+func (r codexRevision) readEvidence(tx *sql.Tx) (codexEvidence, bool, error) {
+	var raw []byte
+	var checksum string
+	var proof codexEvidence
+	err := tx.QueryRow("SELECT proof,checksum FROM codex_revision_evidence WHERE revision_id=?", r.rev).Scan(&raw, &checksum)
+	if err == sql.ErrNoRows {
+		return proof, false, nil
+	}
+	if err != nil {
+		return proof, false, err
+	}
+	if checksum != r.checksum(raw) || json.Unmarshal(raw, &proof) != nil {
+		return proof, false, ErrCorrectionRejected
+	}
+	return proof, true, nil
+}
+
+// The only supported multi-step history is v1 -> v2 -> v3/v4. The
+// terminal replay must prove inclusion itself. This also covers an old
+// ledger which recorded the v2 revision before retaining counter proofs.
+func (r codexRevision) linkedInclusive(tx *sql.Tx, prior codexRevision, proof codexEvidence) (bool, error) {
+	if r.from != 2 || !proof.Inclusive || !prior.valid() || prior.reason != inclusiveReason ||
+		prior.rev >= r.rev || prior.factID != r.factID || prior.after.Hash != r.before.Hash {
+		return false, nil
+	}
+	original := codexTokens(r.before)
+	if original.Reasoning == 0 || !original.add(CodexAmounts{Output: original.Reasoning}) || original != codexTokens(prior.before) {
+		return false, nil
+	}
+	prev, found, err := prior.readEvidence(tx)
+	if err != nil {
+		return false, err
+	}
+	if !found {
+		return true, nil
+	}
+	// The original inherited-prefix candidate was the entire child
+	// cumulative reading. A mixed candidate used the same counter base.
+	anchor := proof.Anchor
+	if r.reason == inheritedReason {
+		anchor = CodexAmounts{}
+	}
+	return prev.PriorRevision == 0 && prev.Inclusive && prev.Anchor == anchor && prev.NextTotal == proof.NextTotal &&
+		prev.Standalone == (CodexAmounts{}) && len(prev.Witnesses) == 0, nil
 }

@@ -434,3 +434,13 @@ reason, numeric counters and request counts. The references to local
 facts, exact timestamps, session identifiers and paths stay off the wire.
 Device ownership, the remote baseline and prior consumption of a correction
 must be checked by Hosted. A local checksum cannot establish any of them.
+
+When one fact passes through versions 1, 2 and then 3 or 4, the final
+revision can carry the ID and original amount of the earlier inclusive
+correction. Both records must have intact hashes, the first replacement
+must equal the second input, and the final counters must independently
+confirm the reasoning convention. These two revisions describe one request.
+For example, a day corrected from 148 to 146 and then to 123 can explain
+a drop of 25 from version 1 or 23 from version 2. The earlier 2 cannot be
+deducted again when it has already been applied. A broken link, manual
+intervention or a revert prevents use of that chain.
