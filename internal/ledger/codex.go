@@ -115,6 +115,9 @@ func (l *Ledger) ReconcileCodex(events []event.UsageEvent, apply bool) error {
 		}
 	}
 	if apply {
+		if err := recordCodexEvidence(tx, events); err != nil {
+			return err
+		}
 		if err := recordMixedPending(tx, events, true); err != nil {
 			return err
 		}

@@ -392,3 +392,45 @@ automatic reapplication. Repeating the same revert makes no further change.
 The API acts on one local ledger fact. It cannot restore source files,
 undo an initial insertion with no revision or change an already published
 remote snapshot. Rebuilding the index keeps this local revision history.
+
+### Local evidence for a historical Codex adjustment
+
+A successful scan records the numerical basis for each automatic revision
+in the same ledger transaction. An older revision can gain this evidence
+when a later scan replays the complete source or a compatible checkpoint.
+The previous and replacement amounts alone cannot establish an overlap.
+A fresh, correctly counted event with no historical revision supplies no
+reduction. The old aggregate correction allowance supplies no evidence.
+
+The local review checks both recorded payload hashes, the current fact and
+its version, the latest revision and all supporting facts. A reverted or
+superseded revision expires, including when a later edit restores the same
+numbers. A missing, omitted or changed supporting fact prevents export.
+Outstanding mixed-counter warnings prevent export until resolved.
+
+The three supported corrections use the following checks.
+
+- Inclusive output (version 1 to 2) removes a second copy of reasoning
+  where the source confirms that output already includes it.
+- Inherited prefix (version 1 or 2 to 3) requires a unique earlier cumulative
+  vector in another session. Only the child’s own final call remains.
+- Mixed counters (version 1 or 2 to 4) keep the standalone calls and assign
+  the residual delta to the closing entry. A full overlap removes one
+  request. A partial overlap keeps the request and its residual components.
+
+Only the closing fact's date in the selected time zone, model and vendor
+receive the change. Earlier counters and standalone calls can belong to a
+different day or model. For example, 100, 20 and 120 previously contributed
+140 and now contribute 120. A closing 145 previously gave 165 and now gives
+145. Adding an independent 5 later increases the second result to 150 and
+leaves the correction ID and the 20-token overlap unchanged.
+
+The local API supplies the current totals for the same date, model and
+vendor so the client can compare them with the proposed batch. A fully
+covered last entry can leave this group empty. An omitted fact in the same
+group prevents export of that group's evidence. Missing data elsewhere
+cannot justify a zero. The review uses an opaque ID, parser versions,
+reason, numeric counters and request counts. The references to local
+facts, exact timestamps, session identifiers and paths stay off the wire.
+Device ownership, the remote baseline and prior consumption of a correction
+must be checked by Hosted. A local checksum cannot establish any of them.

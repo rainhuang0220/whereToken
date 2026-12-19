@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/rainhuang0220/whereToken/internal/adapter"
 	"github.com/rainhuang0220/whereToken/internal/adapter/codex"
@@ -46,6 +47,14 @@ func TestCodexCorrectionPersistsAcrossReplayAndParentRemoval(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer l.Close()
+		proofs, err := l.ActiveCodexCorrections(time.UTC)
+		if err != nil || len(proofs) != 1 {
+			t.Fatal(proofs, err)
+		}
+		p := proofs[0]
+		if p.FromVersion != 2 || p.ToVersion != 3 || p.Reason != "codex-inherited-prefix" || p.Anchor.Miss != 20 || p.Anchor.CacheRead != 80 || p.NextTotal.Output != 23 || p.Before.Miss != 25 || p.After.Miss != 5 || p.After.Output != 3 || p.After.Requests != 1 || p.Current.Miss+p.Current.CacheRead+p.Current.Output != want {
+			t.Fatal(p)
+		}
 		all, err := l.Unseen(nil)
 		if err != nil {
 			t.Fatal(err)

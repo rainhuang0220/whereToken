@@ -84,6 +84,16 @@ func TestMixedCodexV4MigrationAndRevert(t *testing.T) {
 				if err != nil || status.Tokens != target || status.Revisions != revisions {
 					t.Fatalf("status=%+v err=%v", status, err)
 				}
+				proofs, err := lg.ActiveCodexCorrections(time.UTC)
+				if err != nil || drop == 0 && len(proofs) != 0 || drop != 0 && len(proofs) != 1 {
+					t.Fatal(proofs, err)
+				}
+				if drop != 0 {
+					e := proofs[0]
+					if e.Before.Miss != int64(end-100) || e.After.Miss != int64(end-120) || e.Standalone.Miss != 20 || e.Current.Miss != target || e.Anchor.Miss != 100 || e.NextTotal.Miss != int64(end) || e.After.Requests != map[int]int64{120: 0, 145: 1}[end] {
+						t.Fatal(e)
+					}
+				}
 				if why, n, ok, err := lg.CorrectionPermit(); err != nil || ok != (drop > 0) || n != drop || ok && why != "codex-mixed-overlap" {
 					t.Fatalf("permit=%s,%d,%v err=%v", why, n, ok, err)
 				}
@@ -384,9 +394,69 @@ func TestMixedCodexConservesReasoningAcrossParserVersions(t *testing.T) {
 			if status, err := lg.Status(); err != nil || status.Tokens != 134 || status.Revisions != map[int]int{1: 3, 2: 1}[version] {
 				t.Fatal(status, err)
 			}
+			proofs, err := lg.ActiveCodexCorrections(time.UTC)
+			if err != nil || len(proofs) != map[int]int{1: 3, 2: 1}[version] {
+				t.Fatal(proofs, err)
+			}
+			var actual int64
+			for _, proof := range proofs {
+				if proof.FromVersion != version || !proof.Inclusive || proof.Current.Miss != 125 || proof.Current.Output != 9 || proof.Current.Requests != 3 {
+					t.Fatal(proof)
+				}
+				actual += proof.Before.Miss + proof.Before.Output - proof.After.Miss - proof.After.Output
+			}
+			if actual != map[int]int64{1: 29, 2: 23}[version] {
+				t.Fatal(proofs)
+			}
 			if _, drop, ok, err := lg.CorrectionPermit(); err != nil || !ok || drop != map[int]int64{1: 29, 2: 23}[version] {
 				t.Fatal(drop, ok, err)
 			}
 		})
+	}
+}
+
+func TestCodexCorrectionEvidenceAcrossMidnight(t *testing.T) {
+	h, path, p, old := mixedFixture(t, 120)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(string(data), "\n")
+	lines[2] = strings.Replace(lines[2], "2026-11-01T20:02:00Z", "2026-11-02T00:02:00Z", 1)
+	old[2].Timestamp = old[2].Timestamp.Add(4 * time.Hour)
+	if err := os.WriteFile(path, []byte(strings.Join(lines[:3], "\n")+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	lg, err := ledger.Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lg.CommitUsage(old[:3]); err != nil {
+		t.Fatal(err)
+	}
+	lg.Close()
+	got := Run(h, []adapter.Adapter{codex.Adapter{}})
+	if len(got.Errors) != 0 || got.Summary.All.Total() != 120 {
+		t.Fatal(got.Errors, got.Summary.All)
+	}
+	lg, err = ledger.OpenReadOnly(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lg.Close()
+	read := func(loc *time.Location) ledger.CodexCorrection {
+		proofs, err := lg.ActiveCodexCorrections(loc)
+		if err != nil || len(proofs) != 1 {
+			t.Fatal(proofs, err)
+		}
+		return proofs[0]
+	}
+	utc := read(time.UTC)
+	if utc.Date != "2026-11-02" || utc.Before.Miss != 20 || utc.After != (ledger.CodexAmounts{}) || utc.Current != (ledger.CodexAmounts{}) {
+		t.Fatal(utc)
+	}
+	west := read(time.FixedZone("west", -7*3600))
+	if west.ID != utc.ID || west.Date != "2026-11-01" || west.Current.Miss != 120 || west.Current.Requests != 2 {
+		t.Fatal(west)
 	}
 }

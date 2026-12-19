@@ -259,6 +259,9 @@ CREATE TRIGGER IF NOT EXISTS codex_mixed_v4_guard BEFORE UPDATE ON facts
 WHEN OLD.source='codex' AND OLD.parser_version=4 AND NEW.parser_version=4
 BEGIN SELECT RAISE(IGNORE); END;
 CREATE TABLE IF NOT EXISTS codex_mixed_pending(session_id TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS codex_revision_evidence(
+  revision_id INTEGER PRIMARY KEY, proof BLOB NOT NULL, checksum TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS api_observations (
   source TEXT NOT NULL,
   payload_hash TEXT NOT NULL,
@@ -600,7 +603,7 @@ func (l *Ledger) Correct(e event.UsageEvent, reason string, parserVersion int) (
 		return false, err
 	}
 	// Only the proof-checked mixed parser can create an actionable record.
-	if reason == mixedReason {
+	if reason == mixedReason || reason == inheritedReason || reason == inclusiveReason {
 		return false, ErrCorrectionRejected
 	}
 	id, ok := Key(e)

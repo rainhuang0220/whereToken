@@ -58,10 +58,62 @@ func (l *Ledger) UndoMixedCorrection(id string) (bool, error) {
 	return revertTx(tx, key, "revert:"+mixedReason)
 }
 
+func mixedHistory(tx *sql.Tx, selected string) ([]MixedCorrection, string, error) {
+	revisions, err := codexHistory(tx, "AND r.reason=?", mixedReason)
+	if err != nil {
+		return nil, "", err
+	}
+	out := []MixedCorrection{}
+	var key string
+	for _, r := range revisions {
+		if selected != "" && selected != r.id {
+			continue
+		}
+		if !r.valid() {
+			return nil, "", ErrCorrectionRejected
+		}
+		key = r.factID
+		out = append(out, MixedCorrection{ID: r.id, At: time.Unix(0, r.before.TS).UTC(), Before: factTokens(r.before), After: factTokens(r.after), Active: r.active})
+	}
+	return out, key, nil
+}
+
+const (
+	inclusiveReason = "codex-inclusive-output"
+	inheritedReason = "codex-inherited-prefix"
+)
+
+type codexRevision struct {
+	id, factID, reason string
+	rev                int64
+	from, to           int
+	before, after      fact
+	active             bool
+}
+
+func (r codexRevision) valid() bool {
+	before, after := r.before, r.after
+	if before.Hash != hashFact(before) || after.Hash != hashFact(after) ||
+		before.TS != after.TS || before.Model != after.Model || before.Vendor != after.Vendor || before.Quality != after.Quality ||
+		before.Derivation != event.DeriveDerived || !superset(before, after) {
+		return false
+	}
+	switch r.reason {
+	case mixedReason:
+		return (r.from == 1 || r.from == 2) && r.to == event.CodexFormat && (after.Derivation == event.DeriveDerived || after.Derivation == event.CodexReplay)
+	case inclusiveReason:
+		return r.from == 1 && r.to == 2 && after.Derivation == event.DeriveDerived
+	case inheritedReason:
+		return (r.from == 1 || r.from == 2) && r.to == 3 && after.Derivation == event.DeriveDerived
+	}
+	return false
+}
+
 // Both reads and writes verify both recorded payloads. Comparing every
 // stored column also guards against data damage that left a hash unchanged.
-func mixedHistory(tx *sql.Tx, selected string) ([]MixedCorrection, string, error) {
-	rows, err := tx.Query(`SELECT r.id,r.fact_id,r.prev_parser_version,r.next_parser_version,r.prev_hash,r.next_hash,
+// The filter is a fixed SQL fragment supplied only by internal callers.
+func codexHistory(tx *sql.Tx, filter string, args ...any) ([]codexRevision, error) {
+	rows, err := tx.Query(`SELECT r.reason,r.id,r.fact_id,r.prev_parser_version,r.next_parser_version,r.prev_hash,r.next_hash,
 		r.prev_model,r.next_model,r.prev_vendor,r.next_vendor,r.prev_ts,r.next_ts,
 		r.prev_miss,r.prev_cache_read,r.prev_cache_create,r.prev_output,r.prev_reasoning,
 		r.next_miss,r.next_cache_read,r.next_cache_create,r.next_output,r.next_reasoning,
@@ -73,39 +125,26 @@ func mixedHistory(tx *sql.Tx, selected string) ([]MixedCorrection, string, error
 		AND f.miss=r.next_miss AND f.cache_read=r.next_cache_read AND f.cache_create=r.next_cache_create
 		AND f.output=r.next_output AND f.reasoning=r.next_reasoning AND f.quality=r.next_quality AND f.derivation=r.next_derivation
 		FROM revisions r JOIN facts f ON f.id=r.fact_id
-		WHERE r.reason=? AND f.source='codex' ORDER BY r.id DESC`, mixedReason)
+		WHERE f.source='codex' `+filter+` ORDER BY r.id DESC`, args...)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	defer rows.Close()
-	out := []MixedCorrection{}
-	var key string
+	var out []codexRevision
 	for rows.Next() {
-		var rev int64
-		var factID string
-		var from, to int
-		var before, after fact
-		var active bool
-		if err := rows.Scan(&rev, &factID, &from, &to, &before.Hash, &after.Hash,
+		var r codexRevision
+		before, after := &r.before, &r.after
+		if err := rows.Scan(&r.reason, &r.rev, &r.factID, &r.from, &r.to, &before.Hash, &after.Hash,
 			&before.Model, &after.Model, &before.Vendor, &after.Vendor, &before.TS, &after.TS,
 			&before.Miss, &before.CacheRead, &before.CacheCreate, &before.Output, &before.Reasoning,
 			&after.Miss, &after.CacheRead, &after.CacheCreate, &after.Output, &after.Reasoning,
-			&before.Quality, &after.Quality, &before.Derivation, &after.Derivation, &active); err != nil {
-			return nil, "", err
+			&before.Quality, &after.Quality, &before.Derivation, &after.Derivation, &r.active); err != nil {
+			return nil, err
 		}
-		identity := fmt.Sprintf("codex-mixed-v4\x00%d\x00%s\x00%d\x00%d\x00%s\x00%s",
-			rev, factID, from, to, before.Hash, after.Hash)
-		id := fmt.Sprintf("%x", sha256.Sum256([]byte(identity)))
-		if selected != "" && selected != id {
-			continue
-		}
-		if (from != 1 && from != 2) || to != event.CodexFormat || before.Hash != hashFact(before) || after.Hash != hashFact(after) ||
-			before.TS != after.TS || before.Model != after.Model || before.Vendor != after.Vendor || before.Quality != after.Quality ||
-			before.Derivation != event.DeriveDerived || (after.Derivation != event.DeriveDerived && after.Derivation != event.CodexReplay) || !superset(before, after) {
-			return nil, "", ErrCorrectionRejected
-		}
-		key = factID
-		out = append(out, MixedCorrection{ID: id, At: time.Unix(0, before.TS).UTC(), Before: factTokens(before), After: factTokens(after), Active: active})
+		// The original mixed v4 ID must stay stable across upgrades.
+		identity := fmt.Sprintf("codex-mixed-v4\x00%d\x00%s\x00%d\x00%d\x00%s\x00%s", r.rev, r.factID, r.from, r.to, before.Hash, after.Hash)
+		r.id = fmt.Sprintf("%x", sha256.Sum256([]byte(identity)))
+		out = append(out, r)
 	}
-	return out, key, rows.Err()
+	return out, rows.Err()
 }
