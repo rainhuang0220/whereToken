@@ -1,30 +1,51 @@
 # Release checklist
 
-The **git tag** is the single source of truth for a version: goreleaser stamps
-`main.version` from it and names every asset after it. The top
-`## X.Y.Z —` heading in `CHANGELOG.md` mirrors the tag, and
-`internal/cli/version_consistency_test.go` fails CI when the hand-edited
-copies (in-repo formula, npm wrapper, public site) drift from it.
+The **git tag** sets `main.version` in the CLI. GoReleaser names the six
+archives by OS and architecture. The release URL carries the version.
+`internal/cli/version_consistency_test.go` requires the top `## X.Y.Z —`
+heading in `CHANGELOG.md` and the npm wrapper version to match. The source
+formula can trail by one release until the new tag tarball is available.
+The public download link stays version-free.
 
 Ship `0.7.x` patches. Do not bump the minor or major version unless asked.
 
+## Prepare the candidate
+
+1. Move the unreleased notes under `## X.Y.Z — YYYY-MM-DD (Alpha)` and set
+   `npm/package.json` to the same version without the `v` prefix.
+2. Set `old_ver` in `scripts/candidate-upgrade.sh` to the latest published
+   release and `ver` to the next candidate (for example `0.7.27-rc.1`).
+   Update the step name in `.github/workflows/upgrade-candidate.yml`.
+3. Check the [Hosted migration order](hosted-reconciliation.md) before
+   shipping clients that can review and apply corrections. Upgrade the
+   service first. A CLI release does not deploy the service.
+
 ## Gates (all green before tagging)
+
+Run from the repository root. For Linux browser tests, use the display
+setup in [CI](../.github/workflows/ci.yml).
 
 ```bash
 go test ./...
 go vet ./...
-cd web && npm ci && npm test
-cd profile-e2e && npm ci && npx playwright install chromium firefox webkit && npm test
+(cd web && npm ci && npm run typecheck && npm test)
+(cd npm && WHERETOKEN_SKIP_DOWNLOAD=1 npm test)
+(cd profile-paper && npm ci && node --test test/*.test.js && npm run build)
+git diff --exit-code -- internal/profilewebembed/static
+(cd profile-e2e && npm ci && npx playwright install chromium firefox webkit && npm test)
 bash scripts/verify-cli.sh
 ```
 
+Check all three upgrade jobs on the candidate PR. They verify the
+published archive against its release checksum before executing the old
+CLI, serve the candidate on loopback, check the fixture report and verify
+that a bad checksum leaves the installed candidate intact.
+
 ## Cut the release
 
-1. Move the CHANGELOG.md unreleased items under a new
-   `## X.Y.Z — YYYY-MM-DD (Alpha)` heading.
-2. Release-prep commit (`chore(release): vX.Y.Z`), push `main`.
-3. `git tag vX.Y.Z && git push origin vX.Y.Z`.
-4. The tag triggers `.github/workflows/release.yml` → goreleaser builds the
+1. Merge the reviewed release-prep commit into `main`.
+2. Tag that commit with `git tag vX.Y.Z && git push origin vX.Y.Z`.
+3. The tag triggers `.github/workflows/release.yml` → goreleaser builds the
    six archives + `checksums.txt` + `.deb`/`.rpm` and publishes the GitHub
    Release. macOS signing/notarization runs only when the `MACOS_*` secrets
    are set; otherwise the release is unsigned (README says so).
@@ -35,7 +56,7 @@ bash scripts/verify-cli.sh
    the new tarball hash, then update `url` and `sha256`:
 
    ```bash
-   curl -sL https://github.com/rainhuang0220/whereToken/archive/refs/tags/vX.Y.Z.tar.gz | shasum -a 256
+   curl -fsSL https://github.com/rainhuang0220/whereToken/archive/refs/tags/vX.Y.Z.tar.gz -o source.tar.gz && shasum -a 256 source.tar.gz
    ```
 
    Never invent a checksum.
@@ -45,22 +66,21 @@ bash scripts/verify-cli.sh
    `url`/`sha256` pairs for `wheretoken_{darwin,linux}_{amd64,arm64}.tar.gz`:
 
    ```bash
-   curl -sL https://github.com/rainhuang0220/whereToken/releases/download/vX.Y.Z/checksums.txt
+   curl -fsSL https://github.com/rainhuang0220/whereToken/releases/download/vX.Y.Z/checksums.txt
    ```
 
    Until the tap is bumped, brew users stay on the old version and
    `wheretoken update` (which defers to `brew upgrade` under
    `/Cellar/wheretoken/`) is a no-op for them.
-3. **npm wrapper** — bump `version` in `npm/package.json` to `X.Y.Z`; the
-   postinstall fetches `releases/download/v<pkg.version>`, so the version
-   must track the release. The package is deliberately **not on the npm
-   registry** — do not `npm publish` unless someone with registry access
-   decides to make it a real channel.
+3. **npm wrapper** — verify the postinstall URL for the prepared package
+   version under `releases/download/v<pkg.version>`. The wrapper is
+   unpublished. Keep `npm publish` out of the release workflow unless
+   the registry owner explicitly enables that channel.
 4. **Site** — the `site/index.html` download button is version-free
-   ("Download latest") with `href` on `releases/latest`; confirm it still is,
+   ("Download CLI") with `href` on `releases/latest`; confirm it still is,
    no edit needed.
 5. **Pages smoke** — pushes to `main` touching `site/`/`web/` deploy via
-   `ci/github-workflows/pages.yml`. After the deploy, load the site, `/demo/`,
+   `.github/workflows/pages.yml`. After the deploy, load the site, `/demo/`,
    and the custom domain if one is configured (Pages custom domains are set
    repo-side, unmanaged by CI).
 6. **Public profile (maintainer only, optional the same day)** — rebuild from the release binary **without `--offline`**, then gate it:

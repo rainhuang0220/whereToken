@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.7.27 — 2026-12-20 (Alpha)
+
+- Correct proven overlaps between cumulative and standalone Codex counters. Review and undo eligible local revisions with `wheretoken corrections`. Ambiguous history stays intact.
+- Explain totals with `--explain`, keep missing observations visible in trend charts, and distinguish retained Cursor measurements from fresh usage.
+- [Upgrade the Hosted service before the CLI](docs/hosted-reconciliation.md) for advanced history corrections. On the original paired device, run `wheretoken sync reconcile --dry-run`, review each proposed change and explicitly approve the plan before applying it. Local corrections alone do not authorize changes to Hosted history or a lower public total.
+- Re-pairing can reuse a linked source on the same service and Hosted account when the original ledger retains its source identity. Establishing that link requires trusted credentials for the original device. Legacy sources without this evidence cannot be merged automatically.
+- Keep sign-in credentials bound to their service, make failed sign-outs retryable and prevent stale dashboard selections from publishing a different palette.
+- Fix same-shell command resolution during installation and keep the npm launcher separate from the native executable.
+
 ## 0.7.26 — 2026-12-19 (Alpha)
 
 - Skip project checkouts under Codex worktrees during scans, deleted-session recovery, cached reports and index imports. Copies of rollout test files in these checkouts could inflate usage.
