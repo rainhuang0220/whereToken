@@ -180,6 +180,8 @@ func (a *App) Run() int {
 		return a.runLogin(flags, home)
 	case CommandLogout:
 		return a.runLogout(flags, home)
+	case CommandCorrections:
+		return a.runCorrections(home, flags.CorrectionID)
 	case CommandSync:
 		return a.runSync(flags, home)
 	case CommandCard:

@@ -1,5 +1,5 @@
 complete -c wheretoken -f
-complete -c wheretoken -n "__fish_use_subcommand" -a "serve scan collect sources doctor rebuild update uninstall community pricing login logout sync completion card profile cursor help version"
+complete -c wheretoken -n "__fish_use_subcommand" -a "serve scan collect sources doctor rebuild update uninstall community pricing login logout sync corrections completion card profile cursor help version"
 complete -c wheretoken -l help -s h
 complete -c wheretoken -l version -s V
 complete -c wheretoken -l json
@@ -13,6 +13,7 @@ complete -c wheretoken -l no-color
 complete -c wheretoken -l quiet -s q
 complete -c wheretoken -l offline
 complete -c wheretoken -n "__fish_seen_subcommand_from login" -l no-sync
+complete -c wheretoken -n "__fish_seen_subcommand_from corrections" -a undo
 complete -c wheretoken -n "__fish_seen_subcommand_from sync" -a reconcile
 complete -c wheretoken -n "__fish_seen_subcommand_from reconcile" -l dry-run
 complete -c wheretoken -n "__fish_seen_subcommand_from reconcile" -l apply -r

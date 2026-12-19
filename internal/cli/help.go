@@ -26,6 +26,8 @@ USAGE
   wheretoken pricing --usage     your usage priced by the card (--today/--since/--from/--to/--offline)
   wheretoken [flags] login [--no-sync]  pair this device, then sync aggregated usage
   wheretoken [flags] logout      revoke the device token
+  wheretoken corrections          list local Codex overlap corrections
+  wheretoken corrections undo ID  restore one previous local amount
   wheretoken [flags] sync        upload daily usage and the sanitized public profile
   wheretoken sync reconcile --dry-run    compare sanitized daily usage with hosted history
   wheretoken sync reconcile --apply ID   apply exactly the reviewed changes

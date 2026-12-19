@@ -15,24 +15,25 @@ import (
 )
 
 const (
-	CommandReport     = "report"
-	CommandServe      = "serve"
-	CommandCollect    = "collect"
-	CommandScan       = "scan"
-	CommandSources    = "sources"
-	CommandDoctor     = "doctor"
-	CommandRebuild    = "rebuild"
-	CommandUpdate     = "update"
-	CommandUninstall  = "uninstall"
-	CommandCompletion = "completion"
-	CommandCommunity  = "community"
-	CommandPricing    = "pricing"
-	CommandLogin      = "login"
-	CommandLogout     = "logout"
-	CommandSync       = "sync"
-	CommandCard       = "card"
-	CommandProfile    = "profile"
-	CommandCursor     = "cursor"
+	CommandReport      = "report"
+	CommandServe       = "serve"
+	CommandCollect     = "collect"
+	CommandScan        = "scan"
+	CommandSources     = "sources"
+	CommandDoctor      = "doctor"
+	CommandRebuild     = "rebuild"
+	CommandUpdate      = "update"
+	CommandUninstall   = "uninstall"
+	CommandCompletion  = "completion"
+	CommandCommunity   = "community"
+	CommandPricing     = "pricing"
+	CommandLogin       = "login"
+	CommandLogout      = "logout"
+	CommandSync        = "sync"
+	CommandCorrections = "corrections"
+	CommandCard        = "card"
+	CommandProfile     = "profile"
+	CommandCursor      = "cursor"
 )
 
 const (
@@ -42,6 +43,7 @@ const (
 )
 
 type Flags struct {
+	CorrectionID         string
 	Reconcile, PlanID    string
 	Command              string
 	Help, Version        bool
@@ -169,6 +171,8 @@ func parseArgs(args []string) (Flags, error) {
 		tail = nil
 	}
 	switch f.Command {
+	case CommandCorrections:
+		return finishCorrections(&f, tail)
 	case CommandCollect:
 		return finishCollect(&f, tail)
 	case CommandCompletion:
@@ -438,6 +442,8 @@ func applyCommandWord(f *Flags, word string) bool {
 		f.Command = CommandLogout
 	case "sync":
 		f.Command = CommandSync
+	case "corrections":
+		f.Command = CommandCorrections
 	case "card":
 		f.Command = CommandCard
 	case "profile":
