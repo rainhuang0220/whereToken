@@ -1,9 +1,9 @@
 package hosted
 
 import (
-	"crypto/hmac"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -54,6 +54,7 @@ func (s *server) pairStart(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "server error", http.StatusInternalServerError)
 		return
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"display_code":     formatCode(code),
@@ -81,38 +82,29 @@ func (s *server) pairStatus(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
-	code := normalizeCode(in.DisplayCode)
-	ch, err := s.opts.Store.GetPairChallenge(r.Context(), code)
-	if err != nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+	w.Header().Set("Cache-Control", "no-store")
+	status, v, err := s.opts.Store.pollPair(r.Context(), normalizeCode(in.DisplayCode), in.DeviceSecret, s.opts.Now)
+	if errors.Is(err, ErrUnauthorized) || errors.Is(err, ErrNotFound) {
+		http.Error(w, "unauthorized", 401)
 		return
 	}
-	if !hmac.Equal(ch.SecretHash, hashBytes([]byte(in.DeviceSecret))) {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+	if err != nil {
+		http.Error(w, "server error", 500)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	now := s.opts.Now()
-	switch {
-	case ch.DeniedAt.Valid:
-		_ = json.NewEncoder(w).Encode(map[string]string{"status": "denied"})
-	case !ch.ExpiresAt.After(now) && !ch.ConsumedAt.Valid:
-		_ = json.NewEncoder(w).Encode(map[string]string{"status": "expired"})
-	case ch.ConsumedAt.Valid:
-		if v, ok := s.takePending(code); ok {
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"status":          "approved",
-				"device_token":    v.rawToken,
-				"user_login":      v.login,
-				"device_id":       v.deviceID,
-				"source_hmac_key": base64.RawURLEncoding.EncodeToString(v.hmacKey),
-			})
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]string{"status": "consumed"})
-	default:
-		_ = json.NewEncoder(w).Encode(map[string]string{"status": "pending"})
+	if status == "approved" {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"status":                status,
+			"usage_binding_version": 1,
+			"device_token":          v.rawToken,
+			"user_login":            v.login,
+			"device_id":             v.deviceID,
+			"source_hmac_key":       base64.RawURLEncoding.EncodeToString(v.hmacKey),
+		})
+		return
 	}
+	_ = json.NewEncoder(w).Encode(map[string]string{"status": status})
 }
 
 func (s *server) getPairChallenge(w http.ResponseWriter, r *http.Request) {
@@ -169,54 +161,33 @@ func (s *server) pairConfirm(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
-	code := normalizeCode(in.DisplayCode)
-	ch, err := s.opts.Store.GetPairChallenge(r.Context(), code)
-	if err != nil {
-		http.Error(w, "not found", http.StatusNotFound)
+	meta, err := s.opts.Store.decidePair(r.Context(), normalizeCode(in.DisplayCode), user.ID, &sess, in.Accept, s.opts.Now)
+	switch err {
+	case nil:
+	case ErrUnauthorized:
+		http.Error(w, "unauthorized", 401)
 		return
-	}
-	if !ch.ExpiresAt.After(s.opts.Now()) || ch.ConsumedAt.Valid || ch.DeniedAt.Valid {
-		http.Error(w, "expired", http.StatusGone)
+	case ErrNotFound:
+		http.Error(w, "not found", 404)
+		return
+	case errPairClosed:
+		http.Error(w, "expired", 410)
+		return
+	default:
+		http.Error(w, "server error", 500)
 		return
 	}
 	if !in.Accept {
-		if err := s.opts.Store.DenyPair(r.Context(), code, user.ID); err != nil {
-			http.Error(w, "server error", http.StatusInternalServerError)
-			return
-		}
 		w.WriteHeader(http.StatusOK)
 		return
 	}
-	dev, raw, err := s.opts.Store.InsertDevice(r.Context(), user.ID, ch.Meta)
-	if err != nil {
-		s.logf("pair confirm stage=insert_device error=%s", sanitizeOAuthLog(err.Error()))
-		http.Error(w, "server error", http.StatusInternalServerError)
-		return
+	if meta.Label == "" {
+		meta.Label = meta.OS + " " + meta.Arch
 	}
-	if err := s.opts.Store.ConsumePair(r.Context(), code, user.ID); err != nil {
-		s.logf("pair confirm stage=consume_pair error=%s", sanitizeOAuthLog(err.Error()))
-		http.Error(w, "server error", http.StatusInternalServerError)
-		return
-	}
-	s.putPending(code, pairPending{rawToken: raw, login: user.Login, deviceID: dev.PublicID, hmacKey: user.SourceHMACKey})
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"status":    "approved",
-		"device_id": dev.PublicID,
-		"label":     dev.Label,
+		"status": "approved", "device_id": meta.Reserved, "label": meta.Label,
 	})
-}
-
-func (s *server) putPending(code string, p pairPending) {
-	s.pending.Store(code, p)
-}
-
-func (s *server) takePending(code string) (pairPending, bool) {
-	v, ok := s.pending.LoadAndDelete(code)
-	if !ok {
-		return pairPending{}, false
-	}
-	return v.(pairPending), true
 }
 
 func formatCode(code string) string {
