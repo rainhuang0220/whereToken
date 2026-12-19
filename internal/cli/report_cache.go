@@ -43,6 +43,12 @@ func (a *App) cachedReport(home adapter.Home) (scan.Result, bool) {
 	if err != nil || gaps != 0 || len(events)+len(turns) == 0 {
 		return scan.Result{}, false
 	}
+	// Never publish an old Codex checkpoint without checking the rollout.
+	if slices.ContainsFunc(events, func(e event.UsageEvent) bool {
+		return e.Source == "codex" && (e.Codex == nil || e.Codex.Format < event.CodexFormat)
+	}) {
+		return scan.Result{}, false
+	}
 	// An index created before Qoder support has no Qoder checkpoint.
 	// Read only that adapter once for this report. The next scheduled
 	// scan persists its checkpoint without forcing a live account scan.
@@ -64,6 +70,9 @@ func (a *App) cachedReport(home adapter.Home) (scan.Result, bool) {
 			return scan.Result{}, false
 		}
 		defer lg.Close()
+		if pending, err := lg.CodexPending(); err != nil || pending {
+			return scan.Result{}, false
+		}
 		if err := lg.ReconcileCodex(events, false); err != nil {
 			return scan.Result{}, false
 		}
@@ -75,6 +84,10 @@ func (a *App) cachedReport(home adapter.Home) (scan.Result, bool) {
 		if err != nil {
 			return scan.Result{}, false
 		}
+	}
+	events, pending := codex.Visible(events)
+	if pending > 0 {
+		return scan.Result{}, false
 	}
 	return scan.Result{
 		Events:  events,

@@ -259,8 +259,12 @@ func (s *Store) load(source, path string, parse ParseFunc, incremental bool) ([]
 		}
 		// Old Codex blobs lack the counters needed to prove a correction.
 		// Only reparse live files. Missing rollouts retain their old usage.
-		if source == "codex" && len(evs) > 0 && evs[0].Codex == nil {
-			return s.full(source, path, cur, parse, true)
+		if source == "codex" && len(evs) > 0 && (evs[0].Codex == nil || evs[0].Codex.Format < event.CodexFormat) {
+			fresh, newTurns, mode, err := s.full(source, path, cur, parse, true)
+			if err != nil {
+				return evs, turns, mode, err
+			}
+			return fresh, newTurns, mode, nil
 		}
 		note(source, ModeUnchanged, 0)
 		return evs, turns, ModeUnchanged, nil

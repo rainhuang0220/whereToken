@@ -337,3 +337,43 @@ For inclusive output the declared total equals input plus output, cache read fit
 For a first cumulative observation, subtract the last call only to test for inheritance. The resulting prefix must match a unique earlier cumulative observation in another session with the same model, including nonzero input, cache read, output and reasoning. Record just the last call on a proven match. Subsequent deltas still start at the full cumulative count. Size alone never proves inheritance.
 
 The scan index retains numerical evidence. The ledger checks the old payload hash before applying a downward change. Version 2 records inclusive output and version 3 removes a proven inherited prefix. Historical corrections, before/after values and the correction permit commit together. Exact checkpoint replays cannot restore a corrected prefix. Reverted records and conflicting payloads are protected. Missing rollouts retain previously confirmed facts.
+
+### Mixed Codex counters (parser version 4)
+
+Within a rollout, keep each distinct standalone `last_token_usage` at its
+original timestamp. A trailing call counts immediately. A later cumulative
+snapshot can account for the same call. Subtract the intervening calls from
+its delta only when the observation order, timestamps, identities and every
+counter agree. For example, a cumulative 100, standalone 20 and cumulative
+120 yield 120 across two requests. A closing 145 contributes the remaining
+25 at its own timestamp. A fully covered snapshot keeps its ledger identity
+and contributes neither tokens nor a request.
+
+Distinct request IDs or turn boundaries preserve equal-sized calls. IDs are
+used in memory only. An identical unkeyed repeat at a different timestamp
+needs a confirming counter. An explicit zero establishes a new origin.
+A smaller nonzero snapshot alone cannot prove a reset. Conflicting evidence,
+including incompatible component counts or historical payloads, leaves the
+unproven reduction unapplied. The local report carries
+`codex: MIXED_COUNTERS_UNRESOLVED` and publication pauses. A missing file
+does not clear this flag. Restore the complete rollout and run
+`wheretoken scan` to verify it again. If the evidence is gone, the ledger
+alone cannot reconstruct hidden calls or determine where a counter reset.
+
+On the first normal scan with version 4, live pre-upgrade index entries
+are reparsed even when the file is unchanged. Deleted legacy checkpoints
+with a recognizable mixed transition retain their prior counts pending
+verification. Legacy numeric request keys retain their old sequence.
+Newly recognized calls that had no old key use a separate `v4-` suffix.
+The ledger compares the closing fact, baseline and retained calls with
+the replay before recording a `codex-mixed-overlap` revision. The revision,
+replacement and local correction allowance commit together. A fresh import
+of already corrected data and a repeated scan grant no extra allowance.
+
+The internal Go API `Ledger.Revert(factID, reason)` can restore the prior
+payload of the latest correction while its version and hash still match.
+It writes a compensating revision, adjusts the local allowance and prevents
+automatic reapplication. Repeating the same revert makes no further change.
+The API acts on one local ledger fact. It cannot restore source files,
+undo an initial insertion with no revision or change an already published
+remote snapshot. Rebuilding the index keeps this local revision history.

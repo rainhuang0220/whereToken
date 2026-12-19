@@ -54,7 +54,7 @@ func Reconcile(rows []event.UsageEvent) {
 	for i := range rows {
 		e := &rows[i]
 		p := e.Codex
-		if e.Source != "codex" || p == nil || !p.Inclusive {
+		if e.Source != "codex" || p == nil || !p.Inclusive || p.Mixed > 0 {
 			continue
 		}
 		// Never mutate the proof shared with the per-file checkpoint.

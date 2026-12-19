@@ -72,7 +72,7 @@ type Breakdown struct {
 
 type fact struct {
 	// Used on insertion only. Existing facts advance via versioned revisions.
-	inclusiveCodex                     bool
+	inclusiveCodex, mixedCodex         bool
 	grokCalls                          int64
 	ID, Source, SessionID, RequestKey  string
 	Model, Vendor, Quality, Derivation string
@@ -253,6 +253,12 @@ AND ((OLD.parser_version=2 AND OLD.ts=NEW.ts AND OLD.model=NEW.model
      AND ((prev_parser_version=1 AND prev_output=NEW.output+NEW.reasoning)
        OR (prev_parser_version=2 AND NEW.output=prev_output+prev_reasoning))))))
 BEGIN SELECT RAISE(IGNORE); END;
+-- Protect versioned mixed-counter corrections against stale max-upserts
+-- from cache replay or an older binary. A revert changes the version.
+CREATE TRIGGER IF NOT EXISTS codex_mixed_v4_guard BEFORE UPDATE ON facts
+WHEN OLD.source='codex' AND OLD.parser_version=4 AND NEW.parser_version=4
+BEGIN SELECT RAISE(IGNORE); END;
+CREATE TABLE IF NOT EXISTS codex_mixed_pending(session_id TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS api_observations (
   source TEXT NOT NULL,
   payload_hash TEXT NOT NULL,
@@ -351,6 +357,9 @@ func (l *Ledger) Import(events []event.UsageEvent, gaps int) error {
 		return err
 	}
 	if _, err := tx.Exec(`INSERT OR REPLACE INTO meta(key,value) VALUES('import_unkeyed',?)`, fmt.Sprintf("%d", unkeyed)); err != nil {
+		return err
+	}
+	if err := migrateCodexIndex(tx, events); err != nil {
 		return err
 	}
 	if l.beforeImportCommit != nil {
@@ -455,7 +464,7 @@ func (l *Ledger) NoteComplete(events []event.UsageEvent) error {
 	present := map[string]struct{}{}
 	sessions := map[sess]struct{}{}
 	for _, e := range events {
-		if e.Derivation == event.DeriveProviderAPI || e.SkipRequest || e.Source == "" || e.SessionID == "" {
+		if e.Derivation == event.DeriveProviderAPI || e.SkipRequest && !codexReplay(e) || e.Source == "" || e.SessionID == "" {
 			continue
 		}
 		sessions[sess{e.Source, e.SessionID}] = struct{}{}
@@ -568,7 +577,7 @@ func (l *Ledger) Unseen(emitted []event.UsageEvent) ([]event.UsageEvent, error) 
 			return nil, err
 		}
 		f.Skip = skip != 0
-		if _, ok := omitted[f.ID]; ok {
+		if _, ok := omitted[f.ID]; ok || f.Derivation == event.CodexReplay {
 			continue
 		}
 		if _, ok := api[f.Source]; ok {
@@ -721,7 +730,7 @@ func (l *Ledger) Status() (Status, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	var st Status
-	err := l.db.QueryRow(`SELECT COUNT(*), COALESCE(SUM(miss+cache_read+cache_create+output),0) FROM facts WHERE id NOT IN (SELECT id FROM omissions)`).Scan(&st.Facts, &st.Tokens)
+	err := l.db.QueryRow(`SELECT COUNT(*), COALESCE(SUM(miss+cache_read+cache_create+output),0) FROM facts WHERE derivation<>? AND id NOT IN (SELECT id FROM omissions)`, event.CodexReplay).Scan(&st.Facts, &st.Tokens)
 	if err != nil {
 		return Status{}, err
 	}
@@ -738,7 +747,7 @@ func (l *Ledger) Status() (Status, error) {
 func (l *Ledger) Breakdown() (Breakdown, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	rows, err := l.db.Query(`SELECT source, ts, miss, cache_read, cache_create, output FROM facts WHERE id NOT IN (SELECT id FROM omissions)`)
+	rows, err := l.db.Query(`SELECT source, ts, miss, cache_read, cache_create, output FROM facts WHERE derivation<>? AND id NOT IN (SELECT id FROM omissions)`, event.CodexReplay)
 	if err != nil {
 		return Breakdown{}, err
 	}
@@ -839,7 +848,7 @@ func reduce(events []event.UsageEvent) (map[string]fact, int) {
 	out := map[string]fact{}
 	unkeyed := 0
 	for _, e := range events {
-		if e.Miss == 0 && e.CacheRead == 0 && e.CacheCreate == 0 && e.Output == 0 && e.Reasoning == 0 {
+		if e.Miss == 0 && e.CacheRead == 0 && e.CacheCreate == 0 && e.Output == 0 && e.Reasoning == 0 && !codexReplay(e) {
 			continue
 		}
 		id, ok := Key(e)
@@ -861,13 +870,14 @@ func factFrom(e event.UsageEvent, id string) fact {
 	f := fact{
 		ID: id, Source: source, SessionID: session, RequestKey: req,
 		grokCalls:      e.GrokCalls,
+		mixedCodex:     source == "codex" && e.Codex != nil && e.Codex.Mixed > 0,
 		inclusiveCodex: source == "codex" && e.Codex != nil && e.Codex.Inclusive && e.Output == e.Codex.Delta.OutputTokens,
 		Model:          e.Model, Vendor: e.Vendor,
 		TS:   e.Timestamp.UnixNano(),
 		Miss: e.Miss, CacheRead: e.CacheRead, CacheCreate: e.CacheCreate,
 		Output: e.Output, Reasoning: e.Reasoning,
 		Quality: string(e.Quality), Derivation: e.Derivation,
-		Skip: e.SkipRequest,
+		Skip: e.SkipRequest && !codexReplay(e),
 	}
 	f.Hash = hashFact(f)
 	return f
@@ -950,7 +960,9 @@ func upsertFact(tx *sql.Tx, f fact, origin string) error {
 		}
 	}
 	version := ParserVersion
-	if f.inclusiveCodex {
+	if f.mixedCodex {
+		version = event.CodexFormat
+	} else if f.inclusiveCodex {
 		version = 2
 	}
 	res, err := tx.Exec(`INSERT OR IGNORE INTO facts(
@@ -975,7 +987,7 @@ func upsertFact(tx *sql.Tx, f fact, origin string) error {
 	if err != nil || !ok {
 		return err
 	}
-	if cur.Derivation == grokReplay || !superset(f, cur) {
+	if f.mixedCodex || cur.Source == "codex" && ver == event.CodexFormat || cur.Derivation == grokReplay || !superset(f, cur) {
 		return nil
 	}
 	merged := maxFact(cur, f)

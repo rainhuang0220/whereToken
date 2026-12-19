@@ -503,6 +503,18 @@ func runWithProgress(home adapter.Home, adapters []adapter.Adapter, report func(
 			errs = append(errs, "grok: corrections unavailable")
 		}
 	}
+	var pending int
+	events, pending = codex.Visible(events)
+	if lg != nil {
+		if held, err := lg.CodexPending(); err != nil {
+			ledgerFailure()
+		} else if held {
+			pending++
+		}
+	}
+	if pending > 0 {
+		errs = append(errs, codex.MixedWarning)
+	}
 	if ledgerFailed {
 		return Failed("local ledger update failed")
 	}
@@ -699,6 +711,18 @@ func attachLedger(home adapter.Home, st *index.Store) *ledger.Ledger {
 		}
 	}
 	if st != nil {
+		versioned, err := lg.Meta(ledger.CodexIndexV4)
+		if err == nil && versioned == "" {
+			var cached []event.UsageEvent
+			cached, _, err = st.ExportUsage(codex.SkipCachedRollout(home))
+			if err == nil {
+				err = lg.MigrateCodexIndex(cached)
+			}
+		}
+		if err != nil {
+			_ = lg.Close()
+			return nil
+		}
 		st.SetFacts(lg)
 	}
 	return lg

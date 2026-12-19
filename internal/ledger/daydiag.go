@@ -5,6 +5,8 @@ import (
 	"errors"
 	"sort"
 	"time"
+
+	"github.com/rainhuang0220/whereToken/internal/event"
 )
 
 // DayFacts is measured local usage inside a half-open time span.
@@ -61,7 +63,7 @@ func (l *Ledger) DiagnoseSpan(start, end time.Time) ([]DayFacts, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	rows, err := l.db.Query(`SELECT source, COUNT(*), COALESCE(SUM(miss+cache_read+cache_create+output), 0)
-		FROM facts WHERE id NOT IN (SELECT id FROM omissions) AND derivation<>? AND ts >= ? AND ts < ? GROUP BY source ORDER BY source`, grokReplay, start.UTC().UnixNano(), end.UTC().UnixNano())
+		FROM facts WHERE id NOT IN (SELECT id FROM omissions) AND derivation NOT IN (?,?) AND ts >= ? AND ts < ? GROUP BY source ORDER BY source`, grokReplay, event.CodexReplay, start.UTC().UnixNano(), end.UTC().UnixNano())
 	if err != nil {
 		return nil, err
 	}
