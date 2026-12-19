@@ -2,6 +2,7 @@ package index
 
 import (
 	"bufio"
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -96,4 +97,30 @@ func dummyNL(n int) []byte {
 	out := make([]byte, n)
 	out[n-1] = '\n'
 	return out
+}
+
+// ResumeHeader reads the first record of a single-session transcript only
+// on an incremental parse. A SectionReader leaves the append offset intact,
+// including when a header-only checkpoint has no events to seed the parser.
+func ResumeHeader(f *os.File) ([]byte, error) {
+	offset, err := f.Seek(0, io.SeekCurrent)
+	if err != nil || offset == 0 {
+		return nil, PathFree(err)
+	}
+	r := bufio.NewReaderSize(io.NewSectionReader(f, 0, offset), 64*1024)
+	for {
+		line, complete, err := readCompleteLine(r)
+		if errors.Is(err, errSkipLine) {
+			continue
+		}
+		if err != nil && err != io.EOF {
+			return nil, PathFree(err)
+		}
+		if !complete {
+			return nil, nil
+		}
+		if len(bytes.TrimSpace(line)) > 0 {
+			return line, nil
+		}
+	}
 }

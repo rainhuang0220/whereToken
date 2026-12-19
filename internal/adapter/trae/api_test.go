@@ -473,3 +473,12 @@ func TestAllowedURLRejectsLookalikeHost(t *testing.T) {
 		t.Fatal("suffix host must not match")
 	}
 }
+
+func TestExtraInfoAliasCountsOnce(t *testing.T) {
+	for _, key := range []string{"extraInfo", "extra_info", "usage"} {
+		evs := parseSessionUsage([]byte(fmt.Sprintf(`{"session_id":"s","%s":{"input_token":12}}`, key)), "")
+		if len(evs) != 1 || evs[0].Miss != 12 || evs[0].SessionID != "s" {
+			t.Fatalf("%s: %+v", key, evs)
+		}
+	}
+}

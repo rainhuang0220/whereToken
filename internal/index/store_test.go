@@ -547,3 +547,28 @@ func TestFullOpenErrorIsPathFree(t *testing.T) {
 		t.Fatalf("errno must survive PathFree: %v", err)
 	}
 }
+
+func TestReplayWALActive(t *testing.T) {
+	for _, source := range []string{"minimax", "zcode", "cursor", "kilo", "opencode"} {
+		t.Run(source, func(t *testing.T) {
+			d := t.TempDir()
+			s, err := Open(filepath.Join(d, "idx.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			path := filepath.Join(d, "data.db")
+			for _, name := range []string{path, path + "-wal"} {
+				if err := os.WriteFile(name, []byte("1"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for i := int64(1); i <= 2; i++ {
+				evs, _, mode, err := s.LoadOrReplay(source, path, fixed([]event.UsageEvent{{Miss: i}}))
+				if err != nil || mode != ModeFull || len(evs) != 1 || evs[0].Miss != i {
+					t.Fatalf("mode=%s err=%v events=%+v", mode, err, evs)
+				}
+			}
+		})
+	}
+}

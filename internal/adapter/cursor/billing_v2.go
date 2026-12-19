@@ -136,7 +136,7 @@ func (a Adapter) fetchBillingWindowForTeam(token string, w usageSpan, teamID int
 		if after == "" {
 			// A full page with no cursor is not proof the window ended. Committing
 			// it would mark the other days covered, including a false zero.
-			if len(part) >= billingV2PageSize {
+			if raw >= billingV2PageSize {
 				return filteredFetch{}, fmt.Errorf("%w [reason=billing_cursor_missing]", errPaginationIncomplete)
 			}
 			// The new API offers no declared total. -1 records "not provided",

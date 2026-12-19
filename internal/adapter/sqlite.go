@@ -24,14 +24,8 @@ func SQLiteURI(path, query string) string {
 }
 
 func OpenRO(path string) (*sql.DB, error) {
-	db, err := sql.Open("sqlite", SQLiteURI(path, "mode=ro&immutable=1"))
-	if err == nil {
-		if pingErr := db.Ping(); pingErr == nil {
-			return db, nil
-		}
-		db.Close()
-	}
-	db, err = sql.Open("sqlite", SQLiteURI(path, "mode=ro"))
+	// immutable=1 bypasses the active WAL, hiding committed usage.
+	db, err := sql.Open("sqlite", SQLiteURI(path, "mode=ro&_pragma=busy_timeout(2000)"))
 	if err != nil {
 		return nil, err
 	}

@@ -466,3 +466,32 @@ func TestTrajectoryMalformedDoesNotDropLaterRows(t *testing.T) {
 		t.Fatalf("%+v", evs)
 	}
 }
+
+func TestAppendRetainsSessionHeader(t *testing.T) {
+	d := t.TempDir()
+	st, err := index.Open(filepath.Join(d, "idx.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	defer index.Use(st)()
+	p := filepath.Join(d, "session-other.jsonl")
+	for i, body := range []string{`{"type":"session","id":"header","cwd":"test"}
+`, `{"type":"session","id":"header","cwd":"test"}
+{"type":"message","message":{"role":"user"}}
+{"type":"message","message":{"role":"assistant","responseId":"r","usage":{"input":1}}}
+`} {
+		if err := os.WriteFile(p, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		var evs []event.UsageEvent
+		var turns []event.TurnEvent
+		err := parseSession(p, adapter.SourceRoot{}, func(e event.UsageEvent) { evs = append(evs, e) }, func(e event.TurnEvent) { turns = append(turns, e) })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(evs) != i || len(turns) != i || i == 1 && (evs[0].SessionID != "header" || turns[0].SessionID != "header" || evs[0].Workspace != "test" || turns[0].Workspace != "test") {
+			t.Fatalf("events=%+v turns=%+v", evs, turns)
+		}
+	}
+}

@@ -60,3 +60,27 @@ func TestOpenROReadsExistingFile(t *testing.T) {
 		t.Fatalf("count=%d", n)
 	}
 }
+
+func TestOpenROSeesCommittedWAL(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.vscdb")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE t(id INTEGER); PRAGMA wal_checkpoint(TRUNCATE); INSERT INTO t VALUES(1)"); err != nil {
+		t.Fatal(err)
+	}
+	ro, err := OpenRO(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ro.Close()
+	var n int
+	if err := ro.QueryRow("SELECT COUNT(*) FROM t").Scan(&n); err != nil || n != 1 {
+		t.Fatalf("count=%d err=%v", n, err)
+	}
+	if _, err := ro.Exec("DELETE FROM t"); err == nil {
+		t.Fatal("writable")
+	}
+}

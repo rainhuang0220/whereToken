@@ -19,8 +19,8 @@
 //	blobs       gob-encoded normalized events and turns
 //
 // Wipe (wheretoken rebuild) deletes this cache database only. Confirmed usage
-// lives in the durable ledger, which is a different file. A schema mismatch
-// also drops the cache, not the ledger.
+// lives in the durable ledger, which is a different file. Only recognized prior
+// cache schemas can be migrated.
 package index
 
 import (
@@ -69,14 +69,26 @@ type fileRow struct {
 
 func Open(path string) (*Store, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return nil, err
+		return nil, PathFree(err)
+	}
+	info, err := os.Stat(path)
+	create := os.IsNotExist(err)
+	if create {
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			return nil, errUnsafe
+		}
+		if err := noSidecars(path); err != nil {
+			return nil, err
+		}
+	} else if err != nil || !info.Mode().IsRegular() || checkIndexSidecars(path) != nil {
+		return nil, errUnsafe
 	}
 	db, err := sql.Open("sqlite", adapter.SQLiteURI(path, "mode=rwc"))
 	if err != nil {
 		return nil, err
 	}
 	s := &Store{db: db}
-	if err := s.migrate(); err != nil {
+	if err := s.migrate(create); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -91,7 +103,16 @@ func OpenReadOnly(path string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := db.Ping(); err != nil {
+	tx, err := db.Begin()
+	if err == nil {
+		var version string
+		version, err = identify(tx, false)
+		_ = tx.Rollback()
+		if version != fmt.Sprint(schemaVersion) {
+			err = errUnsafe
+		}
+	}
+	if err != nil {
 		_ = db.Close()
 		return nil, err
 	}
@@ -99,13 +120,39 @@ func OpenReadOnly(path string) (*Store, error) {
 }
 
 // Wipe deletes the index database so the next scan rebuilds from agent data.
-func Wipe(path string) error {
-	for _, p := range []string{path, path + "-wal", path + "-shm"} {
-		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+func Wipe(path string) error { return WipeAfter(path, nil) }
+
+// WipeAfter calls preserve on the validated, read-only index before removal.
+// The caller holds the scan lock. A failed preservation leaves the old file.
+func WipeAfter(path string, preserve func(*Store) error) error {
+	if err := noSidecars(path); err != nil {
+		return err
+	}
+	before, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil || !before.Mode().IsRegular() {
+		return errUnsafe
+	}
+	st, err := OpenReadOnly(path)
+	if err != nil {
+		return errUnsafe
+	}
+	if preserve != nil {
+		if err := preserve(st); err != nil {
+			_ = st.Close()
 			return err
 		}
 	}
-	return nil
+	if err := st.Close(); err != nil {
+		return errUnsafe
+	}
+	after, err := os.Lstat(path)
+	if err != nil || !os.SameFile(before, after) || noSidecars(path) != nil {
+		return errUnsafe
+	}
+	return PathFree(os.Remove(path))
 }
 
 func PathFor(home adapter.Home) string {
@@ -122,34 +169,34 @@ func (s *Store) Close() error {
 	return s.db.Close()
 }
 
-func (s *Store) migrate() error {
-	var got string
-	err := s.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&got)
-	if err == nil && got != "" && got != fmt.Sprintf("%d", schemaVersion) {
-		if _, err := s.db.Exec(`DROP TABLE IF EXISTS blobs; DROP TABLE IF EXISTS files; DROP TABLE IF EXISTS meta;`); err != nil {
-			return err
-		}
-	}
-	_, err = s.db.Exec(`
-CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS files (
-  path TEXT PRIMARY KEY,
-  size INTEGER NOT NULL,
-  mtime INTEGER NOT NULL,
-  inode INTEGER NOT NULL,
-  offset INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS blobs (
-  path TEXT PRIMARY KEY,
-  events BLOB NOT NULL,
-  turns BLOB NOT NULL
-);
-`)
+func (s *Store) migrate(create bool) error {
+	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
-	_, err = s.db.Exec(`INSERT OR REPLACE INTO meta(key,value) VALUES('schema', ?)`, fmt.Sprintf("%d", schemaVersion))
-	return err
+	defer tx.Rollback()
+	got, err := identify(tx, create)
+	if err != nil {
+		return err
+	}
+	if got == "" {
+		if _, err := tx.Exec(schemaSQL); err != nil {
+			return err
+		}
+	} else if got == "1" {
+		if _, err := tx.Exec("DELETE FROM blobs; DELETE FROM files"); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec("INSERT OR IGNORE INTO meta(key,value) VALUES('kind','wheretoken-index')"); err != nil {
+		return err
+	}
+	if got != fmt.Sprint(schemaVersion) {
+		if _, err := tx.Exec("INSERT OR REPLACE INTO meta(key,value) VALUES('schema',?)", fmt.Sprint(schemaVersion)); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // LoadOrParse replays cached events when the file is unchanged, parses only
@@ -183,7 +230,7 @@ func (s *Store) load(source, path string, parse ParseFunc, incremental bool) ([]
 	mode := decide(prev, ok, cur)
 	// WAL writes can change message rows without touching the main file.
 	// Re-read active databases, including when WAL size is reused.
-	if source == "opencode" || source == "kilo" && strings.HasSuffix(path, ".db") {
+	if !incremental && (source == "opencode" || source == "minimax" || source == "cursor" || source == "zcode" || source == "kilo" && strings.HasSuffix(path, ".db")) {
 		if wal, err := os.Stat(path + "-wal"); err == nil && wal.Size() > 0 || err != nil && !os.IsNotExist(err) {
 			mode = ModeFull
 		}
@@ -256,7 +303,7 @@ func (s *Store) full(source, path string, cur fileRow, parse ParseFunc, replay b
 	evs, turns, consumed, err := parse(f)
 	f.Close()
 	if err != nil {
-		if replay && (source == "opencode" || source == "kilo") {
+		if replay && (source == "opencode" || source == "kilo" || source == "cline" || source == "roo") {
 			if cached, ct, readErr := s.getBlobs(path); readErr == nil && (len(cached) > 0 || len(ct) > 0) {
 				return cached, ct, ModeFull, err
 			}
@@ -378,7 +425,7 @@ func (s *Store) BackupTo(dest string) error {
 func (s *Store) ExportCached(skip func(string) bool) ([]event.UsageEvent, []event.TurnEvent, int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rows, err := s.db.Query(`SELECT path, events, turns FROM blobs`)
+	rows, err := s.db.Query(`SELECT path, events, turns FROM blobs ORDER BY rowid DESC`)
 	if err != nil {
 		return nil, nil, 0, err
 	}
@@ -386,6 +433,7 @@ func (s *Store) ExportCached(skip func(string) bool) ([]event.UsageEvent, []even
 	var events []event.UsageEvent
 	var turns []event.TurnEvent
 	gaps := 0
+	seen := rolloutCheckpoints{}
 	for rows.Next() {
 		var path string
 		var eb, tb []byte
@@ -400,6 +448,9 @@ func (s *Store) ExportCached(skip func(string) bool) ([]event.UsageEvent, []even
 			gaps++
 			continue
 		}
+		if seen.superseded(path, evs, ts) {
+			continue
+		}
 		events = append(events, evs...)
 		turns = append(turns, ts...)
 	}
@@ -412,13 +463,14 @@ func (s *Store) ExportCached(skip func(string) bool) ([]event.UsageEvent, []even
 func (s *Store) ExportUsage(skip func(string) bool) ([]event.UsageEvent, int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rows, err := s.db.Query(`SELECT path, events FROM blobs`)
+	rows, err := s.db.Query(`SELECT path, events FROM blobs ORDER BY rowid DESC`)
 	if err != nil {
 		return nil, 0, err
 	}
 	defer rows.Close()
 	var out []event.UsageEvent
 	gaps := 0
+	seen := rolloutCheckpoints{}
 	for rows.Next() {
 		var path string
 		var evB []byte
@@ -435,6 +487,9 @@ func (s *Store) ExportUsage(skip func(string) bool) ([]event.UsageEvent, int, er
 		var evs []event.UsageEvent
 		if err := gob.NewDecoder(bytes.NewReader(evB)).Decode(&evs); err != nil {
 			gaps++
+			continue
+		}
+		if seen.superseded(path, evs, nil) {
 			continue
 		}
 		out = append(out, evs...)

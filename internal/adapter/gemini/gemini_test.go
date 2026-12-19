@@ -9,6 +9,7 @@ import (
 	"github.com/rainhuang0220/whereToken/internal/adapter"
 	"github.com/rainhuang0220/whereToken/internal/adapter/testhome"
 	"github.com/rainhuang0220/whereToken/internal/event"
+	"github.com/rainhuang0220/whereToken/internal/index"
 )
 
 const secret = "sk-leak-fixture-SECRETVALUE99"
@@ -128,5 +129,34 @@ func TestConfigDirWithoutChatsIsNotUsage(t *testing.T) {
 		t.Fatal("no events from empty gemini home")
 	}, func(event.TurnEvent) {}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestAppendRetainsSessionHeader(t *testing.T) {
+	d := t.TempDir()
+	st, err := index.Open(filepath.Join(d, "idx.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	defer index.Use(st)()
+	p := filepath.Join(d, "session-other.jsonl")
+	for i, body := range []string{`{"sessionId":"header"}
+`, `{"sessionId":"header"}
+{"type":"user"}
+{"type":"gemini","id":"r","tokens":{"input":1}}
+`} {
+		if err := os.WriteFile(p, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		var evs []event.UsageEvent
+		var turns []event.TurnEvent
+		err := parseSession(p, adapter.SourceRoot{}, func(e event.UsageEvent) { evs = append(evs, e) }, func(e event.TurnEvent) { turns = append(turns, e) })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(evs) != i || len(turns) != i || i == 1 && (evs[0].SessionID != "header" || turns[0].SessionID != "header") {
+			t.Fatalf("events=%+v turns=%+v", evs, turns)
+		}
 	}
 }

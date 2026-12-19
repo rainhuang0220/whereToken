@@ -138,7 +138,7 @@ func walkUsage(v any, sourceRoot string, out *[]event.UsageEvent, seq *int) {
 			*out = append(*out, ev)
 		}
 		for k, child := range x {
-			if k == "user_usage_group_by_session" || k == "data" || k == "extra_info" || k == "usage" {
+			if k == "user_usage_group_by_session" || k == "data" || k == "extra_info" || k == "extraInfo" || k == "usage" {
 				continue
 			}
 			if _, isMap := child.(map[string]any); isMap {

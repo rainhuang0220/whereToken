@@ -97,3 +97,62 @@ func TestDiagnoseDayDoesNotTreatAHoleAsZero(t *testing.T) {
 		t.Fatalf("labels %v", got)
 	}
 }
+
+func TestDiagnoseDayUsesEffectiveChainAndAttribution(t *testing.T) {
+	lg := openTest(t)
+	at := time.Date(2026, 1, 4, 0, 0, 0, 0, time.UTC)
+	if err := lg.SaveObservation("cursor", "api", "window", at, []event.UsageEvent{apiEvent(2, 20)}); err != nil {
+		t.Fatal(err)
+	}
+	first := apiEvent(1, 10)
+	first.Model = ""
+	if err := lg.SaveObservation("cursor", "verified_snapshot", "retained", at.Add(time.Minute), []event.UsageEvent{first, apiEvent(3, 10)}); err != nil {
+		t.Fatal(err)
+	}
+	absent, err := lg.DiagnoseDay("2026-01-02")
+	if err != nil || len(absent.APIDays) != 0 || len(absent.Splits) != 0 {
+		t.Errorf("superseded day still visible: %+v err=%v", absent, err)
+	}
+	detail := apiEvent(1, 7)
+	detail.Model = "measured"
+	detail.Provenance = "cursor_filtered_usage_grokbot"
+	if _, err := lg.BackfillAttribution("cursor", []event.UsageEvent{detail}); err != nil {
+		t.Fatal(err)
+	}
+	diag, err := lg.DiagnoseDay("2026-01-01")
+	if err != nil || len(diag.APIDays) != 1 || diag.APIDays[0].Tokens != 10 {
+		t.Fatalf("%+v %v", diag, err)
+	}
+	got := map[string]int64{}
+	for _, split := range diag.Splits {
+		got[split.Name] = split.Tokens
+	}
+	if got["measured"] != 7 || got["cursor_filtered_usage_grokbot"] != 7 || got["history_unallocated"] != 3 {
+		t.Errorf("overlay lost: %v", got)
+	}
+}
+
+func TestDiagnosisExcludesOmittedFacts(t *testing.T) {
+	lg := openTest(t)
+	a := event.UsageEvent{Source: "grok", SessionID: "s", RequestID: "a", Miss: 5, Timestamp: time.Date(2026, 1, 2, 1, 0, 0, 0, time.UTC)}
+	b := a
+	b.RequestID = "b"
+	b.Timestamp = b.Timestamp.Add(time.Hour)
+	if err := lg.CommitUsage([]event.UsageEvent{a, b}); err != nil {
+		t.Fatal(err)
+	}
+	if err := lg.NoteComplete([]event.UsageEvent{a}); err != nil {
+		t.Fatal(err)
+	}
+	diag, err := lg.DiagnoseDay("2026-01-02")
+	if err != nil || len(diag.Facts) != 1 || diag.Facts[0].Tokens != 5 {
+		t.Errorf("day=%+v err=%v", diag, err)
+	}
+	facts, err := lg.DiagnoseSpan(a.Timestamp, b.Timestamp.Add(time.Second))
+	if err != nil || len(facts) != 1 || facts[0].Tokens != 5 {
+		t.Errorf("span=%+v err=%v", facts, err)
+	}
+	if latest, err := lg.LatestGrokCLI(); err != nil || !latest.Equal(a.Timestamp) {
+		t.Errorf("latest=%v err=%v", latest, err)
+	}
+}
