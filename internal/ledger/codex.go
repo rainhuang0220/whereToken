@@ -115,7 +115,7 @@ func (l *Ledger) ReconcileCodex(events []event.UsageEvent, apply bool) error {
 		}
 	}
 	if apply {
-		if err := recordMixedPending(tx, events); err != nil {
+		if err := recordMixedPending(tx, events, true); err != nil {
 			return err
 		}
 	}
@@ -197,7 +197,7 @@ func correctMixed(tx *sql.Tx, cur fact, ver int, rows []event.UsageEvent, i int)
 
 // A missing source must not silently clear an unresolved observation.
 // Only a new checkpoint for that session can resolve the flag.
-func recordMixedPending(tx *sql.Tx, rows []event.UsageEvent) error {
+func recordMixedPending(tx *sql.Tx, rows []event.UsageEvent, verified bool) error {
 	observed := map[string]bool{}
 	for _, e := range rows {
 		if e.Source == "codex" && e.Codex != nil && (e.Codex.Format >= event.CodexFormat || e.Codex.Unresolved) {
@@ -218,7 +218,7 @@ func recordMixedPending(tx *sql.Tx, rows []event.UsageEvent) error {
 			pending.Close()
 			return err
 		}
-		if bad, ok := observed[id]; ok && !bad {
+		if bad, ok := observed[id]; verified && ok && !bad {
 			resolved = append(resolved, id)
 		}
 		delete(observed, id)
@@ -234,12 +234,17 @@ func recordMixedPending(tx *sql.Tx, rows []event.UsageEvent) error {
 	}
 	for id, bad := range observed {
 		if bad {
-			if _, err := tx.Exec("INSERT OR IGNORE INTO codex_mixed_pending VALUES(?)", id); err != nil {
+			if err := holdCodex(tx, id); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+func holdCodex(tx *sql.Tx, id string) error {
+	_, err := tx.Exec("INSERT OR IGNORE INTO codex_mixed_pending VALUES(?)", id)
+	return err
 }
 
 func (l *Ledger) CodexPending() (bool, error) {
@@ -273,7 +278,7 @@ const CodexIndexV4 = "codex_index_v4"
 
 func migrateCodexIndex(tx *sql.Tx, events []event.UsageEvent) error {
 	codex.MarkLegacyMixed(events)
-	if err := recordMixedPending(tx, events); err != nil {
+	if err := recordMixedPending(tx, events, false); err != nil {
 		return err
 	}
 	_, err := tx.Exec("INSERT OR REPLACE INTO meta(key,value) VALUES(?, '1')", CodexIndexV4)

@@ -282,3 +282,111 @@ func TestMixedConflictInRetainedCallPreservesLedger(t *testing.T) {
 		}
 	}
 }
+
+func TestMixedInterruptedCheckpointCannotLoseWarning(t *testing.T) {
+	h, path, p, old := mixedFixture(t, 120)
+	lg, err := ledger.Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lg.Import(nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := lg.CommitUsage(old); err != nil {
+		t.Fatal(err)
+	}
+	var fresh []event.UsageEvent
+	if err := (codex.Adapter{}).Parse(adapter.SourceRoot{ID: "codex", Path: h.DotDir("codex")}, func(e event.UsageEvent) { fresh = append(fresh, e) }, func(event.TurnEvent) {}); err != nil {
+		t.Fatal(err)
+	}
+	st, err := index.Open(index.PathFor(h))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.SetFacts(lg)
+	if _, _, _, err := st.LoadOrReplay("codex", path, func(*os.File) ([]event.UsageEvent, []event.TurnEvent, int64, error) {
+		return fresh, nil, 0, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	lg.Close() // stop before batch reconciliation
+	original, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := ResetIndex(h); err != nil {
+		t.Fatal(err)
+	}
+	r := Run(h, []adapter.Adapter{codex.Adapter{}})
+	if r.Summary.All.Total() != 145 || !strings.Contains(strings.Join(r.Errors, " "), codex.MixedWarning) {
+		t.Fatalf("interrupted migration total=%d errors=%v", r.Summary.All.Total(), r.Errors)
+	}
+	if err := os.WriteFile(path, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		r = Run(h, []adapter.Adapter{codex.Adapter{}})
+		if r.Summary.All.Total() != 125 || len(r.Errors) != 0 {
+			t.Fatal(r.Summary.All.Total(), r.Errors)
+		}
+	}
+}
+
+func TestMixedCodexConservesReasoningAcrossParserVersions(t *testing.T) {
+	for _, version := range []int{1, 2} {
+		t.Run(fmt.Sprint(version), func(t *testing.T) {
+			h, path, p, old := mixedFixture(t, 120)
+			var body strings.Builder
+			for i, kind := range []string{"total", "last", "total", "total"} {
+				input := []int64{100, 20, 120, 125}[i]
+				output := []int64{5, 3, 8, 9}[i]
+				reason := []int64{2, 2, 4, 4}[i]
+				fmt.Fprintf(&body, `{"timestamp":"2026-11-01T20:0%d:00Z","type":"event_msg","payload":{"type":"token_count","info":{"%s_token_usage":{"input_tokens":%d,"output_tokens":%d,"reasoning_output_tokens":%d,"total_tokens":%d}}}}`+"\n", i, kind, input, output, reason, input+output)
+				e := &old[i]
+				e.Output = []int64{5, 3, 3, 1}[i]
+				e.Reasoning = []int64{2, 2, 2, 0}[i]
+				if version == 1 {
+					e.Output += e.Reasoning
+					e.Codex = nil
+				} else {
+					e.Codex.Inclusive = true
+					e.Codex.Delta.OutputTokens = e.Output
+					e.Codex.Delta.ReasoningOutputTokens = e.Reasoning
+					e.Codex.Delta.TotalTokens = e.Miss + e.Output
+				}
+			}
+			if err := os.WriteFile(path, []byte(body.String()), 0600); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				lg, err := ledger.Open(p)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := lg.CommitUsage(old); err != nil {
+					t.Fatal(err)
+				}
+				lg.Close()
+				got := Run(h, []adapter.Adapter{codex.Adapter{}})
+				if got.Summary.All.Total() != 134 || got.Summary.All.Requests != 3 || len(got.Errors) != 0 {
+					t.Fatalf("total=%d requests=%d err=%v", got.Summary.All.Total(), got.Summary.All.Requests, got.Errors)
+				}
+			}
+			lg, err := ledger.OpenReadOnly(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer lg.Close()
+			if status, err := lg.Status(); err != nil || status.Tokens != 134 || status.Revisions != map[int]int{1: 3, 2: 1}[version] {
+				t.Fatal(status, err)
+			}
+			if _, drop, ok, err := lg.CorrectionPermit(); err != nil || !ok || drop != map[int]int64{1: 29, 2: 23}[version] {
+				t.Fatal(drop, ok, err)
+			}
+		})
+	}
+}

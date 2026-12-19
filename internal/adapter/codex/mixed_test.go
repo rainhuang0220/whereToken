@@ -50,6 +50,9 @@ func TestMixedCounters(t *testing.T) {
 		{"interrupted", start + `{"timestamp":"2026-11-01T20:02`, 120, 2},
 		{"separate turns", last(0, 20) + `{"type":"response_item","payload":{"type":"message","role":"user"}}` + "\n" + last(2, 20), 40, 2},
 		{"reset", total(0, 100) + total(1, 0) + total(2, 15), 115, 2},
+		{"initial zero", total(0, 0) + last(1, 20) + total(2, 20), 20, 1},
+		{"reset with last", total(0, 100) + total(1, 0) + last(2, 20) + total(3, 20), 120, 2},
+		{"reset with last and residual", total(0, 100) + total(1, 0) + last(2, 20) + total(3, 45), 145, 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rows := parseMixed(t, tc.body)

@@ -85,7 +85,7 @@ func (s *rolloutState) count(path string, ts time.Time, p eventPayload, rows *[]
 				s.seenIDs[id] = *last
 			}
 		}
-		if n > 0 {
+		if n > 0 && !s.reset {
 			prev := (*rows)[n-1]
 			sameID := id != "" && id == s.lastID
 			if prev.Codex.Standalone && prev.Codex.Delta == event.CodexCounts(*last) && (sameID || id == "" && s.lastID == "" && s.turn == s.lastTurn) {
@@ -104,20 +104,20 @@ func (s *rolloutState) count(path string, ts time.Time, p eventPayload, rows *[]
 		ev.Unresolved = conflict || !coherent(ev.Delta)
 		*rows = append(*rows, newUsage(path, s.model, ts, key, tokenUsage{}, *last, ev))
 		s.lastID, s.lastTurn = id, s.turn
-		if !s.anchored {
+		if !s.anchored || s.reset {
 			// Retain the established last-only bootstrap. The first later total
 			// can confirm it but cannot prove an earlier pre-rollout prefix.
-			s.base, s.anchored = *last, true
+			s.base, s.anchored, s.reset = *last, true, false
 		} else {
 			s.pending++
 		}
 		return
 	}
 	cur := *total
-	if s.anchored && cur == (tokenUsage{}) && s.base != (tokenUsage{}) {
+	if cur == (tokenUsage{}) {
 		// A recorded zero is an explicit new counter origin. A smaller
 		// nonzero snapshot alone cannot distinguish a reset from stale data.
-		s.base, s.pending, s.reset = cur, 0, true
+		s.base, s.pending, s.reset, s.anchored = cur, 0, true, true
 		s.duplicates = nil
 		return
 	}
@@ -142,7 +142,7 @@ func (s *rolloutState) count(path string, ts time.Time, p eventPayload, rows *[]
 		s.duplicates = nil
 		ev.Mixed = s.pending
 		_, net, ok := MixedAmounts(*rows, n)
-		if !ok || s.reset || net.Derivation == event.CodexReplay && id != "" && s.lastID != "" && id != s.lastID {
+		if !ok || net.Derivation == event.CodexReplay && id != "" && s.lastID != "" && id != s.lastID {
 			ev.Mixed = 0
 			ev.Unresolved = true
 		} else {

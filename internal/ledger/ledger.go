@@ -72,15 +72,15 @@ type Breakdown struct {
 
 type fact struct {
 	// Used on insertion only. Existing facts advance via versioned revisions.
-	inclusiveCodex, mixedCodex         bool
-	grokCalls                          int64
-	ID, Source, SessionID, RequestKey  string
-	Model, Vendor, Quality, Derivation string
-	TS                                 int64
-	Miss, CacheRead, CacheCreate       int64
-	Output, Reasoning                  int64
-	Skip                               bool
-	Hash                               string
+	inclusiveCodex, mixedCodex, pendingCodex bool
+	grokCalls                                int64
+	ID, Source, SessionID, RequestKey        string
+	Model, Vendor, Quality, Derivation       string
+	TS                                       int64
+	Miss, CacheRead, CacheCreate             int64
+	Output, Reasoning                        int64
+	Skip                                     bool
+	Hash                                     string
 }
 
 // Ledger is one SQLite file. The scan cache is a different file.
@@ -870,6 +870,7 @@ func factFrom(e event.UsageEvent, id string) fact {
 	f := fact{
 		ID: id, Source: source, SessionID: session, RequestKey: req,
 		grokCalls:      e.GrokCalls,
+		pendingCodex:   source == "codex" && e.Codex != nil && e.Codex.Unresolved,
 		mixedCodex:     source == "codex" && e.Codex != nil && e.Codex.Mixed > 0,
 		inclusiveCodex: source == "codex" && e.Codex != nil && e.Codex.Inclusive && e.Output == e.Codex.Delta.OutputTokens,
 		Model:          e.Model, Vendor: e.Vendor,
@@ -959,6 +960,11 @@ func upsertFact(tx *sql.Tx, f fact, origin string) error {
 			return err
 		}
 	}
+	if f.pendingCodex {
+		if err := holdCodex(tx, f.SessionID); err != nil {
+			return err
+		}
+	}
 	version := ParserVersion
 	if f.mixedCodex {
 		version = event.CodexFormat
@@ -986,6 +992,12 @@ func upsertFact(tx *sql.Tx, f fact, origin string) error {
 	cur, ver, ok, err := loadFact(tx, f.ID)
 	if err != nil || !ok {
 		return err
+	}
+	// The index may commit and the process may stop before ReconcileCodex.
+	// Leave the previous amount in place and retain the warning even if
+	// both the rollout and the checkpoint disappear in that interval.
+	if f.mixedCodex && cur.Hash != f.Hash {
+		return holdCodex(tx, f.SessionID)
 	}
 	if f.mixedCodex || cur.Source == "codex" && ver == event.CodexFormat || cur.Derivation == grokReplay || !superset(f, cur) {
 		return nil
