@@ -1,0 +1,76 @@
+name: Verify published v0.7.27
+on:
+  push:
+    branches: [codex/release-0727-smoke]
+permissions:
+  contents: read
+jobs:
+  release:
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, shell: cmd }
+          - { os: windows-latest, shell: powershell }
+          - { os: ubuntu-24.04, shell: bash }
+          - { os: macos-latest, shell: bash }
+    name: Public install (${{ matrix.os }}, ${{ matrix.shell }})
+    runs-on: ${{ matrix.os }}
+    env:
+      WHERETOKEN_OFFLINE: '1'
+      WHERETOKEN_COMMUNITY: 'off'
+      WHERETOKEN_HOSTED_URL: 'http://127.0.0.1:1'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install, resolve and run in this CMD process
+        if: matrix.shell == 'cmd'
+        shell: cmd
+        run: |
+          set "WHERETOKEN_HOME=%RUNNER_TEMP%\fixture"
+          set "dst=%RUNNER_TEMP%\fixture\.kimi-code\sessions\x\s\agents\main"
+          mkdir "%dst%" || exit /b 1
+          copy testdata\adapters\kimi\session\agents\main\wire.jsonl "%dst%\wire.jsonl" || exit /b 1
+          call scripts\install.cmd
+          if errorlevel 1 exit /b 1
+          where wheretoken || exit /b 1
+          wheretoken --version | findstr /c:"wheretoken 0.7.27" || exit /b 1
+          wheretoken || exit /b 1
+          wheretoken --explain --json --quiet > "%RUNNER_TEMP%\usage.json" || exit /b 1
+          findstr /c:": 1185" "%RUNNER_TEMP%\usage.json" || exit /b 1
+          certutil -hashfile "%LOCALAPPDATA%\whereToken\bin\wheretoken.exe" SHA256 | findstr /i "8ae48f5f9aa9128305b6a2e18accf991715e6af7c7cb8ebac26c64d2d20246ed" || exit /b 1
+      - name: Install, resolve and run in this Windows PowerShell process
+        if: matrix.shell == 'powershell'
+        shell: powershell
+        run: |
+          $env:WHERETOKEN_HOME = Join-Path $env:RUNNER_TEMP 'fixture'
+          $dst = Join-Path $env:WHERETOKEN_HOME '.kimi-code\sessions\x\s\agents\main'
+          New-Item -ItemType Directory -Path $dst -Force | Out-Null
+          Copy-Item testdata\adapters\kimi\session\agents\main\wire.jsonl $dst
+          & .\scripts\install.ps1
+          $exe = (Get-Command wheretoken -CommandType Application).Source
+          Write-Output $exe
+          if ((Get-FileHash $exe -Algorithm SHA256).Hash -ne '8ae48f5f9aa9128305b6a2e18accf991715e6af7c7cb8ebac26c64d2d20246ed') { throw 'binary differs' }
+          if ((wheretoken --version) -ne 'wheretoken 0.7.27') { throw 'wrong version' }
+          wheretoken
+          if ($LASTEXITCODE) { throw 'report' }
+          $result = wheretoken --explain --quiet --json | ConvertFrom-Json
+          if ($LASTEXITCODE -or $result.total -ne 1185) { throw 'fixture' }
+          Write-Output "released binary total=$($result.total)"
+      - name: Install, resolve and run in this Bash process
+        if: matrix.shell == 'bash'
+        shell: bash
+        run: |
+          set -euo pipefail
+          export WHERETOKEN_HOME="$RUNNER_TEMP/fixture"
+          dst="$WHERETOKEN_HOME/.kimi-code/sessions/x/s/agents/main"
+          mkdir -p "$dst" "$HOME/.local/bin"
+          export PATH="$HOME/.local/bin:$PATH"
+          cp testdata/adapters/kimi/session/agents/main/wire.jsonl "$dst/"
+          bash scripts/install.sh
+          command -v wheretoken
+          test "$(wheretoken --version)" = 'wheretoken 0.7.27'
+          wheretoken
+          wheretoken --explain --json --quiet | grep -F '"total": 1185'
