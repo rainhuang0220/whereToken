@@ -72,13 +72,14 @@ jobs:
 
       - name: Web tests
         working-directory: web
-        run: npm ci && npm test
+        run: npm ci && npm run typecheck && npm test
 
       - name: Verify reproducible physical Newsprint bundle (Linux)
         if: runner.os == 'Linux'
         working-directory: profile-paper
         run: |
           npm ci
+          node --test test/*.test.js
           npm run build
           git diff --exit-code -- ../internal/profilewebembed/static/assets/paper-3d.js ../internal/profilewebembed/static/assets/paper-worker.js ../internal/profilewebembed/static/assets/paper.js ../internal/profilewebembed/static/index.html
 

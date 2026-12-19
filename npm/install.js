@@ -7,10 +7,9 @@ const os = require('os')
 const path = require('path')
 const crypto = require('crypto')
 const { spawnSync } = require('child_process')
-const { githubAsset, parseChecksum } = require('./lib/platform')
+const { githubAsset, parseChecksum, nativePath } = require('./lib/platform')
 
 const pkg = require('./package.json')
-const destDir = path.join(__dirname, 'bin')
 
 function log(msg) {
   process.stderr.write(`wheretoken: ${msg}\n`)
@@ -41,8 +40,8 @@ function download(url, dest) {
 }
 
 function extract(archive, ext, binaryName) {
-  fs.mkdirSync(destDir, { recursive: true })
-  const target = path.join(destDir, binaryName)
+  const destDir = path.join(path.dirname(archive), 'extract')
+  fs.mkdirSync(destDir)
   if (ext === 'zip') {
     const r = spawnSync('tar', ['-xf', archive, '-C', destDir], { stdio: 'inherit' })
     if (r.status !== 0) {
@@ -54,17 +53,11 @@ function extract(archive, ext, binaryName) {
       throw new Error('failed to untar')
     }
   }
-  if (!fs.existsSync(target)) {
-    // goreleaser may nest or flatten; search
-    const found = walkFind(destDir, binaryName)
-    if (found && found !== target) {
-      fs.renameSync(found, target)
-    }
-  }
-  if (!fs.existsSync(target)) {
-    throw new Error(`archive did not contain ${binaryName}`)
-  }
-  fs.chmodSync(target, 0o755)
+  const found = walkFind(destDir, binaryName)
+  if (!found) throw new Error(`archive did not contain ${binaryName}`)
+  fs.mkdirSync(path.dirname(nativePath), { recursive: true })
+  fs.copyFileSync(found, nativePath)
+  fs.chmodSync(nativePath, 0o755)
 }
 
 function walkFind(dir, name) {
@@ -73,7 +66,7 @@ function walkFind(dir, name) {
     if (ent.isDirectory()) {
       const hit = walkFind(p, name)
       if (hit) return hit
-    } else if (ent.name === name) {
+    } else if (ent.isFile() && ent.name === name) {
       return p
     }
   }
@@ -91,12 +84,14 @@ async function main() {
     arch: process.arch,
   })
   if (asset.error) {
+    process.exitCode = 1
     log(asset.error)
     log('install with: go install github.com/rainhuang0220/whereToken/cmd/wheretoken@latest')
     return
   }
-  const tmp = path.join(os.tmpdir(), asset.name)
-  const sumsPath = path.join(os.tmpdir(), `wheretoken-${pkg.version}-checksums.txt`)
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'wheretoken-'))
+  const tmp = path.join(work, asset.name)
+  const sumsPath = path.join(work, 'checksums.txt')
   try {
     await download(asset.url, tmp)
     const sumsUrl = asset.url.replace(/\/[^/]+$/, '/checksums.txt')
@@ -111,6 +106,7 @@ async function main() {
     }
     extract(tmp, asset.ext, asset.binary)
   } catch (err) {
+    process.exitCode = 1
     if (err.statusCode === 404) {
       log(`no GitHub release asset yet (${asset.name}).`)
       log('install with: go install github.com/rainhuang0220/whereToken/cmd/wheretoken@latest')
@@ -118,18 +114,8 @@ async function main() {
     }
     log(err.message || String(err))
     log('install with: go install github.com/rainhuang0220/whereToken/cmd/wheretoken@latest')
-    process.exitCode = 1
   } finally {
-    try {
-      fs.unlinkSync(tmp)
-    } catch {
-      // ignore
-    }
-    try {
-      fs.unlinkSync(sumsPath)
-    } catch {
-      // ignore
-    }
+    fs.rmSync(work, { recursive: true, force: true })
   }
 }
 

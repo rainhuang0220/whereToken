@@ -152,6 +152,17 @@ func TestInstallCMDPreservesAmpInUserPath(t *testing.T) {
 	testInstallCMDPreservesPathEntry(t, `C:\Amp&Dir\bin`, `C:\Amp&Dir\bin`)
 }
 
+func TestInstallCMDPreservesLiteralProcessPath(t *testing.T) {
+	entry := `C:\Some User\Tools! & %SystemRoot%\bin`
+	testInstallCMDPreservesPathEntry(t, entry, entry)
+}
+
+func TestInstallPS1PreservesLiteralProcessPath(t *testing.T) {
+	fx := newWindowsInstallFixture(t, windowsInstallFixtureOpts{processPathPrefix: `C:\Some User\Tools! & %SystemRoot%\bin`})
+	out := fx.runPS1(t, psSameShellProbe(fx.binDir))
+	assertSameShellSuccess(t, out, fx.binDir)
+}
+
 func testInstallCMDPreservesPathEntry(t *testing.T, userEntry, processEntry string) {
 	t.Helper()
 	fx := newWindowsInstallFixture(t, windowsInstallFixtureOpts{processPathPrefix: processEntry})
@@ -281,7 +292,8 @@ func (fx *windowsInstallFixture) cmdEnv(extra ...string) []string {
 		"PREFIX="+filepath.Dir(fx.binDir),
 	)
 	if fx.processPathPrefix != "" {
-		env = append(env, "PATH="+fx.processPathPrefix+";"+os.Getenv("PATH"))
+		initial := fx.processPathPrefix + ";" + os.Getenv("PATH")
+		env = append(env, "PATH="+initial, "WT_EXPECT_PATH="+fx.binDir+";"+initial)
 	}
 	env = append(env, extra...)
 	return env
@@ -427,14 +439,29 @@ func buildWhereTokenStub(t *testing.T) string {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "main.go")
 	code := `package main
+
 import (
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 )
+
 func main() {
 	if len(os.Args) > 1 && (os.Args[1] == "--version" || os.Args[1] == "-V") {
 		fmt.Println("wheretoken 0.0.0-test")
 		return
+	}
+	// Verify resolution from the process actually started by the calling
+	// shell. Installer output or a directory listed later by where is insufficient.
+	exe, err := os.Executable()
+	if err != nil || !strings.EqualFold(exe, filepath.Join(os.Getenv("BIN_DIR"), "wheretoken.exe")) {
+		fmt.Fprintln(os.Stderr, "wrong executable resolved")
+		os.Exit(2)
+	}
+	if want := os.Getenv("WT_EXPECT_PATH"); want != "" && os.Getenv("PATH") != want {
+		fmt.Fprintln(os.Stderr, "caller PATH changed outside the added directory")
+		os.Exit(3)
 	}
 	fmt.Println("wheretoken test stub ok")
 }
