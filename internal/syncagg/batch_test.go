@@ -237,3 +237,28 @@ func TestDailyMixedQualityAndOverflow(t *testing.T) {
 		t.Error("overflow accepted for upload")
 	}
 }
+
+func TestDecodeBatchRejectsAmbiguousDayIdentities(t *testing.T) {
+	original, err := Build(testBuildInput(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mutation := range []func(*Batch){
+		func(b *Batch) { b.DailyModelUsage[0].Date = "2026-02-29" },
+		func(b *Batch) { b.DailyModelUsage[0].Revision = 0 },
+		func(b *Batch) { b.DailyModelUsage[0].Miss = -1 },
+		func(b *Batch) { b.DailyModelUsage[0].SourceKeyHash = "" },
+		func(b *Batch) { b.DailyModelUsage = append(b.DailyModelUsage, b.DailyModelUsage[0]) },
+	} {
+		b := original
+		b.DailyModelUsage = append([]DailyModel(nil), original.DailyModelUsage...)
+		mutation(&b)
+		raw, err := json.Marshal(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := DecodeBatch(raw); err == nil {
+			t.Errorf("accepted invalid day identity %v", b.DailyModelUsage[0])
+		}
+	}
+}

@@ -2,8 +2,10 @@ package syncagg
 
 import (
 	"bytes"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"sort"
 	"strings"
@@ -263,24 +265,44 @@ func DecodeBatch(raw []byte) (Batch, error) {
 	if err := dec.Decode(&b); err != nil {
 		return Batch{}, err
 	}
-	if b.SchemaVersion != SchemaVersion {
-		return Batch{}, fmt.Errorf("unsupported schema_version %d", b.SchemaVersion)
+	if dec.Decode(new(any)) != io.EOF {
+		return Batch{}, fmt.Errorf("expected one batch")
 	}
-	if b.DeviceID == "" {
-		return Batch{}, fmt.Errorf("device_id required")
+	return b, b.Validate()
+}
+
+// Validate rejects ambiguous keys before a batch can be compared to history.
+func (b Batch) Validate() error {
+	if b.SchemaVersion != SchemaVersion || b.DeviceID == "" || len(b.IdempotencyKey) > 64 {
+		return fmt.Errorf("invalid sync envelope")
 	}
-	for i := range b.DailyModelUsage {
-		if _, err := ParseScope(string(b.DailyModelUsage[i].SourceScope)); err != nil {
-			return Batch{}, err
+	seen := map[rowKey]bool{}
+	for _, r := range b.DailyModelUsage {
+		if _, err := ParseScope(string(r.SourceScope)); err != nil {
+			return err
 		}
-		if n := len([]rune(b.DailyModelUsage[i].Model)); n > 128 {
-			return Batch{}, fmt.Errorf("model too long")
+		if _, err := time.Parse(time.DateOnly, r.Date); err != nil || r.Revision <= 0 || r.Date < "1000-01-01" {
+			return fmt.Errorf("invalid sync day or revision")
+		}
+		if r.SourceScope == ScopeAccountGlobal && r.Tool != "cursor" || r.Tool == "" || r.Tool != strings.ToLower(strings.TrimSpace(r.Tool)) || len([]rune(r.Tool)) > 32 || len([]rune(r.Vendor)) > 32 || len([]rune(r.Model)) > 128 || len([]rune(r.Quality)) > 32 || len([]rune(r.Derivation)) > 64 {
+			return fmt.Errorf("invalid sync identity")
+		}
+		if _, err := hex.DecodeString(r.SourceKeyHash); err != nil || len(r.SourceKeyHash) != 64 || strings.ToLower(r.SourceKeyHash) != r.SourceKeyHash {
+			return fmt.Errorf("invalid source key")
+		}
+		if r.Miss < 0 || r.CacheRead < 0 || r.CacheCreate < 0 || r.Output < 0 || r.Requests < 0 || r.UserTurns < 0 {
+			return fmt.Errorf("negative sync count")
+		}
+		key := rowKey{r.SourceScope, r.Tool, r.SourceKeyHash, r.Date, strings.ToLower(r.Vendor), strings.ToLower(r.Model)}
+		if seen[key] {
+			return fmt.Errorf("duplicate sync key")
+		}
+		seen[key] = true
+	}
+	for _, s := range b.Sources {
+		if _, err := ParseScope(string(s.SourceScope)); err != nil {
+			return err
 		}
 	}
-	for i := range b.Sources {
-		if _, err := ParseScope(string(b.Sources[i].SourceScope)); err != nil {
-			return Batch{}, err
-		}
-	}
-	return b, nil
+	return nil
 }

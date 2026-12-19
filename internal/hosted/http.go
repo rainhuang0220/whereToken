@@ -70,6 +70,7 @@ func newMux(opts MuxOptions) (http.Handler, *server) {
 	mux.HandleFunc("/api/v1/devices/self/revoke", s.revokeSelf)
 	mux.HandleFunc("/api/v1/devices/", s.deviceRoutes)
 	mux.HandleFunc("/api/v1/sync/batch", s.putSyncBatch)
+	mux.HandleFunc("/api/v1/sync/reconcile", s.reconcileUsage)
 	mux.HandleFunc("/api/v1/sync/public-profile", s.putPublicProjection)
 	mux.HandleFunc("/api/v1/public-profile/", s.publicProfile)
 	mux.HandleFunc("/api/v1/dashboard/summary", s.getDashboard)

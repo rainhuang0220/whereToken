@@ -1,7 +1,7 @@
 package hosted
 
 import (
-	"encoding/json"
+	"io"
 	"net/http"
 	"strings"
 
@@ -23,8 +23,8 @@ func (s *server) putSyncBatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 2<<20)
-	var raw json.RawMessage
-	if err := json.NewDecoder(r.Body).Decode(&raw); err != nil {
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
@@ -37,13 +37,21 @@ func (s *server) putSyncBatch(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
-	batch.DeviceID = dev.PublicID
+	if !validBatchOwner(batch, dev, user) {
+		http.Error(w, "invalid batch identity", http.StatusBadRequest)
+		return
+	}
 	if len(batch.DailyModelUsage) > 20000 || len(batch.Sources) > 32 {
 		http.Error(w, "payload too large", http.StatusRequestEntityTooLarge)
 		return
 	}
 	if err := s.opts.Store.SyncBatch(r.Context(), user.ID, dev.ID, batch); err != nil {
 		switch err {
+		case errReconciliationRequired:
+			w.Header().Set("X-WhereToken-Reconcile", "required")
+			http.Error(w, "reconciliation required", http.StatusConflict)
+		case errInvalidReconciliation:
+			http.Error(w, "invalid sync keys", http.StatusBadRequest)
 		case ErrStaleRevision:
 			http.Error(w, "stale revision", http.StatusConflict)
 		case ErrRevisionClash, ErrIdempotency:

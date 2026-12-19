@@ -94,6 +94,32 @@ var migrations = []string{
   updated_at DATETIME NOT NULL,
   PRIMARY KEY (user_id, source_scope, device_id, tool, source_key_hash, date, vendor, model)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+	`CREATE TABLE IF NOT EXISTS usage_reconciliations (
+  user_id BIGINT NOT NULL,
+  device_id BIGINT NOT NULL,
+  plan_id CHAR(64) NOT NULL,
+  idempotency_key CHAR(64) NOT NULL,
+  batch_hash BINARY(32) NOT NULL,
+  changes_json MEDIUMTEXT NOT NULL,
+  applied_at DATETIME NOT NULL,
+  reverted_at DATETIME NULL,
+  PRIMARY KEY (user_id,device_id,plan_id),
+  UNIQUE KEY uq_usage_reconcile_batch (device_id,idempotency_key)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+	`CREATE TABLE IF NOT EXISTS usage_retired_keys (
+  user_id BIGINT NOT NULL,
+  device_id BIGINT NOT NULL,
+  source_scope VARCHAR(32) NOT NULL,
+  tool VARCHAR(32) NOT NULL,
+  source_key_hash CHAR(64) NOT NULL,
+  date DATE NOT NULL,
+  vendor VARCHAR(32) NOT NULL,
+  model VARCHAR(128) NOT NULL,
+  plan_id CHAR(64) NOT NULL,
+  actor_device_id BIGINT NOT NULL,
+  revision BIGINT NOT NULL,
+  PRIMARY KEY (user_id,source_scope,device_id,tool,source_key_hash,date,vendor,model)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
 	`CREATE TABLE IF NOT EXISTS source_states (
   user_id BIGINT NOT NULL,
   device_id BIGINT NOT NULL,
@@ -199,6 +225,9 @@ func (s *Store) Migrate(ctx context.Context) error {
 			return err
 		}
 	}
+	if err := s.ensureColumn(ctx, "usage_daily_model", "writer_device_id", "BIGINT NULL"); err != nil {
+		return err
+	}
 	if err := s.ensureColumns(ctx); err != nil {
 		return err
 	}
@@ -217,7 +246,7 @@ func (s *Store) Migrate(ctx context.Context) error {
 	return err
 }
 
-// ensureColumns adds the README cursor to databases created before it.
+// ensureColumns upgrades columns on existing public profile tables.
 // CREATE TABLE IF NOT EXISTS does not alter an existing table.
 func (s *Store) ensureColumns(ctx context.Context) error {
 	cols := []struct{ table, name, def string }{
@@ -236,17 +265,19 @@ func (s *Store) ensureColumns(ctx context.Context) error {
 		{"public_presentations", "verified_lit_days", "TEXT NULL"},
 	}
 	for _, c := range cols {
-		var n int
-		err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?`, c.table, c.name).Scan(&n)
-		if err != nil {
-			return err
-		}
-		if n > 0 {
-			continue
-		}
-		if _, err := s.db.ExecContext(ctx, "ALTER TABLE "+c.table+" ADD COLUMN "+c.name+" "+c.def); err != nil {
+		if err := s.ensureColumn(ctx, c.table, c.name, c.def); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func (s *Store) ensureColumn(ctx context.Context, table, name, def string) error {
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?`, table, name).Scan(&n)
+	if err != nil || n > 0 {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, "ALTER TABLE "+table+" ADD COLUMN "+name+" "+def)
+	return err
 }
