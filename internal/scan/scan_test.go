@@ -881,3 +881,26 @@ func TestPortraitSeedDefaultsToInstallIdentity(t *testing.T) {
 		t.Fatalf("empty scan portrait state=%q", state)
 	}
 }
+
+// Adapters currently resolve their SQLite store from the process-wide index.
+// A second owner (including a reentrant progress callback) must not rebind it.
+func TestScanRejectsConcurrentIndexRebinding(t *testing.T) {
+	first, second := testhome.New(t.TempDir()), testhome.New(t.TempDir())
+	ads := Adapters(true)[:1]
+	checked := false
+	r := RunWithProgress(first, ads, func(progress Progress) {
+		if checked {
+			return
+		}
+		checked = true
+		if other := Run(second, ads); other.Failure == "" {
+			t.Errorf("overlapping scan re-bound index")
+		}
+	})
+	if !checked || r.Failure != "" {
+		t.Fatal("first scan was interrupted", r.Failure)
+	}
+	if last := Run(second, ads); last.Failure != "" {
+		t.Fatal(last.Failure)
+	}
+}

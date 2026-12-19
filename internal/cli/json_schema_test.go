@@ -6,6 +6,10 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+
+	"github.com/rainhuang0220/whereToken/internal/adapter"
+	"github.com/rainhuang0220/whereToken/internal/scan"
+	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
 func loadCLIJSONSchema(t *testing.T) map[string]any {
@@ -104,6 +108,48 @@ func assertNoExtraKeys(t *testing.T, obj map[string]any, allowed map[string]any,
 	for k := range obj {
 		if _, ok := allowed[k]; !ok {
 			t.Errorf("%s undeclared key %q", path, k)
+		}
+	}
+}
+
+func TestExplainSchema(t *testing.T) {
+	doc := loadCLIJSONSchema(t)
+	c := jsonschema.NewCompiler()
+	id := doc["$id"].(string)
+	if err := c.AddResource(id, doc); err != nil {
+		t.Fatal(err)
+	}
+	schema, err := c.Compile(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		args        []string
+		empty, want bool
+	}{
+		{[]string{"--json", "--offline"}, false, false},
+		{[]string{"--explain", "--today", "--json", "--offline"}, false, true},
+		{[]string{"--explain", "--json", "--offline"}, true, false},
+	} {
+		app, out, errb := testApp(tt.args)
+		app.Scan = func(adapter.Home) scan.Result {
+			if tt.empty {
+				return scan.Result{}
+			}
+			return fixtureResult()
+		}
+		if code := app.Run(); code != 0 {
+			t.Fatalf("code %d: %s", code, errb)
+		}
+		var payload map[string]any
+		if err := json.Unmarshal(out.Bytes(), &payload); err != nil {
+			t.Fatal(err)
+		}
+		if err := schema.Validate(payload); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := payload["explanation"]; ok != tt.want {
+			t.Errorf("unexpected explanation presence for %v empty=%v", tt.args, tt.empty)
 		}
 	}
 }

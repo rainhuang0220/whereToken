@@ -15,6 +15,7 @@ import (
 )
 
 type Filter struct {
+	Explain      bool
 	Today        bool
 	Days         int
 	From, To     time.Time
@@ -47,6 +48,7 @@ type Row struct {
 }
 
 type Snapshot struct {
+	Explanation                        *Explanation
 	Period, Scope                      string
 	Total                              int64
 	TotalM                             string
@@ -116,15 +118,22 @@ func Build(events []event.UsageEvent, turns []event.TurnEvent, errs []string, f 
 		}
 	}
 
-	var fe []event.UsageEvent
-	for _, e := range events {
-		if keepEvent(e, f, now, loc) {
-			fe = append(fe, e)
-		}
-	}
+	// CanonicalEvents owns a fresh slice. Compact it in place for this report
+	// while retaining evidence of a quiet window before filtering by date.
+	fe := metric.Requests(events[:0])
 	srcSeen := map[string]struct{}{}
-	for _, e := range fe {
-		srcSeen[e.Source] = struct{}{}
+	hasHistory := false
+	for _, e := range events {
+		if !matchesScope(e, f) {
+			continue
+		}
+		if !e.Timestamp.IsZero() && e.Quality == event.QualityAuthoritative && e.Derivation != event.DeriveRetained {
+			hasHistory = true
+		}
+		if inTime(e.Timestamp, f, now, loc) {
+			fe = append(fe, e)
+			srcSeen[e.Source] = struct{}{}
+		}
 	}
 	var ft []event.TurnEvent
 	for _, t := range turns {
@@ -133,7 +142,7 @@ func Build(events []event.UsageEvent, turns []event.TurnEvent, errs []string, f 
 		}
 	}
 
-	sum := metric.AggregateAt(fe, ft, now, loc)
+	sum := fe.ProjectionAt(ft, now, loc)
 	view := metric.View(sum.All)
 	cal := sum.Calendar
 	snap := Snapshot{
@@ -191,12 +200,25 @@ func Build(events []event.UsageEvent, turns []event.TurnEvent, errs []string, f 
 	}
 	snap.TodayM = metric.FormatM(snap.TodayTotal)
 	snap.PeakDayM = metric.FormatM(snap.PeakDay)
-	if snap.Quality == event.QualityDegraded && snap.Total == 0 {
+	snap.TokensKnown, snap.Coverage = metric.TokenFacts(snap.Quality, snap.Total)
+	if len(fe) == 0 && !knownEmptyWindow(f, hasHistory, len(events)) {
+		snap.TokensKnown, snap.Coverage = false, "unavailable"
+	}
+	if incomplete(fe, errs, f) {
+		if snap.Total == 0 {
+			snap.TokensKnown, snap.Coverage = false, "unavailable"
+		} else {
+			snap.Coverage = "partial"
+		}
+	}
+	if !snap.TokensKnown {
 		snap.TotalM = "不可用"
 		snap.TodayM = "不可用"
 		snap.PeakDayM = "不可用"
 	}
-	snap.TokensKnown, snap.Coverage = tokenFacts(snap.Quality, snap.Total)
+	if f.Explain && snap.TokensKnown {
+		snap.Explanation = explain(fe, sum.All)
+	}
 	if hasUnknownVendorUsage(snap.Vendors) {
 		snap.Notes = appendUniqueNote(snap.Notes, "未知厂家 · 账本没写模型名（Cursor 账号用量常这样）")
 	}
@@ -251,8 +273,11 @@ func appendEmptyViewNotes(notes []string, snap Snapshot, f Filter) []string {
 	}
 	if windowed(f) {
 		unscoped := f.Tool == "" && f.Vendor == "" && f.Model == ""
-		if unscoped && len(snap.Tools) == 0 && !discoveredHasUsage(f.Discovered, "", true) {
+		if !snap.TokensKnown && unscoped && len(snap.Tools) == 0 && !discoveredHasUsage(f.Discovered, "", true) {
 			return appendUniqueNote(notes, noLedgerNote)
+		}
+		if !snap.TokensKnown {
+			return appendUniqueNote(notes, "这段时间内没有可核实的用量，无法确认是否为零。")
 		}
 		msg := emptyWindowNote(f)
 		if discoveredHasUsage(f.Discovered, f.Tool, unscoped) {
@@ -413,16 +438,12 @@ func appendCostNotes(notes []string, view metric.SliceView) []string {
 
 func rowFrom(s metric.Slice) Row {
 	v := metric.View(s)
-	totalM := v.TotalM
-	if usageUnavailable(s) {
-		totalM = "不可用"
-	}
-	known, coverage := tokenFacts(s.Quality, s.Total())
+	known, coverage := metric.TokenFacts(s.Quality, s.Total())
 	return Row{
 		ID:                 s.ID,
 		Label:              s.Label,
 		Total:              s.Total(),
-		TotalM:             totalM,
+		TotalM:             v.TotalM,
 		TokensKnown:        known,
 		Coverage:           coverage,
 		HitRateText:        v.HitRateText,
@@ -436,28 +457,6 @@ func rowFrom(s metric.Slice) Row {
 		CostStatus:   v.CostStatus,
 		CostUSD:      v.CostUSD,
 	}
-}
-
-// tokenFacts separates a measured zero from missing usage. total stays an
-// integer either way: known false means that integer is not a measurement.
-func tokenFacts(q event.Quality, total int64) (bool, string) {
-	switch {
-	case q == event.QualityAbsent, q == event.QualityDegraded && total == 0, q == event.QualityEstimated && total == 0:
-		return false, "unavailable"
-	case q == event.QualityDegraded, q == event.QualityEstimated:
-		return true, "partial"
-	default:
-		return true, "available"
-	}
-}
-
-func usageUnavailable(s metric.Slice) bool {
-	if s.Quality == event.QualityAbsent {
-		return true
-	}
-	// Degraded with no token components is missing usage. Request and turn
-	// counts stay on the row. 0.00 M would claim a measured zero.
-	return s.Quality == event.QualityDegraded && s.Total() == 0
 }
 
 func applyShares(rows []Row, total int64) {
@@ -502,7 +501,40 @@ func scope(f Filter) string {
 	return strings.Join(parts, " · ")
 }
 
-func keepEvent(e event.UsageEvent, f Filter, now time.Time, loc *time.Location) bool {
+// A quiet period needs evidence that this scope actually has a ledger.
+func knownEmptyWindow(f Filter, hasHistory bool, allCount int) bool {
+	if !windowed(f) {
+		return false
+	}
+	if hasHistory {
+		return true
+	}
+	if allCount == 0 && f.Vendor == "" && f.Model == "" {
+		for _, s := range f.Discovered {
+			if (f.Tool == "" || s.ID == f.Tool) && s.Quality == event.QualityAuthoritative && s.Total() > 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func incomplete(rows metric.Requests, errs []string, f Filter) bool {
+	for _, e := range rows {
+		if e.Derivation == event.DeriveRetained {
+			return true
+		}
+	}
+	for _, msg := range errs {
+		source, _, scoped := strings.Cut(msg, ": ")
+		if f.Tool == "" || !scoped || source == f.Tool {
+			return true
+		}
+	}
+	return false
+}
+
+func matchesScope(e event.UsageEvent, f Filter) bool {
 	if f.Tool != "" && e.Source != f.Tool {
 		return false
 	}
@@ -512,7 +544,7 @@ func keepEvent(e event.UsageEvent, f Filter, now time.Time, loc *time.Location) 
 	if f.Model != "" && !modelMatch(e.Model, f.Model) {
 		return false
 	}
-	return inTime(e.Timestamp, f, now, loc)
+	return true
 }
 
 func inTime(ts time.Time, f Filter, now time.Time, loc *time.Location) bool {

@@ -218,3 +218,22 @@ func TestBuildRequiresHashKey(t *testing.T) {
 		t.Fatal("Build accepted missing HMAC key")
 	}
 }
+
+func TestDailyMixedQualityAndOverflow(t *testing.T) {
+	a := event.UsageEvent{Source: "claude", Miss: 7, Quality: event.QualityDegraded, Timestamp: time.Now()}
+	b := a
+	b.Quality = event.QualityAuthoritative
+	in := BuildInput{DeviceID: "example", UserHashKey: make([]byte, 32), Loc: time.UTC, Revision: 1}
+	for _, pair := range [][]event.UsageEvent{{a, b}, {b, a}} {
+		in.Events = pair
+		batch, err := Build(in)
+		if err != nil || len(batch.DailyModelUsage) != 1 || batch.DailyModelUsage[0].Quality != "degraded" {
+			t.Errorf("quality lost: %v %+v", err, batch.DailyModelUsage)
+		}
+	}
+	a.Miss = 1<<63 - 1
+	in.Events = []event.UsageEvent{a, b}
+	if _, err := Build(in); err == nil {
+		t.Error("overflow accepted for upload")
+	}
+}

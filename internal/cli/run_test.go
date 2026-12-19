@@ -247,7 +247,7 @@ func TestRunRespectsWHERETOKEN_HOME(t *testing.T) {
 	if strings.Contains(s, "占比") {
 		t.Fatalf("scanned the real home instead of WHERETOKEN_HOME:\n%s", s)
 	}
-	if !strings.Contains(s, "0.00 M") {
+	if !strings.Contains(s, "不可用") {
 		t.Fatalf("expected empty fake home, got:\n%s", s)
 	}
 }
@@ -276,7 +276,7 @@ func TestRunTodayCursorCombo(t *testing.T) {
 	if !strings.Contains(s, "Cursor") || !strings.Contains(s, "今天") {
 		t.Fatalf("%s", s)
 	}
-	if !strings.Contains(s, "0.00 M") {
+	if !strings.Contains(s, "不可用") {
 		t.Fatalf("cursor today should be zero in fixture:\n%s", s)
 	}
 }
@@ -355,7 +355,7 @@ func TestRunEmptyHomeExplainsMissingLedgers(t *testing.T) {
 	if strings.Contains(s, "panic") || strings.Contains(errb.String(), "panic") {
 		t.Fatalf("empty home crashed:\n%s\n%s", s, errb.String())
 	}
-	if !strings.Contains(s, "0.00 M") {
+	if !strings.Contains(s, "不可用") {
 		t.Fatalf("expected zeros:\n%s", s)
 	}
 	if !strings.Contains(s, "本机没有找到账本") {
@@ -902,5 +902,51 @@ func TestServeStartedMessageShowsLocalAndPublic(t *testing.T) {
 	// The local line stays first and untouched.
 	if !strings.HasPrefix(msg, "http://127.0.0.1:8787\n") {
 		t.Fatalf("local URL line must lead:\n%s", msg)
+	}
+}
+
+func TestExplainFilteredAccounting(t *testing.T) {
+	app, out, errb := testApp([]string{"--offline", "--explain", "--today", "--json"})
+	app.Scan = func(adapter.Home) scan.Result {
+		r := fixtureResult()
+		r.Events[1].Miss = 11
+		r.Events[1].CacheRead = 3
+		r.Events[1].CacheCreate = 2
+		r.Events[1].Output = 8
+		r.Events[1].Reasoning = 7
+		r.Events[1].RequestID = "/private/no-request-id"
+		r.Events[1].Derivation = event.DeriveRaw
+		retained := event.UsageEvent{Source: "cursor", Miss: 20, Timestamp: r.Events[1].Timestamp, SkipRequest: true, Derivation: event.DeriveRetained, Quality: event.QualityAuthoritative}
+		r.Events = append(r.Events[:2], r.Events[1], retained)
+		return r
+	}
+	if code := app.Run(); code != 0 {
+		t.Fatalf("exit %d %s", code, errb)
+	}
+	var doc struct {
+		Total       int
+		Coverage    string
+		Explanation struct {
+			Miss, Output int
+			Read         int `json:"cache_read"`
+			Create       int `json:"cache_create"`
+			Unpriced     int `json:"unpriced_tokens"`
+			Rows         []struct {
+				Source, Origin string
+				Total          int
+			} `json:"contributions"`
+		}
+	}
+	if err := json.Unmarshal(out.Bytes(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	x := doc.Explanation
+	if strings.Contains(out.String(), "no-request-id") || doc.Coverage != "partial" || doc.Total != 44 || x.Miss != 31 || x.Read != 3 || x.Create != 2 || x.Output != 8 || x.Unpriced != 44 || len(x.Rows) != 2 || x.Rows[0].Total != 24 || x.Rows[1].Origin != "retained" || x.Rows[1].Source != "cursor" {
+		t.Fatalf("explanation %+v", doc)
+	}
+	app.Args = []string{"--offline", "--today", "--explain"}
+	out.Reset()
+	if code := app.Run(); code != 0 || !strings.Contains(out.String(), "31 + 3 + 2 + 8 = 44") || !strings.Contains(out.String(), "保留") {
+		t.Fatalf("human report %s", out)
 	}
 }

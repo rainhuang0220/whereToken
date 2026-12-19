@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/rainhuang0220/whereToken/internal/adapter"
@@ -41,6 +42,9 @@ import (
 )
 
 type Result struct {
+	// Failure is a non-sensitive reason the scan could not produce a usable
+	// result. Consumers must not publish, sync or overwrite an earlier snapshot.
+	Failure    string
 	Summary    metric.Summary
 	Roots      []adapter.SourceRoot
 	Errors     []string
@@ -192,19 +196,54 @@ func CollectLocal(home adapter.Home, now func() time.Time) Result {
 	return res
 }
 
+func Failed(reason string) Result {
+	return Result{Failure: reason, Errors: []string{reason}}
+}
+
+// CheckStorage must run before any SQLite write, including first creation.
+func CheckStorage(home adapter.Home) error {
+	if home == nil {
+		return errors.New("missing scan home")
+	}
+	path, err := ledger.PathFor(home)
+	if err != nil {
+		return errors.New("ledger location unavailable")
+	}
+	return index.CheckPaths(index.PathFor(home), path)
+}
+
+// Adapters still share index.Active and the incremental parse counters.
+// Hold one lease from binding through unbinding, even with indexing disabled.
+// Reject reentrant scans instead of blocking a progress callback on itself.
+var scanLease sync.Mutex
+
 func runWithProgress(home adapter.Home, adapters []adapter.Adapter, report func(Progress), collection *collectionRun) Result {
+	if !scanLease.TryLock() {
+		return Failed("scan already in progress")
+	}
+	defer scanLease.Unlock()
+	if err := CheckStorage(home); err != nil {
+		return Failed(err.Error())
+	}
+	ledgerFailed := false
+	ledgerFailure := func() {
+		ledgerFailed = true
+		collection.ledgerFailure()
+	}
 	index.ResetDeltas()
 	var st *index.Store
 	if os.Getenv("WHERETOKEN_NO_INDEX") != "1" {
-		if opened, err := index.Open(index.PathFor(home)); err == nil {
-			st = opened
-			defer st.Close()
-			defer index.Use(st)()
+		opened, err := index.Open(index.PathFor(home))
+		if err != nil {
+			return Failed("scan index unavailable or unrecognized")
 		}
+		st = opened
+		defer st.Close()
+		defer index.Use(st)()
 	}
 	lg := attachLedger(home, st)
-	if collection != nil && collection.local && lg == nil {
-		return Result{Errors: []string{"local ledger unavailable"}}
+	if lg == nil && (os.Getenv("WHERETOKEN_NO_LEDGER") != "1" || collection != nil && collection.local) {
+		return Failed("local ledger unavailable")
 	}
 	if lg != nil {
 		defer lg.Close()
@@ -258,7 +297,7 @@ func runWithProgress(home adapter.Home, adapters []adapter.Adapter, report func(
 						statMissing = true
 					} else {
 						hadErr = true
-						errs = append(errs, a.ID()+": "+statErr.Error())
+						errs = append(errs, a.ID()+": source metadata unavailable")
 					}
 				} else {
 					dup := false
@@ -289,7 +328,7 @@ func runWithProgress(home adapter.Home, adapters []adapter.Adapter, report func(
 					cursorWindows = append(cursorWindows, cursor.TakeAccountCoverage(root.Path)...)
 					if c, ok := a.(cursor.Adapter); ok && lg != nil && !c.Offline && collection != nil {
 						if metaErr := lg.SetMeta(cursor.LastAttemptMeta, cursor.AttemptReason(err, c.NoOSKeychain)); metaErr != nil {
-							collection.ledgerFailure()
+							ledgerFailure()
 						}
 					}
 					if collection != nil && err != nil {
@@ -298,7 +337,7 @@ func runWithProgress(home adapter.Home, adapters []adapter.Adapter, report func(
 				}
 				if err != nil {
 					hadErr = true
-					errs = append(errs, a.ID()+": "+err.Error())
+					errs = append(errs, a.ID()+": "+scanError(err))
 					if !statMissing {
 						roots = append(roots, root)
 					}
@@ -367,11 +406,11 @@ func runWithProgress(home adapter.Home, adapters []adapter.Adapter, report func(
 		// commit inside index.put. Unseen then adds facts whose source file
 		// was not in this scan. Provider API authority suppresses that source.
 		if err := lg.CommitUsage(events); err != nil {
-			collection.ledgerFailure()
+			ledgerFailure()
 		}
 		if err := lg.ReconcileCodex(events, true); err != nil {
 			errs = append(errs, "codex: LEDGER")
-			collection.ledgerFailure()
+			ledgerFailure()
 		}
 		if len(cursorWindows) > 0 {
 			store := cursorSource
@@ -411,7 +450,9 @@ func runWithProgress(home adapter.Home, adapters []adapter.Adapter, report func(
 				errs = append(errs, "cursor: "+cursorCategory)
 				events = withoutRejectedCursorWindows(events, rejected)
 			}
-			_ = lg.NoteAPI(withoutCursorProviderAPI(events))
+			if err := lg.NoteAPI(withoutCursorProviderAPI(events)); err != nil {
+				ledgerFailure()
+			}
 			var extra []event.UsageEvent
 			var extraErr error
 			if haveCursorLookback {
@@ -422,7 +463,9 @@ func runWithProgress(home adapter.Home, adapters []adapter.Adapter, report func(
 			} else {
 				extra, extraErr = lg.DaysOutside(store, ranges, events)
 			}
-			if extraErr == nil && len(extra) > 0 {
+			if extraErr != nil {
+				ledgerFailure()
+			} else if len(extra) > 0 {
 				if store != "cursor" {
 					for i := range extra {
 						extra[i].Source = "cursor"
@@ -431,34 +474,43 @@ func runWithProgress(home adapter.Home, adapters []adapter.Adapter, report func(
 				events = append(events, extra...)
 			}
 		} else {
-			_ = lg.NoteAPI(events)
+			if err := lg.NoteAPI(events); err != nil {
+				ledgerFailure()
+			}
 		}
 		// complete is the successful rereads only. A parse error must not
 		// omit facts that this scan did not see.
 		if err := lg.NoteComplete(complete); err != nil {
-			collection.ledgerFailure()
+			ledgerFailure()
 		}
 		for _, root := range roots {
 			if root.ID == "grok" {
 				if _, _, err := lg.ReconcileGrok(grok.ResumeLinks(root.Path)); err != nil {
-					collection.ledgerFailure()
+					ledgerFailure()
 					errs = append(errs, "grok: resume reconciliation failed")
 				}
 			}
 		}
 		if extra, err := lg.Unseen(events); err != nil {
-			collection.ledgerFailure()
+			ledgerFailure()
 		} else {
 			events = append(events, extra...)
 		}
 		if visible, err := lg.WithoutGrokReplays(events); err == nil {
 			events = visible
 		} else {
-			collection.ledgerFailure()
+			ledgerFailure()
 			errs = append(errs, "grok: corrections unavailable")
 		}
 	}
-	sum := metric.Aggregate(events, turns)
+	if ledgerFailed {
+		return Failed("local ledger update failed")
+	}
+	now := time.Now()
+	if collection != nil {
+		now = collection.now()
+	}
+	sum := metric.AggregateAt(events, turns, now, time.Local)
 	fillMissingSources(&sum, roots, errs, events)
 	return Result{
 		Summary:    sum,
@@ -466,11 +518,19 @@ func runWithProgress(home adapter.Home, adapters []adapter.Adapter, report func(
 		Errors:     errs,
 		Events:     events,
 		Turns:      turns,
-		ScannedAt:  time.Now(),
+		ScannedAt:  now,
 		Collection: collection.finish(lg, cursorSource, cursorCategory, cursorExpected, cursorObserved),
 		Deltas:     index.Deltas(),
 		home:       home,
 	}
+}
+
+func scanError(err error) string {
+	var pathErr *os.PathError
+	if errors.As(err, &pathErr) {
+		return "source read failed"
+	}
+	return report.Redact(err.Error())
 }
 
 func prepareCursor(home adapter.Home, adapters []adapter.Adapter, lg *ledger.Ledger, cursorSource *string) []adapter.Adapter {
@@ -599,6 +659,25 @@ func withoutCursorProviderAPI(events []event.UsageEvent) []event.UsageEvent {
 	return out
 }
 
+// ResetIndex is called with the CLI scan lock held. The first run after
+// upgrading may be a rebuild, before any ordinary scan imported the cache.
+func ResetIndex(home adapter.Home) error {
+	if !scanLease.TryLock() {
+		return errors.New("scan already in progress")
+	}
+	defer scanLease.Unlock()
+	if err := CheckStorage(home); err != nil {
+		return err
+	}
+	return index.WipeAfter(index.PathFor(home), func(st *index.Store) error {
+		lg := attachLedger(home, st)
+		if lg == nil {
+			return errors.New("cannot preserve scan history")
+		}
+		return lg.Close()
+	})
+}
+
 func attachLedger(home adapter.Home, st *index.Store) *ledger.Ledger {
 	if home == nil || os.Getenv("WHERETOKEN_NO_LEDGER") == "1" {
 		return nil
@@ -614,7 +693,10 @@ func attachLedger(home adapter.Home, st *index.Store) *ledger.Ledger {
 	if st != nil && !lg.Imported() {
 		// A failed import leaves the ledger unmarked. The next scan retries.
 		// The scan cache is not deleted.
-		_ = importIndexIntoLedger(home, st, lg)
+		if err := importIndexIntoLedger(home, st, lg); err != nil {
+			_ = lg.Close()
+			return nil
+		}
 	}
 	if st != nil {
 		st.SetFacts(lg)
@@ -678,12 +760,11 @@ func ApplyWindow(r Result, w metric.Window, loc *time.Location) Result {
 	if w.IsAll() {
 		return r
 	}
-	var evs []event.UsageEvent
-	for _, e := range r.Events {
-		if w.Contains(e.Timestamp, loc) {
-			evs = append(evs, e)
-		}
-	}
+	return windowed(r, metric.CanonicalEvents(r.Events), w, loc, false)
+}
+
+func windowed(r Result, rows metric.Requests, w metric.Window, loc *time.Location, projection bool) Result {
+	evs := rows.In(w, loc)
 	var turns []event.TurnEvent
 	for _, t := range r.Turns {
 		if w.Contains(t.Timestamp, loc) {
@@ -697,7 +778,15 @@ func ApplyWindow(r Result, w metric.Window, loc *time.Location) Result {
 	}
 	out.Events = evs
 	out.Turns = turns
-	sum := metric.Aggregate(evs, turns)
+	now := r.ScannedAt
+	if now.IsZero() {
+		now = time.Now()
+	}
+	aggregate := evs.AggregateAt
+	if projection {
+		aggregate = evs.ProjectionAt
+	}
+	sum := aggregate(turns, now, loc)
 	// Presence is all-time: a source that has history must not become
 	// "absent" just because this window is empty.
 	fillMissingSources(&sum, r.Roots, r.Errors, r.Events)
@@ -705,15 +794,25 @@ func ApplyWindow(r Result, w metric.Window, loc *time.Location) Result {
 	return out
 }
 
+// WindowWithComparison normalizes the stream once for both adjacent periods.
+func WindowWithComparison(full Result, w metric.Window, loc *time.Location) Result {
+	if w.IsAll() {
+		return full
+	}
+	rows := metric.CanonicalEvents(full.Events)
+	cur := windowed(full, rows, w, loc, false)
+	if w.Bounded() {
+		prev := windowed(full, rows, w.Previous(), loc, true)
+		c := metric.NewCompare(cur.Summary, prev.Summary)
+		cur.Compare = &c
+	}
+	return cur
+}
 func CompareWindows(full Result, w metric.Window, loc *time.Location) *metric.Compare {
-	prevWin := w.Previous()
-	if !w.Bounded() || !prevWin.Bounded() {
+	if !w.Bounded() {
 		return nil
 	}
-	cur := ApplyWindow(full, w, loc)
-	prev := ApplyWindow(full, prevWin, loc)
-	c := metric.NewCompare(cur.Summary, prev.Summary)
-	return &c
+	return WindowWithComparison(full, w, loc).Compare
 }
 
 func FormatDeltas(ds []index.Delta) string {

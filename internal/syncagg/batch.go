@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/rainhuang0220/whereToken/internal/event"
+	"github.com/rainhuang0220/whereToken/internal/metric"
 )
 
 type SourceInput struct {
@@ -105,7 +107,7 @@ func Build(in BuildInput) (Batch, error) {
 		DailyModelUsage:     []DailyModel{},
 	}
 
-	merged := mergeByRequest(in.Events)
+	merged := metric.CanonicalEvents(in.Events)
 	rows := map[rowKey]*DailyModel{}
 	turnCount := map[string]int64{}
 
@@ -138,6 +140,9 @@ func Build(in BuildInput) (Batch, error) {
 			}
 			rows[k] = row
 		}
+		if e.Miss > math.MaxInt64-row.Miss || e.CacheRead > math.MaxInt64-row.CacheRead || e.CacheCreate > math.MaxInt64-row.CacheCreate || e.Output > math.MaxInt64-row.Output {
+			return Batch{}, fmt.Errorf("daily token counter overflow")
+		}
 		row.Miss += e.Miss
 		row.CacheRead += e.CacheRead
 		row.CacheCreate += e.CacheCreate
@@ -145,9 +150,7 @@ func Build(in BuildInput) (Batch, error) {
 		if !e.SkipRequest {
 			row.Requests++
 		}
-		if e.Quality == event.QualityAuthoritative {
-			row.Quality = string(e.Quality)
-		}
+		row.Quality = string(metric.CombinedQuality(event.Quality(row.Quality), e.Quality))
 		if e.Derivation == event.DeriveProviderAPI {
 			row.Derivation = e.Derivation
 		}
@@ -251,50 +254,6 @@ func sourceScopes(rows []DailyModel, tool string) []SourceScope {
 		out = append(out, ScopeDeviceLocal)
 	}
 	return out
-}
-
-func mergeByRequest(events []event.UsageEvent) []event.UsageEvent {
-	var out []event.UsageEvent
-	index := map[string]int{}
-	for _, e := range events {
-		if e.RequestID == "" {
-			out = append(out, e)
-			continue
-		}
-		key := e.Source + "\x00" + e.RequestID
-		if i, ok := index[key]; ok {
-			out[i] = maxEvent(out[i], e)
-			continue
-		}
-		index[key] = len(out)
-		out = append(out, e)
-	}
-	return out
-}
-
-func maxEvent(a, b event.UsageEvent) event.UsageEvent {
-	if b.Miss > a.Miss {
-		a.Miss = b.Miss
-	}
-	if b.CacheRead > a.CacheRead {
-		a.CacheRead = b.CacheRead
-	}
-	if b.CacheCreate > a.CacheCreate {
-		a.CacheCreate = b.CacheCreate
-	}
-	if b.Output > a.Output {
-		a.Output = b.Output
-	}
-	if b.SkipRequest {
-		a.SkipRequest = true
-	}
-	if a.Derivation == "" {
-		a.Derivation = b.Derivation
-	}
-	if a.Quality == "" {
-		a.Quality = b.Quality
-	}
-	return a
 }
 
 func DecodeBatch(raw []byte) (Batch, error) {

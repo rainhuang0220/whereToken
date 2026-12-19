@@ -20,7 +20,6 @@ import (
 	"github.com/rainhuang0220/whereToken/internal/credstore"
 	"github.com/rainhuang0220/whereToken/internal/event"
 	"github.com/rainhuang0220/whereToken/internal/httpapi"
-	"github.com/rainhuang0220/whereToken/internal/index"
 	"github.com/rainhuang0220/whereToken/internal/ledger"
 	"github.com/rainhuang0220/whereToken/internal/metric"
 	"github.com/rainhuang0220/whereToken/internal/proclock"
@@ -141,6 +140,11 @@ func (a *App) Run() int {
 		return ExitOK
 	}
 
+	flags.Offline = a.wantOffline(flags)
+	if flags.Offline && flags.requiresNetwork() {
+		fmt.Fprintln(a.Stderr, flags.Command+" requires network access (offline mode)")
+		return ExitUsage
+	}
 	home := a.resolveHome(flags.Home)
 
 	switch flags.Command {
@@ -189,6 +193,22 @@ func (a *App) Run() int {
 	}
 }
 
+// Reject explicit network actions before opening a credential store or
+// scheduling work. Local commands propagate the same effective offline flag.
+func (f Flags) requiresNetwork() bool {
+	switch f.Command {
+	case CommandUpdate, CommandLogin, CommandLogout, CommandSync:
+		return true
+	case CommandProfile:
+		return f.ProfileAction == "publish" || f.ProfileAction == "refresh" && (f.ProfileRefreshAction == "attribute-on" || f.ProfileRefreshAction == "attribute-off")
+	case CommandCommunity:
+		return f.CommunityAction == "off"
+	case CommandCursor:
+		return f.CursorAction == "connect" || f.CursorAction == "backfill" || f.CursorAction == "browser" || f.CursorAction == "collect" || f.CursorAction == "watch"
+	}
+	return false
+}
+
 func (a *App) resolveHome(override string) adapter.Home {
 	if override != "" {
 		return testhome.New(override)
@@ -224,7 +244,7 @@ func (a *App) doScanWithKeychainPolicy(home adapter.Home, quiet, offline, ascii,
 	if lock {
 		release, err := proclock.Lock(a.scanLockPath(home))
 		if err != nil {
-			return scan.Result{Errors: []string{"scan lock unavailable"}}
+			return scan.Failed("scan lock unavailable")
 		}
 		defer release()
 	}
@@ -287,15 +307,30 @@ func prohibitCursorOSKeychain(ads []adapter.Adapter, now func() time.Time) []ada
 }
 
 func (a *App) runRebuild(flags Flags, home adapter.Home) int {
-	if err := index.Wipe(index.PathFor(home)); err != nil {
-		fmt.Fprintln(a.Stderr, err.Error())
+	release, ok, err := proclock.TryLock(a.scanLockPath(home))
+	if err != nil || !ok {
+		fmt.Fprintln(a.Stderr, "scan lock unavailable")
 		return ExitFail
+	}
+	if err = scan.ResetIndex(home); err != nil {
+		release()
+		fmt.Fprintln(a.Stderr, "cannot safely rebuild the scan index")
+		return ExitFail
+	}
+	// The lock spans invalidation AND a forced live rescan. Never enter the
+	// cached report path or re-acquire the lock from inside the scanner.
+	res := a.doScanOpt(home, flags.Quiet, flags.Offline, flags.ASCII, false)
+	release()
+	if res.Failure != "" {
+		return a.scanFailure(res)
 	}
 	if !flags.Quiet {
 		fmt.Fprintln(a.Stderr, "rebuilt local index")
 	}
-	return a.runReport(flags, home)
+	return a.renderReport(flags, home, res, false, "")
 }
+
+func (a *App) scanFailure(res scan.Result) int { fmt.Fprintln(a.Stderr, res.Failure); return ExitFail }
 
 // restoreBoundCursorHistoryForReport only affects this human-facing report.
 // The account API can fail after an owner has explicitly confirmed their old
@@ -331,12 +366,7 @@ func restoreBoundCursorHistoryForReport(home adapter.Home, res *scan.Result) {
 		if !failed && !res.Offline {
 			return
 		}
-		sub, err := lg.Meta(cursor.AccountSubjectMeta)
-		if err != nil || sub == "" {
-			return
-		}
-		decision, err := lg.Meta(cursor.HistoryDecisionMeta)
-		if err != nil || decision != cursor.HistoryConfirmed {
+		if !confirmedCursorHistoryAccount(lg) {
 			return
 		}
 	}
@@ -369,28 +399,37 @@ func restoreBoundCursorHistoryForReport(home adapter.Home, res *scan.Result) {
 
 func (a *App) runReport(flags Flags, home adapter.Home) int {
 	stop := a.beginWait(flags, reportWaitLabel)
-	defer func() { stop() }()
 	res, cached := a.cachedReport(home)
 	var cursorWarning string
 	if cached {
 		cursorWarning = a.recoverCachedCursor(home, flags)
 	}
+	stop()
 	if !cached {
-		stop()
 		res = a.doScan(home, flags.Quiet, flags.Offline, flags.ASCII)
-		stop = a.beginWait(flags, reportWaitLabel)
 	}
+	if res.Failure != "" {
+		return a.scanFailure(res)
+	}
+	return a.renderReport(flags, home, res, cached, cursorWarning)
+}
+
+func (a *App) renderReport(flags Flags, home adapter.Home, res scan.Result, cached bool, cursorWarning string) int {
+	stop := a.beginWait(flags, reportWaitLabel)
+	defer stop()
 	// A test-provided or embedded scan is self-contained. Never read the
 	// surrounding machine's real ledger to supplement a mock result.
 	if a.Scan == nil {
 		restoreBoundCursorHistoryForReport(home, &res)
 	}
-	win, err := metric.ParseWindow(flags.Today, flags.Since, flags.From, flags.To, a.Now(), a.Loc)
+	now := a.Now()
+	win, err := metric.ParseWindow(flags.Today, flags.Since, flags.From, flags.To, now, a.Loc)
 	if err != nil {
 		fmt.Fprintln(a.Stderr, err.Error())
 		return ExitUsage
 	}
 	fil := report.Filter{
+		Explain:    flags.Explain,
 		Today:      flags.Today,
 		Days:       win.Days,
 		From:       win.From,
@@ -405,7 +444,7 @@ func (a *App) runReport(flags Flags, home adapter.Home) int {
 	if a.Hold != nil {
 		a.Hold()
 	}
-	snap, err := report.Build(res.Events, res.Turns, res.Errors, fil, a.Now(), a.Loc)
+	snap, err := report.Build(res.Events, res.Turns, res.Errors, fil, now, a.Loc)
 	if err != nil {
 		fmt.Fprintln(a.Stderr, err.Error())
 		if report.IsUsage(err) {
@@ -418,6 +457,7 @@ func (a *App) runReport(flags Flags, home adapter.Home) int {
 			snap.Notes = append(snap.Notes, note)
 			if snap.Total == 0 {
 				snap.TokensKnown = false
+				snap.Explanation = nil
 				snap.Coverage = "unavailable"
 				snap.TotalM = "不可用"
 				snap.Notes = slices.DeleteFunc(snap.Notes, func(s string) bool { return strings.Contains(s, "还没有用量") })
@@ -461,6 +501,9 @@ func (a *App) runReport(flags Flags, home adapter.Home) int {
 
 func (a *App) runScanJSON(home adapter.Home, quiet, offline bool) int {
 	res := a.doScan(home, quiet, offline, false)
+	if res.Failure != "" {
+		return a.scanFailure(res)
+	}
 	if err := scan.EncodeSummary(a.Stdout, res); err != nil {
 		fmt.Fprintln(a.Stderr, err.Error())
 		return ExitFail
@@ -471,6 +514,9 @@ func (a *App) runScanJSON(home adapter.Home, quiet, offline bool) int {
 
 func (a *App) runSources(home adapter.Home, quiet, offline bool) int {
 	res := a.doScan(home, quiet, offline, false)
+	if res.Failure != "" {
+		return a.scanFailure(res)
+	}
 	if len(res.Roots) == 0 {
 		fmt.Fprintln(a.Stderr, "没有找到本机账本")
 		return ExitOK
@@ -493,6 +539,9 @@ func (a *App) runDoctor(home adapter.Home, flags Flags) int {
 	}
 	offline := flags.Offline || flags.NoCommunity
 	res := a.doScanWithKeychainPolicy(home, flags.Quiet, offline, false, true, false)
+	if res.Failure != "" {
+		return a.scanFailure(res)
+	}
 	fmt.Fprint(a.Stdout, FormatDoctor(scan.Diagnose(res)))
 	fmt.Fprint(a.Stdout, FormatCommunityDoctor(home, a.LookupEnv, offline))
 	fmt.Fprint(a.Stdout, FormatProfileRefreshDoctor(home))

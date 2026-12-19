@@ -188,6 +188,19 @@ func CoverageText(priced, total int64) string {
 	return fmt.Sprintf("%.2f%%", *p)
 }
 
+// TokenFacts separates a measured zero from missing usage. Total stays an
+// integer either way: known false means that integer is not a measurement.
+func TokenFacts(q event.Quality, total int64) (bool, string) {
+	switch {
+	case q == event.QualityAbsent, q == event.QualityDegraded && total == 0, q == event.QualityEstimated && total == 0:
+		return false, "unavailable"
+	case q == event.QualityDegraded, q == event.QualityEstimated:
+		return true, "partial"
+	default:
+		return true, "available"
+	}
+}
+
 func View(s Slice) SliceView {
 	v := SliceView{
 		ID:           s.ID,
@@ -208,6 +221,9 @@ func View(s Slice) SliceView {
 		Records:      s.Records,
 		Derivation:   s.Derivation,
 		Quality:      string(s.Quality),
+	}
+	if known, _ := TokenFacts(s.Quality, s.Total()); !known {
+		v.TotalM = "不可用"
 	}
 	st := s.CostStatus
 	if st == "" {
@@ -248,7 +264,10 @@ func formatCostPart(micro int64) string {
 
 // CostSlice merges and prices events without building calendar or drill.
 func CostSlice(events []event.UsageEvent) Slice {
-	merged := mergeByRequest(events)
+	return CanonicalEvents(events).CostSlice()
+}
+
+func (merged Requests) CostSlice() Slice {
 	all := Slice{ID: "all", Label: "合计"}
 	for _, e := range merged {
 		addSlice(&all, e, price.Event(e))
@@ -261,30 +280,59 @@ func Aggregate(events []event.UsageEvent, turns []event.TurnEvent) Summary {
 	return AggregateAt(events, turns, time.Now(), time.Local)
 }
 
+// Requests is the result of reconciling a complete stream, before filtering.
+// Subsets remain canonical. Never convert unmerged adapter rows to Requests.
+type Requests []event.UsageEvent
+
+// In selects complete requests. The receiver is read-only and may be reused
+// for comparisons, so window queries cannot mutate the original scan.
+func (rows Requests) In(w Window, loc *time.Location) Requests {
+	if w.IsAll() {
+		return rows
+	}
+	var out Requests
+	for _, e := range rows {
+		if w.Contains(e.Timestamp, loc) {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
 // CanonicalEvents collapses repeated stream rows for one source/request into
 // the same max-per-component event used by AggregateAt. The canonical event
 // is assigned to the latest row's timestamp, so every calendar/window places
-// the entire request on one local day.
-func CanonicalEvents(events []event.UsageEvent) []event.UsageEvent {
+// the entire request on one local day. The returned slice owns its storage.
+func CanonicalEvents(events []event.UsageEvent) Requests {
 	return mergeByRequest(events)
 }
 
 // AggregateAt is Aggregate with an explicit clock for the calendar window.
 func AggregateAt(events []event.UsageEvent, turns []event.TurnEvent, now time.Time, loc *time.Location) Summary {
-	return aggregateAt(events, turns, now, loc, true)
+	return CanonicalEvents(events).AggregateAt(turns, now, loc)
 }
 
 // AggregateProjectionAt produces the same totals, calendar, sources, vendors,
 // and models as AggregateAt, but omits drill-by-session maps. Public Profile
 // snapshots never use drill tables: building hundreds of thousands of session
 // maps five times per snapshot can consume minutes of CPU needlessly.
-// Do not use this for terminal reports, which display drill-down information.
+// Terminal model rows and portraits use DrillAll.Models, which both paths retain.
 func AggregateProjectionAt(events []event.UsageEvent, turns []event.TurnEvent, now time.Time, loc *time.Location) Summary {
-	return aggregateAt(events, turns, now, loc, false)
+	return CanonicalEvents(events).ProjectionAt(turns, now, loc)
 }
 
-func aggregateAt(events []event.UsageEvent, turns []event.TurnEvent, now time.Time, loc *time.Location, withDrill bool) Summary {
-	merged := mergeByRequest(events)
+func (rows Requests) AggregateAt(turns []event.TurnEvent, now time.Time, loc *time.Location) Summary {
+	return rows.aggregateAt(turns, now, loc, true)
+}
+
+func (rows Requests) ProjectionAt(turns []event.TurnEvent, now time.Time, loc *time.Location) Summary {
+	return rows.aggregateAt(turns, now, loc, false)
+}
+
+func (merged Requests) aggregateAt(turns []event.TurnEvent, now time.Time, loc *time.Location, withDrill bool) Summary {
+	if loc == nil {
+		loc = time.Local
+	}
 
 	all := Slice{ID: "all", Label: "合计"}
 	bySource := map[string]*Slice{}
@@ -294,8 +342,10 @@ func aggregateAt(events []event.UsageEvent, turns []event.TurnEvent, now time.Ti
 	srcDerive := map[string]map[string]struct{}{}
 	allDerive := map[string]struct{}{}
 
+	drill := newDrill()
 	for _, e := range merged {
-		ch := price.Event(e)
+		ch, rate, modelID, matched := price.Quote(e)
+		drill.add(e, ch, loc, withDrill)
 		addSlice(&all, e, ch)
 		src := getSlice(bySource, e.Source, sourceLabel(e.Source))
 		addSlice(src, e, ch)
@@ -327,9 +377,7 @@ func aggregateAt(events []event.UsageEvent, turns []event.TurnEvent, now time.Ti
 		if !e.SkipRequest {
 			cross.Requests++
 		}
-		if qualityRank(e.Quality) > qualityRank(cross.Quality) {
-			cross.Quality = e.Quality
-		}
+		cross.Quality = CombinedQuality(cross.Quality, e.Quality)
 		toks := satAdd(satAdd(e.Miss, e.CacheRead), satAdd(e.CacheCreate, e.Output))
 		if ch.OK {
 			cross.CostMicro = satAdd(cross.CostMicro, ch.Micro)
@@ -346,7 +394,7 @@ func aggregateAt(events []event.UsageEvent, turns []event.TurnEvent, now time.Ti
 		} else if toks > 0 {
 			cross.UnpricedTokens = satAdd(cross.UnpricedTokens, toks)
 		}
-		model := modelSlice(byModel, e)
+		model := modelSlice(byModel, e, rate, modelID, matched)
 		addSlice(&model.Slice, e, ch)
 	}
 
@@ -377,14 +425,36 @@ func aggregateAt(events []event.UsageEvent, turns []event.TurnEvent, now time.Ti
 		finishCost(&s.Slice)
 		sum.ByModel = append(sum.ByModel, *s)
 	}
-	sort.Slice(sum.BySource, func(i, j int) bool { return sum.BySource[i].Total() > sum.BySource[j].Total() })
-	sort.Slice(sum.ByVendor, func(i, j int) bool { return sum.ByVendor[i].Total() > sum.ByVendor[j].Total() })
-	sort.Slice(sum.BySourceVendor, func(i, j int) bool { return sum.BySourceVendor[i].Total() > sum.BySourceVendor[j].Total() })
-	sort.Slice(sum.ByModel, func(i, j int) bool { return sum.ByModel[i].Total() > sum.ByModel[j].Total() })
+	sort.Slice(sum.BySource, func(i, j int) bool {
+		a, b := sum.BySource[i], sum.BySource[j]
+		if a.Total() == b.Total() {
+			return a.ID < b.ID
+		}
+		return a.Total() > b.Total()
+	})
+	sort.Slice(sum.ByVendor, func(i, j int) bool {
+		a, b := sum.ByVendor[i], sum.ByVendor[j]
+		if a.Total() == b.Total() {
+			return a.ID < b.ID
+		}
+		return a.Total() > b.Total()
+	})
+	sort.Slice(sum.BySourceVendor, func(i, j int) bool {
+		a, b := sum.BySourceVendor[i], sum.BySourceVendor[j]
+		if a.Total() == b.Total() {
+			return a.Source < b.Source || a.Source == b.Source && a.Vendor < b.Vendor
+		}
+		return a.Total() > b.Total()
+	})
+	sort.Slice(sum.ByModel, func(i, j int) bool {
+		a, b := sum.ByModel[i], sum.ByModel[j]
+		if a.Total() == b.Total() {
+			return a.Model < b.Model || a.Model == b.Model && a.Vendor < b.Vendor
+		}
+		return a.Total() > b.Total()
+	})
 	sum.Calendar = BuildCalendar(merged, loc, now)
-	if withDrill {
-		sum.DrillAll, sum.DrillBySource, sum.DrillByVendor = buildDrill(merged, turns)
-	}
+	sum.DrillAll, sum.DrillBySource, sum.DrillByVendor = drill.finish(turns, withDrill)
 	return sum
 }
 
@@ -403,8 +473,9 @@ func satAdd(a, b int64) int64 {
 }
 
 func mergeByRequest(events []event.UsageEvent) []event.UsageEvent {
-	var out []event.UsageEvent
-	index := map[string]int{}
+	out := make([]event.UsageEvent, 0, len(events))
+	type identity struct{ source, request string }
+	index := make(map[identity]int, len(events))
 	for _, e := range events {
 		if !usableTokens(e) {
 			continue
@@ -413,7 +484,7 @@ func mergeByRequest(events []event.UsageEvent) []event.UsageEvent {
 			out = append(out, e)
 			continue
 		}
-		key := e.Source + "\x00" + e.RequestID
+		key := identity{e.Source, e.RequestID}
 		if i, ok := index[key]; ok {
 			out[i] = maxEvent(out[i], e)
 			continue
@@ -427,6 +498,16 @@ func mergeByRequest(events []event.UsageEvent) []event.UsageEvent {
 func maxEvent(a, b event.UsageEvent) event.UsageEvent {
 	if a.GrokCalls != b.GrokCalls || a.Miss != b.Miss || a.CacheRead != b.CacheRead || a.CacheCreate != b.CacheCreate || a.Output != b.Output {
 		a.GrokCalls = 0
+	}
+	a.SkipRequest = a.SkipRequest || b.SkipRequest
+	if a.Derivation == "" {
+		a.Derivation = b.Derivation
+	}
+	if a.Model == "" {
+		a.Model = b.Model
+	}
+	if a.Vendor == "" {
+		a.Vendor = b.Vendor
 	}
 	if b.Miss > a.Miss {
 		a.Miss = b.Miss
@@ -443,11 +524,18 @@ func maxEvent(a, b event.UsageEvent) event.UsageEvent {
 	if b.Reasoning > a.Reasoning {
 		a.Reasoning = b.Reasoning
 	}
-	if qualityRank(b.Quality) > qualityRank(a.Quality) {
-		a.Quality = b.Quality
-	}
+	a.Quality = CombinedQuality(a.Quality, b.Quality)
 	if a.Timestamp.IsZero() || (!b.Timestamp.IsZero() && b.Timestamp.After(a.Timestamp)) {
 		a.Timestamp = b.Timestamp
+	}
+	return a
+}
+
+// CombinedQuality retains degraded or estimated evidence in mixed buckets.
+// It applies to observed rows. Missing sources are reported separately.
+func CombinedQuality(a, b event.Quality) event.Quality {
+	if qualityRank(b) > qualityRank(a) {
+		return b
 	}
 	return a
 }
@@ -475,9 +563,7 @@ func addSlice(s *Slice, e event.UsageEvent, ch price.Charge) {
 	if !e.SkipRequest {
 		s.Requests++
 	}
-	if qualityRank(e.Quality) > qualityRank(s.Quality) {
-		s.Quality = e.Quality
-	}
+	s.Quality = CombinedQuality(s.Quality, e.Quality)
 	toks := satAdd(satAdd(e.Miss, e.CacheRead), satAdd(e.CacheCreate, e.Output))
 	if ch.OK {
 		carry := s.costFraction.Add(ch.Fractions)
@@ -522,8 +608,7 @@ const unknownModelLabel = "(未知模型)"
 
 // Resolved aliases share the price card's normalized identity. Unpriced models
 // retain their measured identity; price availability must never erase it.
-func modelSlice(m map[string]*ModelSlice, e event.UsageEvent) *ModelSlice {
-	rate, norm, priced := price.ResolveEvent(e)
+func modelSlice(m map[string]*ModelSlice, e event.UsageEvent, rate price.Rate, norm string, priced bool) *ModelSlice {
 	id := norm
 	if !priced {
 		id = strings.TrimSpace(e.Model)

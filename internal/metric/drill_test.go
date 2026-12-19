@@ -278,3 +278,11 @@ func TestDrillUnknownCostOmitsUSD(t *testing.T) {
 		t.Fatalf("session drill must omit $0: %+v", v.Sessions[0])
 	}
 }
+
+func TestSessionBucketsNeverExposeRequestKeys(t *testing.T) {
+	row := event.UsageEvent{Source: "gemini", RequestID: "/private/examples/history.jsonl#123", Miss: 7}
+	sum := Aggregate([]event.UsageEvent{row}, nil)
+	if got := sum.DrillAll.Sessions; len(got) != 1 || got[0].ID != unlabeledSession || got[0].Total() != 7 {
+		t.Fatal("sessionless event exposed a request key")
+	}
+}

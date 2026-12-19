@@ -89,6 +89,13 @@ if echo "$json" | grep -q '"events"'; then
   echo "raw events in --json" >&2
   exit 1
 fi
+if echo "$json" | grep -q '"explanation"'; then
+  echo "unexpected opt-in breakdown in the default payload" >&2
+  exit 1
+fi
+explained="$("$dir/wheretoken" --offline --home "$dir" --explain --json --quiet)"
+echo "$explained" | grep -q '"origin": "local"'
+echo "$explained" | grep -q '"unpriced_tokens": 0'
 echo "$json" | grep -q '"community"'
 if echo "$json" | grep -Eq '"rank":[[:space:]]*0'; then
   echo "json shipped rank 0" >&2
@@ -177,7 +184,7 @@ echo "$err" | grep -q anthropic
 
 empty="$(mktemp -d)"
 zeros="$("$dir/wheretoken" --home "$empty" --ascii --quiet)"
-echo "$zeros" | grep -q '0.00 M'
+echo "$zeros" | grep -q '不可用'
 echo "$zeros" | grep -q '本机没有找到账本'
 echo "$zeros" | grep -q '估价'
 echo "$zeros" | grep -q '用户画像'
@@ -277,7 +284,7 @@ comp="$("$dir/wheretoken" completion zsh --quiet)"
 echo "$comp" | grep -q '_arguments'
 
 envhome="$(WHERETOKEN_HOME="$empty" "$dir/wheretoken" --ascii --quiet)"
-echo "$envhome" | grep -q '0.00 M'
+echo "$envhome" | grep -q '不可用'
 echo "$envhome" | grep -q '本机没有找到账本'
 if echo "$envhome" | grep -q '占比'; then
   echo "WHERETOKEN_HOME ignored" >&2

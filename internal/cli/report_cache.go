@@ -1,13 +1,13 @@
 package cli
 
 import (
-	"github.com/rainhuang0220/whereToken/internal/adapter/codex"
-	"github.com/rainhuang0220/whereToken/internal/adapter/qoder"
-	"github.com/rainhuang0220/whereToken/internal/event"
 	"os"
 	"slices"
 
 	"github.com/rainhuang0220/whereToken/internal/adapter"
+	"github.com/rainhuang0220/whereToken/internal/adapter/codex"
+	"github.com/rainhuang0220/whereToken/internal/adapter/qoder"
+	"github.com/rainhuang0220/whereToken/internal/event"
 	"github.com/rainhuang0220/whereToken/internal/index"
 	"github.com/rainhuang0220/whereToken/internal/ledger"
 	"github.com/rainhuang0220/whereToken/internal/metric"
@@ -29,6 +29,9 @@ func (a *App) cachedReport(home adapter.Home) (scan.Result, bool) {
 	}
 	on, err := publicprofile.LoadRefreshSwitch(publicprofile.RefreshConfigPath(home))
 	if err != nil || !on {
+		return scan.Result{}, false
+	}
+	if scan.CheckStorage(home) != nil {
 		return scan.Result{}, false
 	}
 	st, err := index.OpenReadOnly(index.PathFor(home))
@@ -76,7 +79,7 @@ func (a *App) cachedReport(home adapter.Home) (scan.Result, bool) {
 	return scan.Result{
 		Events:  events,
 		Turns:   turns,
-		Summary: metric.Aggregate(events, turns),
+		Summary: metric.AggregateProjectionAt(events, turns, a.Now(), a.Loc),
 		Offline: true,
 	}, true
 }

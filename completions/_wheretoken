@@ -138,6 +138,7 @@ _wheretoken() {
       _arguments -s \
         '(-h --help)'{-h,--help}'[help]' \
         '(-V --version)'{-V,--version}'[version]' \
+        '--explain[explain token totals]' \
         '--json[JSON on stdout]' \
         '--today[only today]' \
         '--since[last N days]:since:(7d 30d)' \

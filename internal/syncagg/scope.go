@@ -26,7 +26,7 @@ func ParseScope(s string) (SourceScope, error) {
 // ScopeOf is the adapter/domain rule. Only Cursor's account usage API is
 // account-global; everything else, including Trae, stays device-local.
 func ScopeOf(e event.UsageEvent) SourceScope {
-	if e.Source == "cursor" && e.Derivation == event.DeriveProviderAPI {
+	if e.Source == "cursor" && (e.Derivation == event.DeriveProviderAPI || e.Derivation == event.DeriveRetained) {
 		return ScopeAccountGlobal
 	}
 	return ScopeDeviceLocal

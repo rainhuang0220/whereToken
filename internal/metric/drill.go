@@ -2,6 +2,7 @@ package metric
 
 import (
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/rainhuang0220/whereToken/internal/event"
@@ -78,60 +79,85 @@ func ViewDrill(p DrillPack) DrillTablesView {
 	return out
 }
 
-func buildDrill(events []event.UsageEvent, turns []event.TurnEvent) (DrillPack, map[string]DrillPack, map[string]DrillPack) {
-	allModels := map[string]*Slice{}
-	allWS := map[string]*Slice{}
-	allSess := map[string]*SessionSlice{}
-	srcModels := map[string]map[string]*Slice{}
-	srcWS := map[string]map[string]*Slice{}
-	srcSess := map[string]map[string]*SessionSlice{}
-	vendModels := map[string]map[string]*Slice{}
-	vendWS := map[string]map[string]*Slice{}
-	vendSess := map[string]map[string]*SessionSlice{}
+type sessionKey struct{ source, id string }
+type drillAxis struct {
+	models, workspaces map[string]*Slice
+	sessions           map[sessionKey]*SessionSlice
+}
 
-	for _, e := range events {
-		ch := price.Event(e)
-		modelID := nz(e.Model, unlabeledModel)
-		wsID := nz(e.Workspace, unlabeledWorkspace)
-		sessID := sessionID(e)
-		addSlice(getSlice(allModels, modelID, modelID), e, ch)
-		addSlice(getSlice(allWS, wsID, wsID), e, ch)
-		addSession(allSess, sessID, e, ch)
-		addSlice(getSlice(nested(srcModels, e.Source), modelID, modelID), e, ch)
-		addSlice(getSlice(nested(srcWS, e.Source), wsID, wsID), e, ch)
-		addSession(nestedSess(srcSess, e.Source), sessID, e, ch)
-		addSlice(getSlice(nested(vendModels, e.Vendor), modelID, modelID), e, ch)
-		addSlice(getSlice(nested(vendWS, e.Vendor), wsID, wsID), e, ch)
-		addSession(nestedSess(vendSess, e.Vendor), sessID, e, ch)
+func newAxis() *drillAxis {
+	return &drillAxis{map[string]*Slice{}, map[string]*Slice{}, map[sessionKey]*SessionSlice{}}
+}
+
+type axes map[string]*drillAxis
+
+func (m axes) axis(id string) *drillAxis {
+	if m[id] == nil {
+		m[id] = newAxis()
 	}
+	return m[id]
+}
 
+type drillBuilder struct {
+	all              *drillAxis
+	sources, vendors axes
+}
+
+func newDrill() drillBuilder { return drillBuilder{newAxis(), axes{}, axes{}} }
+func (d drillBuilder) add(e event.UsageEvent, ch price.Charge, loc *time.Location, detail bool) {
+	model := nz(e.Model, unlabeledModel)
+	// The portrait uses raw model labels even when session drill is omitted.
+	if !detail {
+		addSlice(getSlice(d.all.models, model, model), e, ch)
+		return
+	}
+	ws := nz(e.Workspace, unlabeledWorkspace)
+	key := sessionKey{e.Source, sessionID(e)}
+	date := ""
+	if !e.Timestamp.IsZero() {
+		date = e.Timestamp.In(loc).Format(time.DateOnly)
+	}
+	for _, axis := range []*drillAxis{d.all, d.sources.axis(e.Source), d.vendors.axis(e.Vendor)} {
+		addSlice(getSlice(axis.models, model, model), e, ch)
+		addSlice(getSlice(axis.workspaces, ws, ws), e, ch)
+		addSession(axis.sessions, key, e, ch, date)
+	}
+}
+func (a *drillAxis) pack() DrillPack { return flattenPack(a.models, a.workspaces, a.sessions) }
+func (m axes) packs() map[string]DrillPack {
+	out := make(map[string]DrillPack, len(m))
+	for id, a := range m {
+		out[id] = a.pack()
+	}
+	return out
+}
+func (d drillBuilder) finish(turns []event.TurnEvent, detail bool) (DrillPack, map[string]DrillPack, map[string]DrillPack) {
+	if !detail {
+		return d.all.pack(), nil, nil
+	}
 	for _, t := range turns {
-		if t.SessionID != "" {
-			bumpSessionTurns(allSess, t.SessionID)
-			bumpSessionTurns(srcSess[t.Source], t.SessionID)
-			if s := allSess[t.SessionID]; s != nil && s.Vendor != "" {
-				bumpSessionTurns(vendSess[s.Vendor], t.SessionID)
+		key := sessionKey{t.Source, t.SessionID}
+		var vendor *drillAxis
+		if session := d.all.sessions[key]; session != nil && session.Vendor != "" {
+			vendor = d.vendors[session.Vendor]
+		}
+		for _, axis := range []*drillAxis{d.all, d.sources[t.Source], vendor} {
+			if axis == nil {
+				continue
+			}
+			if t.SessionID != "" {
+				if session := axis.sessions[key]; session != nil {
+					session.UserTurns++
+				}
+			}
+			if t.Workspace != "" {
+				if ws := axis.workspaces[t.Workspace]; ws != nil {
+					ws.UserTurns++
+				}
 			}
 		}
-		if t.Workspace != "" {
-			bumpTurns(allWS, t.Workspace)
-			bumpTurns(srcWS[t.Source], t.Workspace)
-			if s := allSess[t.SessionID]; s != nil && s.Vendor != "" {
-				bumpTurns(vendWS[s.Vendor], t.Workspace)
-			}
-		}
 	}
-
-	all := flattenPack(allModels, allWS, allSess)
-	bySource := map[string]DrillPack{}
-	for id := range srcModels {
-		bySource[id] = flattenPack(srcModels[id], srcWS[id], srcSess[id])
-	}
-	byVendor := map[string]DrillPack{}
-	for id := range vendModels {
-		byVendor[id] = flattenPack(vendModels[id], vendWS[id], vendSess[id])
-	}
-	return all, bySource, byVendor
+	return d.all.pack(), d.sources.packs(), d.vendors.packs()
 }
 
 func nz(v, fallback string) string {
@@ -141,36 +167,18 @@ func nz(v, fallback string) string {
 	return v
 }
 
+// Request keys may encode filenames or other local lookup details. They
+// identify neither a session nor a safe display label.
 func sessionID(e event.UsageEvent) string {
-	if e.SessionID != "" {
-		return e.SessionID
+	if e.SessionID == "" || strings.ContainsAny(e.SessionID, "/\\") {
+		return unlabeledSession
 	}
-	if e.RequestID != "" {
-		return e.RequestID
-	}
-	return unlabeledSession
+	return e.SessionID
 }
 
-func nested(m map[string]map[string]*Slice, key string) map[string]*Slice {
-	inner := m[key]
-	if inner == nil {
-		inner = map[string]*Slice{}
-		m[key] = inner
-	}
-	return inner
-}
-
-func nestedSess(m map[string]map[string]*SessionSlice, key string) map[string]*SessionSlice {
-	inner := m[key]
-	if inner == nil {
-		inner = map[string]*SessionSlice{}
-		m[key] = inner
-	}
-	return inner
-}
-
-func addSession(m map[string]*SessionSlice, id string, e event.UsageEvent, ch price.Charge) {
-	s := m[id]
+func addSession(m map[sessionKey]*SessionSlice, key sessionKey, e event.UsageEvent, ch price.Charge, date string) {
+	s := m[key]
+	id := key.id
 	if s == nil {
 		s = &SessionSlice{
 			Slice:     Slice{ID: id, Label: id},
@@ -179,7 +187,7 @@ func addSession(m map[string]*SessionSlice, id string, e event.UsageEvent, ch pr
 			Model:     nz(e.Model, unlabeledModel),
 			Workspace: nz(e.Workspace, unlabeledWorkspace),
 		}
-		m[id] = s
+		m[key] = s
 	}
 	addSlice(&s.Slice, e, ch)
 	if e.Model != "" {
@@ -191,33 +199,12 @@ func addSession(m map[string]*SessionSlice, id string, e event.UsageEvent, ch pr
 	if e.Vendor != "" {
 		s.Vendor = e.Vendor
 	}
-	if !e.Timestamp.IsZero() {
-		d := e.Timestamp.In(time.Local).Format("2006-01-02")
-		if d > s.LastDate {
-			s.LastDate = d
-		}
+	if date > s.LastDate {
+		s.LastDate = date
 	}
 }
 
-func bumpTurns(m map[string]*Slice, id string) {
-	if m == nil {
-		return
-	}
-	if s := m[id]; s != nil {
-		s.UserTurns++
-	}
-}
-
-func bumpSessionTurns(m map[string]*SessionSlice, id string) {
-	if m == nil {
-		return
-	}
-	if s := m[id]; s != nil {
-		s.UserTurns++
-	}
-}
-
-func flattenPack(models, workspaces map[string]*Slice, sessions map[string]*SessionSlice) DrillPack {
+func flattenPack(models, workspaces map[string]*Slice, sessions map[sessionKey]*SessionSlice) DrillPack {
 	p := DrillPack{}
 	for _, s := range models {
 		finishCost(s)
@@ -231,9 +218,27 @@ func flattenPack(models, workspaces map[string]*Slice, sessions map[string]*Sess
 		finishCost(&s.Slice)
 		p.Sessions = append(p.Sessions, *s)
 	}
-	sort.Slice(p.Models, func(i, j int) bool { return p.Models[i].Total() > p.Models[j].Total() })
-	sort.Slice(p.Workspaces, func(i, j int) bool { return p.Workspaces[i].Total() > p.Workspaces[j].Total() })
-	sort.Slice(p.Sessions, func(i, j int) bool { return p.Sessions[i].Total() > p.Sessions[j].Total() })
+	sort.Slice(p.Models, func(i, j int) bool {
+		a, b := p.Models[i], p.Models[j]
+		if a.Total() == b.Total() {
+			return a.ID < b.ID
+		}
+		return a.Total() > b.Total()
+	})
+	sort.Slice(p.Workspaces, func(i, j int) bool {
+		a, b := p.Workspaces[i], p.Workspaces[j]
+		if a.Total() == b.Total() {
+			return a.ID < b.ID
+		}
+		return a.Total() > b.Total()
+	})
+	sort.Slice(p.Sessions, func(i, j int) bool {
+		a, b := p.Sessions[i], p.Sessions[j]
+		if a.Total() == b.Total() {
+			return a.Source < b.Source || a.Source == b.Source && a.ID < b.ID
+		}
+		return a.Total() > b.Total()
+	})
 	p.Sessions = foldSessions(p.Sessions)
 	if p.Models == nil {
 		p.Models = []Slice{}

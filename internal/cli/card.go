@@ -14,8 +14,12 @@ import (
 
 func (a *App) runCard(flags Flags, home adapter.Home) int {
 	res := a.doScan(home, flags.Quiet, flags.Offline, false)
+	if res.Failure != "" {
+		return a.scanFailure(res)
+	}
 	snap, err := publicprofile.Build(publicprofile.Input{
-		Events:       res.Events,
+		Events:  res.Events,
+		Offline: res.Offline, Errors: res.Errors,
 		Turns:        res.Turns,
 		Now:          a.Now(),
 		Loc:          a.Loc,

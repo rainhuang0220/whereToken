@@ -186,6 +186,17 @@ func resolveTier(e event.UsageEvent) (r Rate, norm string, ok, fallback, long bo
 
 func Event(e event.UsageEvent) Charge {
 	r, _, ok, fallback, long := resolveTier(e)
+	return chargeFor(e, r, ok, fallback, long)
+}
+
+// Quote returns the charge and its matching card together. A card can match
+// even if a component has no published rate and the charge is unavailable.
+func Quote(e event.UsageEvent) (Charge, Rate, string, bool) {
+	r, id, ok, fallback, long := resolveTier(e)
+	return chargeFor(e, r, ok, fallback, long), r, id, ok
+}
+
+func chargeFor(e event.UsageEvent, r Rate, ok, fallback, long bool) Charge {
 	if !ok {
 		return Charge{}
 	}

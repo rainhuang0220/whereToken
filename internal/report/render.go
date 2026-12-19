@@ -61,6 +61,9 @@ func Render(snap Snapshot, opt Options) string {
 		b.WriteByte('\n')
 		b.WriteString(ranked("工具", snap.Tools, true, style, opt.Width, opt.Color))
 	}
+	if snap.Explanation != nil {
+		writeExplanation(&b, snap, opt.Width)
+	}
 	footnoteNotes := footnotes(snap)
 	if len(footnoteNotes) > 0 {
 		b.WriteByte('\n')
