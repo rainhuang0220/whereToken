@@ -67,6 +67,7 @@ func newMux(opts MuxOptions) (http.Handler, *server) {
 	mux.HandleFunc("/api/v1/pair/status", s.pairStatus)
 	mux.HandleFunc("/api/v1/pair/confirm", s.pairConfirm)
 	mux.HandleFunc("/api/v1/pair/challenge", s.getPairChallenge)
+	mux.HandleFunc("/api/v1/devices/self/usage-source", s.bindUsageSource)
 	mux.HandleFunc("/api/v1/devices/self/revoke", s.revokeSelf)
 	mux.HandleFunc("/api/v1/devices/", s.deviceRoutes)
 	mux.HandleFunc("/api/v1/sync/batch", s.putSyncBatch)
@@ -82,7 +83,6 @@ func newMux(opts MuxOptions) (http.Handler, *server) {
 
 type server struct {
 	opts      MuxOptions
-	pending   sync.Map
 	limiter   map[string][]time.Time
 	limMu     sync.Mutex
 	publishMu sync.Mutex

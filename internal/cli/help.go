@@ -25,6 +25,8 @@ USAGE
   wheretoken [flags] pricing     built-in model price card with official sources
   wheretoken pricing --usage     your usage priced by the card (--today/--since/--from/--to/--offline)
   wheretoken [flags] login [--no-sync]  pair this device, then sync aggregated usage
+  wheretoken login --resume-source ID   reconnect a reviewed, revoked ledger source
+  wheretoken login --new-source         confirm a separate ledger on the account
   wheretoken [flags] logout      revoke the device token
   wheretoken corrections          list local Codex overlap corrections
   wheretoken corrections undo ID  restore one previous local amount

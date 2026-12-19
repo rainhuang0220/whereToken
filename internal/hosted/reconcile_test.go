@@ -43,6 +43,17 @@ func reconciliationDevice(t *testing.T, u User) reconcileFixture {
 	return reconcileFixture{"", t, st, u, dev, token, publishMux(t, newMemGit(publishReadme))}
 }
 
+// These fixtures represent explicitly independent ledgers on one account.
+func independentDevice(t *testing.T, u User) reconcileFixture {
+	t.Helper()
+	f := reconciliationDevice(t, u)
+	f.binding = uniqueID(t) + uniqueID(t)
+	if _, err := f.st.bindSource(t.Context(), f.dev, f.binding, "new"); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
 func (f reconcileFixture) row(tool, model string, amount, revision int64, scope syncagg.SourceScope) syncagg.DailyModel {
 	stable := f.dev.PublicID
 	if scope == syncagg.ScopeAccountGlobal {
@@ -105,7 +116,7 @@ func (f reconcileFixture) total(tool string, want int64) {
 
 func TestReconcileModelRekeyAndUndo(t *testing.T) {
 	f := reconciliationDevice(t, User{})
-	other := reconciliationDevice(t, f.user)
+	other := independentDevice(t, f.user)
 	old := f.row("codex", "", 100, 1, syncagg.ScopeDeviceLocal)
 	next := f.row("codex", "gpt", 100, 2, syncagg.ScopeDeviceLocal)
 	f.send("PUT", "batch", f.batch(old), 200)
@@ -153,7 +164,7 @@ func TestReconcileModelRekeyAndUndo(t *testing.T) {
 func TestReconcileRetainedCursorScope(t *testing.T) {
 	for _, duplicate := range []bool{false, true} {
 		f := reconciliationDevice(t, User{})
-		other := reconciliationDevice(t, f.user)
+		other := independentDevice(t, f.user)
 		old := f.row("cursor", "gpt", 100, 1, syncagg.ScopeDeviceLocal)
 		old.Derivation = event.DeriveRetained
 		next := f.row("cursor", "gpt", 100, 3, syncagg.ScopeAccountGlobal)
@@ -244,7 +255,7 @@ func TestReconcileRejectsAmbiguousCursorAccount(t *testing.T) {
 	f.send("PUT", "batch", f.batch(old), 200)
 	prior := f.row("cursor", "gpt", 100, 2, syncagg.ScopeAccountGlobal)
 	prior.Derivation = event.DeriveProviderAPI
-	other := reconciliationDevice(t, f.user)
+	other := independentDevice(t, f.user)
 	other.send("PUT", "batch", other.batch(prior), 200)
 	next := prior
 	next.SourceKeyHash = strings.Repeat("a", 64)
@@ -430,7 +441,7 @@ func TestReconcileCodexMixedCountersStayLocal(t *testing.T) {
 
 func TestReconcileCannotClaimSharedRowByReplay(t *testing.T) {
 	f := reconciliationDevice(t, User{})
-	other := reconciliationDevice(t, f.user)
+	other := independentDevice(t, f.user)
 	row := f.row("cursor", "old", 50, 1, syncagg.ScopeAccountGlobal)
 	row.Derivation = event.DeriveProviderAPI
 	f.send("PUT", "batch", f.batch(row), 200)
@@ -490,7 +501,7 @@ func TestReconcileCodexApprovedCorrectionAndRecovery(t *testing.T) {
 		{140, 120, 2, 0}, {165, 145, 3, 0}, {140, 120, 2, 5}, {165, 145, 3, 5},
 	} {
 		f := reconciliationDevice(t, User{})
-		other := reconciliationDevice(t, f.user)
+		other := independentDevice(t, f.user)
 		old := f.row("codex", "gpt", tc.old, 1, syncagg.ScopeDeviceLocal)
 		old.Requests = 3
 		next := old

@@ -26,6 +26,46 @@ verified public total, publish a README, or change another device's local rows.
    and check the affected dates before allowing further writes. Keep a
    database backup for recovery outside the undo conditions below.
 
+## Reconnect a ledger safely
+
+The CLI keeps a random source identity in the durable ledger. The value
+sent to Hosted is specific to the service and account. It cannot sign in or
+revoke a device. Keep the ledger in a private, consistent backup. An index
+rebuild preserves the identity. A copy of a ledger represents the **same**
+source, so avoid collecting divergent usage into separate writable copies.
+
+* On upgrade, run `wheretoken sync` from the existing pairing first. If the
+  original credential is still available, signing in again can also register
+  that ledger. Subsequent logins can reuse its history after logout, even
+  though the new device bearer and revocation entry are different.
+* If Hosted already has usage and cannot match this ledger, login stops
+  before uploading. Compare the displayed source ID and date range with
+  your device records. Dates alone cannot establish identity. If recovering
+  the **same** source, revoke all active credentials for it in the dashboard,
+  then use `wheretoken login --resume-source ID --no-sync`. Inspect
+  `wheretoken sync reconcile --dry-run` before resuming normal sync. A
+  confirmed recovery retires the old source binding. Older backups then
+  require confirmation too. A successful recovery keeps the original
+  accounting keys, retired keys and approval history.
+* Use `wheretoken login --new-source` only for an **independent** ledger.
+  Its device-local usage adds to other devices, even for identical dates,
+  models and amounts. Never select this option to bypass a conflict.
+  Account-global usage keeps its provider account identity.
+* If two older device IDs already contain duplicated imports, stop both
+  writers and retain the original records for review. Source recovery
+  cannot prove which historical events overlap. It will not merge two
+  populated histories or remove a device's totals by matching amounts.
+
+An old CLI can continue writing to its own unbound history. Once a ledger
+has enrolled, its next write requires the same binding. A new, unrecognized
+writer cannot silently start a second copy of existing local history.
+If an approval response is lost after credential issuance, sign in again
+and revoke any unused device in the dashboard. The same challenge cannot
+issue a second credential.
+
+Deleting usage removes the accounting history and guards but retains
+pairing links. Deleting the account also removes those links.
+
 ## Preview, apply and undo
 
 Run each command separately. Replace `PLAN_ID` with the 64 lowercase hex

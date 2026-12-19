@@ -34,6 +34,11 @@ func (s *server) putSyncBatch(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid schema", http.StatusBadRequest)
 		return
 	}
+	dev, err = s.opts.Store.usageDevice(r.Context(), dev)
+	if err != nil {
+		writeDeviceLookupError(w, err)
+		return
+	}
 	if batch.DeviceID != "" && batch.DeviceID != dev.PublicID {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
@@ -46,8 +51,13 @@ func (s *server) putSyncBatch(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "payload too large", http.StatusRequestEntityTooLarge)
 		return
 	}
-	if err := s.opts.Store.SyncBatch(r.Context(), user.ID, dev.ID, batch); err != nil {
+	if err := s.opts.Store.syncAuthorized(r.Context(), user.ID, dev, batch, r.Header.Get("X-WhereToken-Usage-Source")); err != nil {
 		switch err {
+		case errSourceChoice, errSourceConflict:
+			w.Header().Set("X-WhereToken-Usage-Source", "required")
+			http.Error(w, "upgrade and confirm usage source", 409)
+		case ErrUnauthorized:
+			writeDeviceLookupError(w, err)
 		case errReconciliationRequired:
 			w.Header().Set("X-WhereToken-Reconcile", "required")
 			http.Error(w, "reconciliation required", http.StatusConflict)

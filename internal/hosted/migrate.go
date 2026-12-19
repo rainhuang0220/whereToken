@@ -3,6 +3,8 @@ package hosted
 import "context"
 
 var migrations = []string{
+	usageSourceMigration,
+	codexProofMigration,
 	`CREATE TABLE IF NOT EXISTS users (
   id BIGINT NOT NULL AUTO_INCREMENT,
   public_id CHAR(36) NOT NULL,

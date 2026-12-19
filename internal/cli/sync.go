@@ -117,6 +117,9 @@ func (a *App) syncResult(flags Flags, home adapter.Home, res scan.Result, pair c
 	if err != nil {
 		return 0, 0, err
 	}
+	if err := a.attachCorrectionReceipts(home, &batch); err != nil {
+		return 0, 0, err
+	}
 	raw, err := json.Marshal(batch)
 	if err != nil {
 		return 0, 0, err
@@ -127,12 +130,20 @@ func (a *App) syncResult(flags Flags, home adapter.Home, res scan.Result, pair c
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+pair.Token)
+	binding, err := a.usageBinding(home, pair, a.hostedBase())
+	if err != nil {
+		return 0, 0, err
+	}
+	req.Header.Set("X-WhereToken-Usage-Source", binding)
 	resp, err := a.pairedDo(home, pair, a.doHTTP)(req)
 	if err != nil {
 		return 0, 0, err
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
+	if resp.StatusCode == http.StatusConflict && resp.Header.Get("X-WhereToken-Usage-Source") == "required" {
+		return 0, 0, fmt.Errorf("check the original ledger and run wheretoken login to confirm the usage source")
+	}
 	if resp.StatusCode == http.StatusConflict && resp.Header.Get("X-WhereToken-Reconcile") == "required" {
 		return 0, 0, fmt.Errorf("sync needs review. Run wheretoken sync reconcile --dry-run")
 	}

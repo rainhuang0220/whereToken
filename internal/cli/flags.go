@@ -66,6 +66,8 @@ type Flags struct {
 	CursorAction         string
 	CollectAction        string
 	NoSync               bool
+	NewSource            bool
+	ResumeSource         string
 	CardPath             string
 	ProfileAction        string
 	ProfileRefreshAction string
@@ -107,6 +109,9 @@ func Parse(args []string) (Flags, error) {
 	}
 	if f.Explain && f.Command != CommandReport {
 		return Flags{}, usageError{msg: "--explain applies to the usage report only"}
+	}
+	if f.saw("new-source", "resume-source") && (f.Command != CommandLogin || f.saw("resume-source") && (f.NewSource || !sourceUUID.MatchString(f.ResumeSource))) {
+		return Flags{}, usageError{msg: "use login --new-source or login --resume-source ID"}
 	}
 	if f.saw("date") {
 		switch f.Command {
@@ -163,6 +168,9 @@ func parseArgs(args []string) (Flags, error) {
 			return Flags{}, usageError{msg: fmt.Sprintf("unknown command %q\ntry `wheretoken --help`", tail[0])}
 		}
 		tail = tail[1:]
+	}
+	if f.Command != CommandLogin && f.saw("new-source", "resume-source") {
+		return Flags{}, usageError{msg: "source selection requires login"}
 	}
 	if f.Command == CommandSync && len(tail) > 0 && tail[0] == "reconcile" {
 		if err := parseReconcile(&f, tail[1:]); err != nil {
@@ -312,6 +320,8 @@ func newFlagSet(f *Flags, tf *toolFlags) *flag.FlagSet {
 	fs.IntVar(&f.Width, "width", f.Width, "")
 	fs.StringVar(&f.RankPeriod, "rank", f.RankPeriod, "")
 	fs.BoolVar(&f.NoCommunity, "no-community", f.NoCommunity, "")
+	fs.BoolVar(&f.NewSource, "new-source", f.NewSource, "")
+	fs.StringVar(&f.ResumeSource, "resume-source", f.ResumeSource, "")
 	fs.BoolVar(&f.NoSync, "no-sync", f.NoSync, "")
 	fs.BoolVar(&f.IncludeModels, "include-models", f.IncludeModels, "")
 	fs.BoolVar(&f.IncludeCost, "include-cost", f.IncludeCost, "")
