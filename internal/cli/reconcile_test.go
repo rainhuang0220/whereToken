@@ -19,7 +19,8 @@ import (
 )
 
 func TestReviewAndReplayExactBatch(t *testing.T) {
-	id := strings.Repeat("a", 64)
+	var id string
+	var result syncagg.ReconcileResult
 	app, out, errs := testApp([]string{"sync", "reconcile", "--dry-run"})
 	home := testhome.New(t.TempDir())
 	app.Home = home
@@ -39,14 +40,19 @@ func TestReviewAndReplayExactBatch(t *testing.T) {
 			t.Fatal("request encoding")
 		}
 		batch, _ := json.Marshal(request.Batch)
-		result := syncagg.ReconcileResult{PlanID: id, Changes: []syncagg.ReconcileChange{{Tool: "claude", Date: "2026-08-16", Reason: "model_rekey", Before: []syncagg.DailyModel{{Model: "old", Miss: 21}}, After: []syncagg.DailyModel{{Model: "new", Miss: 21}}}}}
 		switch request.Action {
 		case "plan":
 			if request.PlanID != "" || request.Batch.DeviceID != "prior-id" || len(request.Batch.DailyModelUsage) == 0 {
 				t.Fatal("empty scan")
 			}
 			reviewed = batch
-			result.Status = "ready"
+			next := request.Batch.DailyModelUsage[0]
+			old := next
+			old.Revision--
+			old.Model = "old"
+			result = syncagg.ReconcileResult{BatchHash: request.Batch.ReviewHash(), Status: "ready", Changes: []syncagg.ReconcileChange{{Tool: next.Tool, Date: next.Date, Reason: "model_rekey", Before: []syncagg.DailyModel{old}, After: []syncagg.DailyModel{next}}}}
+			id = result.ExpectedID(request.Batch.DeviceID)
+			result.PlanID = id
 		case "apply":
 			if request.PlanID != id || !bytes.Equal(batch, reviewed) {
 				t.Fatal("replay drifted")
@@ -62,7 +68,7 @@ func TestReviewAndReplayExactBatch(t *testing.T) {
 		}
 		return jsonRes(200, result)
 	}
-	if app.Run() != ExitOK || calls != 1 || scans != 1 || !strings.Contains(out.String(), id) || !strings.Contains(out.String(), "old") || !strings.Contains(out.String(), "new") {
+	if app.Run() != ExitOK || calls != 1 || scans != 1 || !strings.Contains(out.String(), id) || !strings.Contains(out.String(), "old") || !strings.Contains(out.String(), "claude-opus-4.6") {
 		t.Fatalf("preview missing: %s %s", errs, out)
 	}
 	path := filepath.Join(filepath.Dir(community.ConfigPath(home)), "reconcile", id+".json")
@@ -105,6 +111,19 @@ func TestReviewAndReplayExactBatch(t *testing.T) {
 	if app.Run() != ExitFail || calls != 3 {
 		t.Fatal("sent modified plan")
 	}
+	// Recomputing the local endpoint digest cannot change what the plan ID approves.
+	var changed reviewedBatch
+	if err := json.Unmarshal(saved, &changed); err != nil {
+		t.Fatal(err)
+	}
+	changed.Batch.IdempotencyKey = "changed"
+	changed.Digest = app.reviewDigest(id, changed.Batch)
+	if err := os.WriteFile(path, mustJSON(changed), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if app.Run() != ExitFail || calls != 3 {
+		t.Fatal("sent a substituted batch with a recomputed local digest")
+	}
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
@@ -146,5 +165,21 @@ func TestConflictSuggestsReviewAndSkipsProjection(t *testing.T) {
 	}
 	if a.Run() != ExitFail || calls != 1 || !strings.Contains(e.String(), "sync reconcile --dry-run") {
 		t.Fatal("missing safe review path")
+	}
+}
+
+func TestReconcileRejectsUnboundPreview(t *testing.T) {
+	app, out, errs := testApp([]string{"sync", "reconcile", "--dry-run"})
+	app.Home = testhome.New(t.TempDir())
+	app.Creds = &memCreds{m: priorPairing()}
+	id := strings.Repeat("b", 64)
+	app.HTTPDo = func(*http.Request) (*http.Response, error) {
+		return jsonRes(200, syncagg.ReconcileResult{PlanID: id, Status: "ready", Changes: []syncagg.ReconcileChange{{Reason: "private-fixture"}}})
+	}
+	if app.Run() != ExitFail || strings.Contains(out.String()+errs.String(), "private-fixture") {
+		t.Fatal("accepted or printed an unbound preview")
+	}
+	if _, err := os.Stat(reviewPath(app.Home, id)); !os.IsNotExist(err) {
+		t.Fatal("saved a fake review")
 	}
 }

@@ -80,8 +80,15 @@ keys with different data and malformed or duplicate keys. A disappearing
 model, a retired key returning, or a smaller component in a represented
 day normally returns HTTP 409 with `X-WhereToken-Reconcile: required`.
 The review endpoint is `POST /api/v1/sync/reconcile` with the paired device
-bearer. The plan ID binds the user, device, batch and exact aggregate
-changes. It grants no access on its own.
+bearer. The CLI and service independently compute the plan ID from the public
+device ID, batch digest and a digest of the exact ordered before/after rows.
+The service separately checks the pairing, user and writer under lock.
+The CLI rejects mismatched days, unsupported reasons, changed components,
+missing keys and receipts for a different batch. An unchanged shared Cursor
+row keeps its original revision and derivation. Undo returns the stored batch
+digest so a receipt can be checked without a local file. A plan ID grants no
+access on its own. If a preview predates these checks, generate it again on
+the upgraded service before applying.
 
 * **Model change** (`model_rekey`). The old and new keys must belong to the
   same day, tool, scope and source. Miss, cache read, cache create, output,

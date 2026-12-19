@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -11,7 +12,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/rainhuang0220/whereToken/internal/adapter"
 	"github.com/rainhuang0220/whereToken/internal/community"
@@ -21,13 +21,7 @@ import (
 
 const maxPlanBytes = (2 << 20) + 1024
 
-func validPlanID(id string) bool {
-	if len(id) != 64 || strings.ToLower(id) != id {
-		return false
-	}
-	_, err := hex.DecodeString(id)
-	return err == nil
-}
+func validPlanID(id string) bool { return syncagg.ValidReviewID(id) }
 
 func parseReconcile(f *Flags, args []string) error {
 	switch {
@@ -44,8 +38,9 @@ func parseReconcile(f *Flags, args []string) error {
 // The digest detects accidental edits and prevents sending the batch to
 // another endpoint. The server separately authorizes and recomputes the plan.
 type reviewedBatch struct {
-	Batch  syncagg.Batch `json:"batch"`
-	Digest string        `json:"digest"`
+	Batch       syncagg.Batch `json:"batch"`
+	Digest      string        `json:"digest"`
+	ChangesHash string        `json:"changes_hash"`
 }
 
 func (a *App) reviewDigest(id string, b syncagg.Batch) string {
@@ -57,7 +52,8 @@ func reviewPath(home adapter.Home, id string) string {
 	return filepath.Join(filepath.Dir(community.ConfigPath(home)), "reconcile", id+".json")
 }
 
-func (a *App) saveReview(home adapter.Home, id string, b syncagg.Batch) error {
+func (a *App) saveReview(home adapter.Home, review syncagg.ReconcileResult, b syncagg.Batch) error {
+	id := review.PlanID
 	path := reviewPath(home, id)
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -70,7 +66,7 @@ func (a *App) saveReview(home adapter.Home, id string, b syncagg.Batch) error {
 	if err := os.Chmod(dir, 0700); err != nil {
 		return err
 	}
-	raw, err := json.Marshal(reviewedBatch{b, a.reviewDigest(id, b)})
+	raw, err := json.Marshal(reviewedBatch{b, a.reviewDigest(id, b), review.ChangesHash()})
 	if err != nil || len(raw) > maxPlanBytes {
 		return errors.New("invalid review size")
 	}
@@ -107,7 +103,8 @@ func (a *App) loadReview(home adapter.Home, id, device string) (syncagg.Batch, e
 	raw, err := io.ReadAll(io.LimitReader(f, maxPlanBytes+1))
 	var saved reviewedBatch
 	if err != nil || len(raw) > maxPlanBytes || json.Unmarshal(raw, &saved) != nil || !bytes.Equal(raw, mustJSON(saved)) || saved.Batch.DeviceID != device ||
-		saved.Digest != a.reviewDigest(id, saved.Batch) || saved.Batch.Validate() != nil {
+		saved.Digest != a.reviewDigest(id, saved.Batch) || saved.Batch.Validate() != nil ||
+		syncagg.ReviewPlanID(device, saved.Batch.ReviewHash(), saved.ChangesHash) != id {
 		return syncagg.Batch{}, errStalePlan
 	}
 	return saved.Batch, nil
@@ -161,34 +158,32 @@ func (a *App) reconcile(flags Flags, home adapter.Home) error {
 	}
 	const maxResponse = 16 << 20
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
+	key, keyErr := base64.RawURLEncoding.DecodeString(pair.HMAC)
 	var result syncagg.ReconcileResult
-	if err != nil || len(body) > maxResponse || json.Unmarshal(body, &result) != nil {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	if err != nil || len(body) > maxResponse || dec.Decode(&result) != nil || dec.Decode(new(any)) != io.EOF || keyErr != nil || !result.Verify(in, pair.DeviceID, key) {
 		return errors.New("invalid history review response")
 	}
 	return a.reviewResult(home, in, result)
 }
 
 func (a *App) reviewResult(home adapter.Home, in syncagg.ReconcileRequest, r syncagg.ReconcileResult) error {
-	if in.Action == "plan" && r.Status == "unchanged" && len(r.Changes) == 0 && r.PlanID == "" {
+	switch r.Status {
+	case "unchanged":
 		fmt.Fprintln(a.Stdout, "No history changes needed for the submitted days.")
-		return nil
-	}
-	if len(r.Changes) == 0 {
-		return errors.New("empty history review response")
-	}
-	switch {
-	case in.Action == "plan" && r.Status == "blocked" && r.PlanID == "":
+	case "blocked":
 		a.printReview(r)
 		return errors.New("insufficient evidence for migration. History preserved")
-	case in.Action == "plan" && r.Status == "ready" && validPlanID(r.PlanID):
-		if err := a.saveReview(home, r.PlanID, in.Batch); err != nil {
+	case "ready":
+		if err := a.saveReview(home, r, in.Batch); err != nil {
 			return errors.New("could not save the review. History preserved")
 		}
 		a.printReview(r)
 		fmt.Fprintf(a.Stdout, "To confirm these changes, run wheretoken sync reconcile --apply %s\n", r.PlanID)
-	case in.Action == "apply" && r.Status == "applied" && r.PlanID == in.PlanID:
+	case "applied":
 		fmt.Fprintf(a.Stdout, "Applied %s. Run wheretoken sync to upload new usage. To revert unchanged rows, run wheretoken sync reconcile --undo %s\n", r.PlanID, r.PlanID)
-	case in.Action == "undo" && r.Status == "reverted" && r.PlanID == in.PlanID:
+	case "reverted":
 		fmt.Fprintf(a.Stdout, "Reverted %s\n", r.PlanID)
 	default:
 		return errors.New("unexpected history review response")

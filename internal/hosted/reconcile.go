@@ -3,7 +3,6 @@ package hosted
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
@@ -25,26 +24,7 @@ func validBatchOwner(batch syncagg.Batch, device Device, user User) bool {
 	if batch.DeviceID != device.PublicID || strings.TrimSpace(batch.IdempotencyKey) == "" {
 		return false
 	}
-	return validLocalSources(batch.DailyModelUsage, device, user)
-}
-
-func validLocalSources(rows []syncagg.DailyModel, device Device, user User) bool {
-	local := map[string]string{}
-	for _, r := range rows {
-		if r.SourceScope == syncagg.ScopeDeviceLocal {
-			if local[r.Tool] == "" {
-				hash, err := syncagg.SourceKeyHash(user.SourceHMACKey, r.Tool, r.SourceScope, device.PublicID)
-				if err != nil {
-					return false
-				}
-				local[r.Tool] = hash
-			}
-			if r.SourceKeyHash != local[r.Tool] {
-				return false
-			}
-		}
-	}
-	return true
+	return syncagg.LocalSourcesMatch(batch.DailyModelUsage, device.PublicID, user.SourceHMACKey)
 }
 
 func (s *server) reconcileUsage(w http.ResponseWriter, r *http.Request) {
@@ -96,7 +76,7 @@ func validReconcileRequest(req syncagg.ReconcileRequest, dev Device, user User) 
 			return false
 		}
 	case "apply", "undo":
-		if _, err := hex.DecodeString(req.PlanID); err != nil || len(req.PlanID) != 64 || strings.ToLower(req.PlanID) != req.PlanID {
+		if !syncagg.ValidReviewID(req.PlanID) {
 			return false
 		}
 		if req.Action == "undo" {
@@ -115,14 +95,13 @@ func validReconcileRequest(req syncagg.ReconcileRequest, dev Device, user User) 
 func (s *Store) reconcile(ctx context.Context, user User, dev Device, req syncagg.ReconcileRequest) (syncagg.ReconcileResult, error) {
 	userID := user.ID
 	var result syncagg.ReconcileResult
-	body, err := json.Marshal(req.Batch)
+	batchHash, err := hex.DecodeString(req.Batch.ReviewHash())
 	if err != nil {
 		return result, err
 	}
-	batchHash := sha256.Sum256(body)
 	err = s.withUserTx(ctx, userID, func(tx *sql.Tx) error {
 		var active int64
-		if err := tx.QueryRowContext(ctx, `SELECT id FROM devices WHERE id=? AND user_id=? AND revoked_at IS NULL FOR UPDATE`, dev.ID, userID).Scan(&active); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT id FROM devices WHERE id=? AND user_id=? AND public_id=? AND revoked_at IS NULL FOR UPDATE`, dev.ID, userID, dev.PublicID).Scan(&active); err != nil {
 			if err == sql.ErrNoRows {
 				return errReconciliationChanged
 			}
@@ -138,8 +117,12 @@ func (s *Store) reconcile(ctx context.Context, user User, dev Device, req syncag
 					return err
 				}
 				result.PlanID = req.PlanID
+				result.BatchHash = hex.EncodeToString(stored)
+				if result.ExpectedID(dev.PublicID) != req.PlanID {
+					return errReconciliationChanged
+				}
 				if req.Action == "apply" {
-					if reverted.Valid || !bytes.Equal(stored, batchHash[:]) {
+					if reverted.Valid || !bytes.Equal(stored, batchHash) {
 						return errReconciliationChanged
 					}
 					result.Status = "applied"
@@ -181,11 +164,9 @@ func (s *Store) reconcile(ctx context.Context, user User, dev Device, req syncag
 		if err != nil {
 			return err
 		}
+		result.BatchHash = hex.EncodeToString(batchHash)
 		if result.Status == "ready" {
-			h := sha256.New()
-			_ = json.NewEncoder(h).Encode([]any{"usage-reconcile-v1", userID, dev.ID, batchHash})
-			h.Write(entries)
-			result.PlanID = hex.EncodeToString(h.Sum(nil))
+			result.PlanID = result.ExpectedID(dev.PublicID)
 		}
 		if req.Action == "plan" {
 			return nil
@@ -198,7 +179,7 @@ func (s *Store) reconcile(ctx context.Context, user User, dev Device, req syncag
 				return err
 			}
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO usage_reconciliations (user_id,device_id,plan_id,idempotency_key,batch_hash,changes_json,applied_at) VALUES (?,?,?,?,?,?,?)`, userID, dev.ID, result.PlanID, req.Batch.IdempotencyKey, batchHash[:], entries, s.clock())
+		_, err = tx.ExecContext(ctx, `INSERT INTO usage_reconciliations (user_id,device_id,plan_id,idempotency_key,batch_hash,changes_json,applied_at) VALUES (?,?,?,?,?,?,?)`, userID, dev.ID, result.PlanID, req.Batch.IdempotencyKey, batchHash, entries, s.clock())
 		result.Status = "applied"
 		return err
 	})

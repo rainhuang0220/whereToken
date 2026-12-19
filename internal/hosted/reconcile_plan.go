@@ -3,7 +3,6 @@ package hosted
 import (
 	"context"
 	"database/sql"
-	"math"
 	"sort"
 	"strings"
 
@@ -186,7 +185,7 @@ func changesFor(days map[usageDay]*dayComparison, dev Device, user User) (syncag
 		if !review {
 			continue
 		}
-		if !validLocalSources(d.before, dev, user) {
+		if !syncagg.LocalSourcesMatch(d.before, dev.PublicID, user.SourceHMACKey) {
 			d.ambiguous = true
 		}
 		reason := d.prove(dev.ID)
@@ -205,124 +204,23 @@ func changesFor(days map[usageDay]*dayComparison, dev Device, user User) (syncag
 	return result, nil
 }
 
-// Compare nonnegative components independently. A matching grand total
-// cannot establish that cache reads, output or requests were preserved.
-type measures struct {
-	tokens          [4]int64
-	requests, turns int64
-}
-
-func (m *measures) add(r syncagg.DailyModel) bool {
-	for i, n := range [4]int64{r.Miss, r.CacheRead, r.CacheCreate, r.Output} {
-		if n < 0 || n > math.MaxInt64-m.tokens[i] {
-			return false
-		}
-		m.tokens[i] += n
-	}
-	if r.Requests < 0 || r.Requests > math.MaxInt64-m.requests || r.UserTurns < 0 {
-		return false
-	}
-	m.requests += r.Requests
-	m.turns = max(m.turns, r.UserTurns)
-	return true
-}
-
+// Hosted alone can attest writer ownership, unrelated accounts and retired
+// keys. The component and scope checks are shared with the reviewing client.
 func (d *dayComparison) prove(deviceID int64) string {
-	if d.ambiguous || len(d.before) == 0 || len(d.after) == 0 {
+	if d.ambiguous {
 		return ""
 	}
-	before, after := indexUsage(d.before), indexUsage(d.after)
-	var oldTotals, newTotals measures
-	var removed, added, unrelatedChange bool
-	var localKey, reason string
-	revision := d.after[0].Revision
-	for _, r := range d.after {
-		if r.Revision != revision || !newTotals.add(r) {
-			return ""
-		}
-		if r.SourceScope == syncagg.ScopeDeviceLocal {
-			localKey = r.SourceKeyHash
-		}
-		if _, ok := before[keyOf(r)]; !ok {
-			added = true
-		}
+	after, reason := syncagg.ReviewDay(d.before, d.after)
+	if reason == "" || (d.otherAccount && reason != "model_rekey") {
+		return ""
 	}
+	candidate := indexUsage(after)
 	for _, old := range d.before {
 		k := keyOf(old)
-		incoming, kept := after[k]
-		if revision <= old.Revision {
-			return ""
-		}
-		if !kept {
-			removed = true
-		}
-		if old.SourceScope == syncagg.ScopeDeviceLocal && old.SourceKeyHash != localKey && !(old.Tool == "cursor" && old.Derivation == event.DeriveRetained && localKey == "") {
-			return ""
-		}
-		if old.SourceScope == syncagg.ScopeAccountGlobal && kept && !decreased(old, incoming) && !decreased(incoming, old) {
-			// A global row may belong to a second writer. It is read-only
-			// evidence, not a row this device can withdraw or claim.
-			for i, r := range d.after {
-				if keyOf(r) == k {
-					d.after[i] = old
-					break
-				}
-			}
-		} else if d.writers[k] != deviceID {
-			return ""
-		}
-		if d.global != "" && old.Tool == "cursor" && old.SourceScope == syncagg.ScopeDeviceLocal && hasTokens(old) && (!kept || decreased(old, incoming)) {
-			if old.Derivation != event.DeriveRetained || d.otherAccount || hasTokens(incoming) || old.Requests != incoming.Requests || old.UserTurns != incoming.UserTurns {
-				return ""
-			}
-			target := usageKey{syncagg.ScopeAccountGlobal, d.global, old.Vendor, old.Model}
-			g, ok := after[target]
-			if !ok || (g.Derivation != event.DeriveProviderAPI && g.Derivation != event.DeriveRetained) || g.Requests != 0 || g.UserTurns != 0 || g.Miss != old.Miss || g.Output != old.Output || g.CacheRead != old.CacheRead || g.CacheCreate != old.CacheCreate {
-				return ""
-			}
-			if prior, already := before[target]; already {
-				if decreased(prior, g) || decreased(g, prior) {
-					return ""
-				}
-				// Remove only the proven duplicate. The existing account row
-				// stays byte-for-byte unchanged, including its original writer.
-				old.Miss, old.CacheRead, old.CacheCreate, old.Output = 0, 0, 0, 0
-				reason = "cursor_duplicate"
-			} else if reason == "" {
-				reason = "cursor_scope"
-			}
-		} else if kept && decreased(old, incoming) {
-			// A rename elsewhere cannot authorize a reduction on a retained key.
-			return ""
-		} else if !kept || decreased(incoming, old) {
-			unrelatedChange = true
-		}
-		if !oldTotals.add(old) {
+		if candidate[k] != old && d.writers[k] != deviceID {
 			return ""
 		}
 	}
-	if oldTotals != newTotals {
-		return ""
-	}
-	if reason != "" {
-		if unrelatedChange {
-			return ""
-		}
-		return reason
-	}
-	if !removed || !added {
-		return ""
-	}
-	// A pure rekey cannot change scope or transfer between accounts.
-	for _, old := range d.before {
-		if old.SourceScope != d.after[0].SourceScope || old.SourceKeyHash != d.after[0].SourceKeyHash {
-			return ""
-		}
-	}
-	for _, next := range d.after {
-		if next.SourceScope != d.before[0].SourceScope || next.SourceKeyHash != d.before[0].SourceKeyHash {
-			return ""
-		}
-	}
-	return "model_rekey"
+	d.after = after
+	return reason
 }

@@ -80,6 +80,9 @@ func (f reconcileFixture) reconcile(action, id string, batch syncagg.Batch, stat
 	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || result.Status != status {
 		f.t.Fatalf("status %q want %q, %v", result.Status, status, err)
 	}
+	if !result.Verify(syncagg.ReconcileRequest{Action: action, PlanID: id, Batch: batch}, f.dev.PublicID, f.user.SourceHMACKey) {
+		f.t.Fatalf("client rejected %s %s response", action, status)
+	}
 	if status == "ready" && (!regexp.MustCompile("^[a-f0-9]{64}$").MatchString(result.PlanID) || len(result.Changes) == 0) {
 		f.t.Fatal("missing plan details")
 	}
@@ -457,5 +460,23 @@ func TestReconcileConcurrentRetryAndRetiredKeyAlias(t *testing.T) {
 	}
 	old.Model, old.Revision = "OLD", 3
 	f.send("PUT", "batch", f.batch(old, next), 409)
+	f.total("codex", 100)
+}
+
+func TestReconcileRejectsDamagedAudit(t *testing.T) {
+	f := reconciliationDevice(t, User{})
+	old := f.row("codex", "old", 100, 1, syncagg.ScopeDeviceLocal)
+	next := f.row("codex", "new", 100, 2, syncagg.ScopeDeviceLocal)
+	f.send("PUT", "batch", f.batch(old), 200)
+	b := f.batch(next)
+	p := f.reconcile("plan", "", b, "ready")
+	f.reconcile("apply", p.PlanID, b, "applied")
+	p.Changes[0].Before[0].Miss++
+	raw, _ := json.Marshal(p.Changes)
+	if _, err := f.st.db.Exec("UPDATE usage_reconciliations SET changes_json=? WHERE user_id=? AND plan_id=?", raw, f.user.ID, p.PlanID); err != nil {
+		t.Fatal(err)
+	}
+	f.send("POST", "reconcile", syncagg.ReconcileRequest{Action: "apply", PlanID: p.PlanID, Batch: b}, 409)
+	f.send("POST", "reconcile", syncagg.ReconcileRequest{Action: "undo", PlanID: p.PlanID}, 409)
 	f.total("codex", 100)
 }
