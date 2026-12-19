@@ -482,7 +482,11 @@ func (a *App) renderReport(flags Flags, home adapter.Home, res scan.Result, cach
 			snap.Notes = append([]string{msg}, snap.Notes...)
 		}
 	}
-	a.attachCommunity(&snap, flags, home, res.Events)
+	if res.PublicationBlocked() {
+		snap.Community = community.EmptyView(community.StatusUnavailable, community.DisclaimerEN)
+	} else {
+		a.attachCommunity(&snap, flags, home, res.Events)
+	}
 	stop()
 	if flags.JSON {
 		if err := report.WriteJSON(a.Stdout, snap); err != nil {
@@ -500,6 +504,11 @@ func (a *App) renderReport(flags Flags, home adapter.Home, res scan.Result, cach
 }
 
 func (a *App) runScanJSON(home adapter.Home, quiet, offline bool) int {
+	flags := Flags{Quiet: true, Offline: offline}
+	var pair credstore.Pairing
+	if !a.wantOffline(flags) {
+		pair, _ = a.syncCreds(home)
+	}
 	res := a.doScan(home, quiet, offline, false)
 	if res.Failure != "" {
 		return a.scanFailure(res)
@@ -508,7 +517,11 @@ func (a *App) runScanJSON(home adapter.Home, quiet, offline bool) int {
 		fmt.Fprintln(a.Stderr, err.Error())
 		return ExitFail
 	}
-	a.maybeHostedSync(Flags{Quiet: true, Offline: offline}, home, res)
+	if pair.Token != "" && !res.Offline {
+		if _, _, err := a.syncResult(flags, home, res, pair); err != nil {
+			fmt.Fprintf(a.Stderr, "hosted sync skipped: %s\n", err)
+		}
+	}
 	return ExitOK
 }
 

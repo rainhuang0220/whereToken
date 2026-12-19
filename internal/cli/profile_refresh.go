@@ -477,6 +477,7 @@ func (a *App) executeProfileRefresh(ctx context.Context, flags Flags, home adapt
 		return ExitOK
 	}
 	defer release()
+	pair, loginErr := a.profileRefreshCreds(home)
 	res := a.doScanWithKeychainPolicy(home, flags.Quiet, flags.Offline, flags.ASCII, false, true)
 	if res.Failure != "" {
 		a.noteRefresh(home, publicprofile.PhaseFailed, publicprofile.CodeWillRetry)
@@ -494,7 +495,12 @@ func (a *App) executeProfileRefresh(ctx context.Context, flags Flags, home adapt
 		a.noteRefresh(home, publicprofile.PhaseFailed, publicprofile.CodeWillRetry)
 		return a.refreshFailed()
 	}
-	token, login, loginErr := a.profileRefreshCreds(home)
+	if res.PublicationBlocked() {
+		a.noteRefresh(home, publicprofile.PhaseFailed, publicprofile.CodeWillRetry)
+		fmt.Fprintln(a.Stderr, "public profile not updated: unresolved Codex counters")
+		return ExitFail
+	}
+	login := pair.Login
 	pagesExpected := login == "rainhuang0220" && a.hostedBase() == HostedWebURL
 	if loginErr != nil {
 		result := publicprofile.ApplyResult{Auth: true}
@@ -513,7 +519,7 @@ func (a *App) executeProfileRefresh(ctx context.Context, flags Flags, home adapt
 		}
 	}
 	ctx = a.withCorrectionPermit(ctx, home)
-	publisher := projectionClient{app: a, token: token, login: login}
+	publisher := projectionClient{app: a, home: home, pair: pair, login: login}
 	applied := publicprofile.ApplyRefresh(ctx, snap, a.Now(), false, publisher)
 	if err := a.saveRefreshCollection(home, res.Collection, snap, applied, pagesExpected); err != nil {
 		a.noteRefresh(home, publicprofile.PhaseFailed, publicprofile.CodeWillRetry)
@@ -707,7 +713,7 @@ func refreshDetailSafe(s string) bool {
 }
 
 func (a *App) setCommitAuthor(home adapter.Home, enabled bool) int {
-	token, _, err := a.profileRefreshCreds(home)
+	pair, err := a.profileRefreshCreds(home)
 	if err != nil {
 		fmt.Fprintln(a.Stderr, "not signed in; run wheretoken login")
 		return ExitFail
@@ -722,8 +728,8 @@ func (a *App) setCommitAuthor(home adapter.Home, enabled bool) int {
 		return ExitFail
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+token)
-	resp, err := a.refreshDo(req)
+	req.Header.Set("Authorization", "Bearer "+pair.Token)
+	resp, err := a.pairedDo(home, pair, a.refreshDo)(req)
 	if err != nil {
 		fmt.Fprintln(a.Stderr, "public profile refresh failed; will retry")
 		return ExitFail
@@ -744,17 +750,15 @@ func (a *App) setCommitAuthor(home adapter.Home, enabled bool) int {
 	return ExitOK
 }
 
-func (a *App) profileRefreshCreds(home adapter.Home) (token, login string, err error) {
-	cs := a.credStore(home)
-	token, err = cs.Get(credstore.KeyDeviceToken)
-	if err != nil || token == "" {
-		return "", "", fmt.Errorf("not logged in; run wheretoken login")
+func (a *App) profileRefreshCreds(home adapter.Home) (credstore.Pairing, error) {
+	pair, err := a.pairings(home).Snapshot()
+	if err != nil {
+		return credstore.Pairing{}, err
 	}
-	login, err = cs.Get(credstore.KeyLogin)
-	if err != nil || !refreshLoginOK(login) {
-		return "", "", fmt.Errorf("not logged in; run wheretoken login")
+	if pair.Token == "" || !refreshLoginOK(pair.Login) {
+		return credstore.Pairing{}, fmt.Errorf("not logged in; run wheretoken login")
 	}
-	return token, login, nil
+	return pair, nil
 }
 
 func refreshLoginOK(login string) bool {
@@ -778,7 +782,8 @@ func (a *App) scanLockPath(home adapter.Home) string {
 
 type projectionClient struct {
 	app   *App
-	token string
+	home  adapter.Home
+	pair  credstore.Pairing
 	login string
 }
 
@@ -823,7 +828,7 @@ func (p projectionClient) fetchOnce(req *http.Request) (publicprofile.RemoteView
 }
 
 func (p projectionClient) Put(ctx context.Context, body []byte) (publicprofile.PutResult, error) {
-	return p.app.putSanitizedProjectionDo(ctx, p.token, body, p.app.refreshDo)
+	return p.app.putSanitizedProjectionDo(ctx, p.pair.Token, body, p.app.pairedDo(p.home, p.pair, p.app.refreshDo))
 }
 
 func FormatProfileRefreshDoctor(home adapter.Home) string {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -21,6 +22,13 @@ import (
 )
 
 func (a *App) runSync(flags Flags, home adapter.Home) int {
+	if flags.Reconcile != "" {
+		if err := a.reconcile(flags, home); err != nil {
+			fmt.Fprintln(a.Stderr, err)
+			return ExitFail
+		}
+		return ExitOK
+	}
 	days, _, err := a.syncOnce(flags, home)
 	if err != nil {
 		fmt.Fprintln(a.Stderr, err.Error())
@@ -34,45 +42,49 @@ func (a *App) syncOnce(flags Flags, home adapter.Home) (days, sources int, err e
 	if a.wantOffline(flags) {
 		return 0, 0, fmt.Errorf("sync requires network access")
 	}
-	tok, devID, key, err := a.syncCreds(home)
+	pair, err := a.syncCreds(home)
 	if err != nil {
 		return 0, 0, err
 	}
 	res := a.doScan(home, flags.Quiet, flags.Offline, flags.ASCII)
-	return a.syncResult(flags, home, res, tok, devID, key)
+	return a.syncResult(flags, home, res, pair)
 }
 
-func (a *App) syncCreds(home adapter.Home) (token, deviceID string, key []byte, err error) {
-	cs := a.credStore(home)
-	token, err = cs.Get(credstore.KeyDeviceToken)
+func (a *App) syncCreds(home adapter.Home) (credstore.Pairing, error) {
+	pair, err := a.pairings(home).Snapshot()
 	if err != nil {
-		return "", "", nil, fmt.Errorf("not logged in; run wheretoken login")
+		return credstore.Pairing{}, err
 	}
-	deviceID, err = cs.Get(credstore.KeyDeviceID)
-	if err != nil || deviceID == "" || token == "" {
-		return "", "", nil, fmt.Errorf("incomplete pairing; run wheretoken login")
+	if pair.Token == "" {
+		return credstore.Pairing{}, fmt.Errorf("not logged in; run wheretoken login")
 	}
-	hmacB64, err := cs.Get(credstore.KeyHMAC)
-	if err != nil {
-		return "", "", nil, fmt.Errorf("missing pairing key; run wheretoken login")
+	if pair.DeviceID == "" {
+		return credstore.Pairing{}, fmt.Errorf("incomplete pairing; run wheretoken login")
 	}
-	key, err = base64.RawURLEncoding.DecodeString(hmacB64)
+	key, err := base64.RawURLEncoding.DecodeString(pair.HMAC)
 	if err != nil || len(key) != 32 {
-		return "", "", nil, fmt.Errorf("invalid pairing key; run wheretoken login")
+		return credstore.Pairing{}, fmt.Errorf("invalid pairing key; run wheretoken login")
 	}
-	return token, deviceID, key, nil
+	return pair, nil
 }
 
-func (a *App) syncResult(flags Flags, home adapter.Home, res scan.Result, tok, devID string, key []byte) (days, sources int, err error) {
+func (a *App) syncBatch(flags Flags, home adapter.Home, res scan.Result, pair credstore.Pairing) (syncagg.Batch, error) {
 	if res.Offline || a.wantOffline(flags) {
-		return 0, 0, fmt.Errorf("sync requires network access")
+		return syncagg.Batch{}, fmt.Errorf("sync requires network access")
 	}
 	if res.Failure != "" {
-		return 0, 0, fmt.Errorf("sync skipped: scan failed")
+		return syncagg.Batch{}, fmt.Errorf("sync skipped: scan failed")
+	}
+	if res.PublicationBlocked() {
+		return syncagg.Batch{}, fmt.Errorf("sync skipped: unresolved Codex counters")
+	}
+	key, err := base64.RawURLEncoding.DecodeString(pair.HMAC)
+	if err != nil || len(key) != 32 {
+		return syncagg.Batch{}, fmt.Errorf("invalid pairing key")
 	}
 	now := a.Now()
-	batch, err := syncagg.Build(syncagg.BuildInput{
-		DeviceID:            devID,
+	return syncagg.Build(syncagg.BuildInput{
+		DeviceID:            pair.DeviceID,
 		Timezone:            a.Loc.String(),
 		PriceCatalogVersion: price.CardVersion,
 		ClientVersion:       a.Version,
@@ -86,6 +98,10 @@ func (a *App) syncResult(flags Flags, home adapter.Home, res scan.Result, tok, d
 		Turns:               res.Turns,
 		Sources:             sourceInputs(res),
 	})
+}
+
+func (a *App) syncResult(flags Flags, home adapter.Home, res scan.Result, pair credstore.Pairing) (days, sources int, err error) {
+	batch, err := a.syncBatch(flags, home, res, pair)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -97,20 +113,18 @@ func (a *App) syncResult(flags Flags, home adapter.Home, res scan.Result, tok, d
 	if err != nil {
 		return 0, 0, err
 	}
-	// A scan can outlive a sign-out or account change. The device token
-	// is removed first and committed last by savePairing.
-	if current, err := a.credStore(home).Get(credstore.KeyDeviceToken); err != nil || current != tok || tok == "" {
-		return 0, 0, fmt.Errorf("device pairing changed during scan")
-	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+tok)
-	resp, err := a.doHTTP(req)
+	req.Header.Set("Authorization", "Bearer "+pair.Token)
+	resp, err := a.pairedDo(home, pair, a.doHTTP)(req)
 	if err != nil {
 		return 0, 0, err
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
-	if resp.StatusCode >= 400 {
+	if resp.StatusCode == http.StatusConflict && resp.Header.Get("X-WhereToken-Reconcile") == "required" {
+		return 0, 0, fmt.Errorf("sync needs review. Run wheretoken sync reconcile --dry-run")
+	}
+	if resp.StatusCode >= 300 {
 		return 0, 0, fmt.Errorf("sync failed: HTTP %d", resp.StatusCode)
 	}
 	n := 0
@@ -122,26 +136,13 @@ func (a *App) syncResult(flags Flags, home adapter.Home, res scan.Result, tok, d
 	if n == 0 {
 		n = len(batch.Sources)
 	}
-	if current, err := a.credStore(home).Get(credstore.KeyDeviceToken); err != nil || current != tok {
-		return len(batch.DailyModelUsage), n, fmt.Errorf("device pairing changed before public projection")
-	}
-	if err := a.uploadPublicProjection(flags, home, res, tok); err != nil {
+	if err := a.uploadPublicProjection(flags, home, res, pair); err != nil {
+		if errors.Is(err, credstore.ErrChanged) {
+			return len(batch.DailyModelUsage), n, err
+		}
 		fmt.Fprintf(a.Stderr, "public profile not updated: %s\n", err.Error())
 	}
 	return len(batch.DailyModelUsage), n, nil
-}
-
-func (a *App) maybeHostedSync(flags Flags, home adapter.Home, res scan.Result) {
-	if res.Failure != "" || res.Offline || a.wantOffline(flags) {
-		return
-	}
-	tok, devID, key, err := a.syncCreds(home)
-	if err != nil {
-		return
-	}
-	if _, _, err := a.syncResult(flags, home, res, tok, devID, key); err != nil {
-		fmt.Fprintf(a.Stderr, "hosted sync skipped: %s\n", err.Error())
-	}
 }
 
 func (a *App) startHostedRefresh(home adapter.Home, offline bool) {
@@ -152,7 +153,7 @@ func (a *App) startHostedRefresh(home adapter.Home, offline bool) {
 		ticker := time.NewTicker(15 * time.Minute)
 		defer ticker.Stop()
 		for range ticker.C {
-			if _, _, _, err := a.syncCreds(home); err != nil {
+			if _, err := a.syncCreds(home); err != nil {
 				continue
 			}
 			if _, _, err := a.syncOnce(Flags{Quiet: true, Offline: offline}, home); err != nil {
@@ -162,7 +163,7 @@ func (a *App) startHostedRefresh(home adapter.Home, offline bool) {
 	}()
 }
 
-func (a *App) uploadPublicProjection(flags Flags, home adapter.Home, res scan.Result, token string) error {
+func (a *App) uploadPublicProjection(flags Flags, home adapter.Home, res scan.Result, pair credstore.Pairing) error {
 	if flags.Offline || res.Offline {
 		return nil
 	}
@@ -189,7 +190,7 @@ func (a *App) uploadPublicProjection(flags Flags, home adapter.Home, res scan.Re
 	if err != nil {
 		return err
 	}
-	put, err := a.putSanitizedProjectionDo(context.Background(), token, raw, a.doHTTP)
+	put, err := a.putSanitizedProjectionDo(context.Background(), pair.Token, raw, a.pairedDo(home, pair, a.doHTTP))
 	if err != nil {
 		return err
 	}

@@ -27,6 +27,9 @@ USAGE
   wheretoken [flags] login [--no-sync]  pair this device, then sync aggregated usage
   wheretoken [flags] logout      revoke the device token
   wheretoken [flags] sync        upload daily usage and the sanitized public profile
+  wheretoken sync reconcile --dry-run    compare sanitized daily usage with hosted history
+  wheretoken sync reconcile --apply ID   apply exactly the reviewed changes
+  wheretoken sync reconcile --undo ID    revert only if the reviewed rows are unchanged
   wheretoken [flags] completion bash|zsh|fish|powershell
   wheretoken [flags] profile build <dir>     public snapshot + light/dark preview + live page
   wheretoken [flags] profile validate <path> check a profile.json or bundle

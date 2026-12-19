@@ -42,6 +42,7 @@ Register-ArgumentCompleter -Native -CommandName wheretoken -ScriptBlock {
     'completion' { @('bash','zsh','fish','powershell','--quiet','--help') }
     'card' { @('--quiet','--offline','--home','--help','--version') }
     'profile' { @('build','validate','palette','publish','refresh','status','on','off','watch','cobalt','magenta','newsprint','--include-models','--include-cost','--public-palette','--production','--allow-partial','--quiet','--offline','--home','--help') }
+    'sync' { @('reconcile','--dry-run','--apply','--undo','--quiet','--home','--help') }
     'login' { @('--no-sync','--quiet','--offline','--home','--help') }
     default { @('serve','scan','collect','sources','doctor','rebuild','update','uninstall','community','pricing','login','logout','sync','completion','card','profile','cursor','help','version','--help','--version','--json','--explain','--today','--since','--from','--to','--ascii','--no-color','--quiet','--offline','--rank','--no-community','--tool','--vendor','--model','--claude','--kimi','--grok','--minimax','--openclaw','--codex','--opencode','--cursor','--trae','--home','--port','--width') }
   }

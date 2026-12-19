@@ -61,7 +61,8 @@ _wheretoken() {
     pricing) opts="--vendor --model --json --usage --width --ascii --no-color --quiet -q --help" ;;
     completion) opts="bash zsh fish powershell --quiet -q --help" ;;
     login) opts="--quiet -q --offline --home --help --no-sync" ;;
-    logout|sync) opts="--quiet -q --offline --home --help" ;;
+    sync) opts="reconcile --dry-run --apply --undo --quiet -q --offline --home --help" ;;
+    logout) opts="--quiet -q --offline --home --help" ;;
     card) opts="--quiet -q --offline --home --help --version" ;;
     profile) opts="build validate palette publish refresh status on off watch cobalt magenta newsprint --include-models --include-cost --public-palette --production --allow-partial --dry-run --yes --product --profile-repo --pages --checkout --quiet -q --offline --home --help" ;;
     *) opts="serve scan collect sources doctor rebuild update uninstall community pricing login logout sync completion card profile cursor help version --help --version --json --explain --today --since --from --to --ascii --no-color --quiet -q --offline --rank --no-community --tool --vendor --model --claude --kimi --grok --minimax --openclaw --codex --opencode --cursor --trae --home --port --width" ;;
@@ -152,6 +153,9 @@ _wheretoken() {
         '--to[inclusive UTC end for backfill]:date:' \
         '--json[JSON output]' \
         '1:action:(status connect disconnect browser collect watch check import backfill)'
+      ;;
+    sync)
+      _arguments -s '1:action:(reconcile)' '--dry-run[preview history changes]' '--apply[apply reviewed plan]:plan id:' '--undo[revert reviewed plan]:plan id:' '--home[fake home]:dir:_files -/' '--quiet[no progress]' '--help[help]'
       ;;
     update|upgrade|uninstall)
       _arguments -s \
@@ -261,6 +265,10 @@ complete -c wheretoken -l no-color
 complete -c wheretoken -l quiet -s q
 complete -c wheretoken -l offline
 complete -c wheretoken -n "__fish_seen_subcommand_from login" -l no-sync
+complete -c wheretoken -n "__fish_seen_subcommand_from sync" -a reconcile
+complete -c wheretoken -n "__fish_seen_subcommand_from reconcile" -l dry-run
+complete -c wheretoken -n "__fish_seen_subcommand_from reconcile" -l apply -r
+complete -c wheretoken -n "__fish_seen_subcommand_from reconcile" -l undo -r
 complete -c wheretoken -n "not __fish_seen_subcommand_from scan serve sources doctor pricing completion card" -l tool -r -a "claude kimi grok minimax openclaw codex opencode cursor trae"
 complete -c wheretoken -n "not __fish_seen_subcommand_from scan serve sources doctor completion card" -l vendor -r -a "anthropic moonshot openai minimax google deepseek doubao zhipu alibaba xai unknown"
 complete -c wheretoken -n "not __fish_seen_subcommand_from scan serve sources doctor completion card" -l model -r
@@ -335,6 +343,7 @@ const powershellCompletion = `Register-ArgumentCompleter -Native -CommandName wh
     'completion' { @('bash','zsh','fish','powershell','--quiet','--help') }
     'card' { @('--quiet','--offline','--home','--help','--version') }
     'profile' { @('build','validate','palette','publish','refresh','status','on','off','watch','cobalt','magenta','newsprint','--include-models','--include-cost','--public-palette','--production','--allow-partial','--quiet','--offline','--home','--help') }
+    'sync' { @('reconcile','--dry-run','--apply','--undo','--quiet','--home','--help') }
     'login' { @('--no-sync','--quiet','--offline','--home','--help') }
     default { @('serve','scan','collect','sources','doctor','rebuild','update','uninstall','community','pricing','login','logout','sync','completion','card','profile','cursor','help','version','--help','--version','--json','--explain','--today','--since','--from','--to','--ascii','--no-color','--quiet','--offline','--rank','--no-community','--tool','--vendor','--model','--claude','--kimi','--grok','--minimax','--openclaw','--codex','--opencode','--cursor','--trae','--home','--port','--width') }
   }

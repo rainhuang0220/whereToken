@@ -205,7 +205,12 @@ func TestLogoutRequiresRemoteRevokeBeforeDeleting(t *testing.T) {
 	app, _, errb := testApp([]string{"logout"})
 	app.Home = testhome.New(t.TempDir())
 	app.Creds = creds
-	app.LookupEnv = func(string) string { return "https://example.test" }
+	app.LookupEnv = func(k string) string {
+		if k == "WHERETOKEN_HOSTED_URL" {
+			return "https://example.test"
+		}
+		return ""
+	}
 	app.HTTPDo = func(req *http.Request) (*http.Response, error) {
 		return nil, io.EOF
 	}
@@ -330,7 +335,7 @@ func (s *faultPairing) Set(k, v string) error {
 	if s.stale == k {
 		return nil
 	}
-	if k != credstore.KeyDeviceToken && s.m[credstore.KeyDeviceToken] != "" && s.m[k] != v {
+	if (k == credstore.KeyLogin || k == credstore.KeyDeviceID || k == credstore.KeyHMAC) && s.m[credstore.KeyDeviceToken] != "" && s.m[k] != v {
 		s.mixed = true
 	}
 	if s.failSet == k {
@@ -512,5 +517,39 @@ func TestSyncRejectsPairingChangeWhileScanning(t *testing.T) {
 	app.HTTPDo = func(*http.Request) (*http.Response, error) { calls++; return jsonRes(200, nil) }
 	if code := app.Run(); code != ExitFail || calls != 0 {
 		t.Fatalf("changed account exit=%d calls=%d", code, calls)
+	}
+}
+
+func TestNoUploadAcrossPairingOrCountingChanges(t *testing.T) {
+	for _, cmd := range []string{"sync", "scan", "profile refresh --quiet"} {
+		for _, key := range []string{credstore.KeyDeviceID, credstore.KeyHMAC, credstore.KeyLogin, "unresolved"} {
+			t.Run(cmd+"/"+key, func(t *testing.T) {
+				app, _, _ := testApp(strings.Fields(cmd))
+				cs := &memCreds{m: priorPairing()}
+				app.Home = testhome.New(t.TempDir())
+				app.Creds = cs
+				scanned, uploads := false, 0
+				app.Scan = func(adapter.Home) scan.Result {
+					scanned = true
+					res := fixtureResult()
+					if key == "unresolved" {
+						res.Errors = append(res.Errors, "codex: MIXED_COUNTERS_UNRESOLVED")
+					} else {
+						cs.m[key] = "replacement"
+					}
+					return res
+				}
+				app.HTTPDo = func(req *http.Request) (*http.Response, error) {
+					if req.Method != http.MethodGet {
+						uploads++
+					}
+					return jsonRes(404, nil)
+				}
+				code := app.Run()
+				if !scanned || uploads != 0 || cmd == "sync" && code == ExitOK {
+					t.Fatalf("scanned=%t uploads=%d exit=%d", scanned, uploads, code)
+				}
+			})
+		}
 	}
 }

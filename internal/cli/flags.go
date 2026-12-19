@@ -42,6 +42,7 @@ const (
 )
 
 type Flags struct {
+	Reconcile, PlanID    string
 	Command              string
 	Help, Version        bool
 	JSON, Explain, Today bool
@@ -160,6 +161,12 @@ func parseArgs(args []string) (Flags, error) {
 			return Flags{}, usageError{msg: fmt.Sprintf("unknown command %q\ntry `wheretoken --help`", tail[0])}
 		}
 		tail = tail[1:]
+	}
+	if f.Command == CommandSync && len(tail) > 0 && tail[0] == "reconcile" {
+		if err := parseReconcile(&f, tail[1:]); err != nil {
+			return Flags{}, err
+		}
+		tail = nil
 	}
 	switch f.Command {
 	case CommandCollect:

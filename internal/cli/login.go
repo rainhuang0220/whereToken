@@ -35,7 +35,35 @@ func (a *App) credStore(home adapter.Home) credstore.Store {
 	return credstore.Open(filepath.Dir(community.ConfigPath(home)))
 }
 
+func (a *App) pairings(home adapter.Home) credstore.Pairings {
+	return credstore.NewPairings(a.credStore(home), filepath.Dir(community.ConfigPath(home)))
+}
+
+func (a *App) pairedDo(home adapter.Home, pairing credstore.Pairing, do func(*http.Request) (*http.Response, error)) func(*http.Request) (*http.Response, error) {
+	return func(req *http.Request) (*http.Response, error) {
+		var resp *http.Response
+		err := a.pairings(home).WithCurrent(pairing, func() error {
+			if pairing.Token == "" || req.Header.Get("Authorization") != "Bearer "+pairing.Token {
+				return credstore.ErrChanged
+			}
+			if err := req.Context().Err(); err != nil {
+				return err
+			}
+			var err error
+			resp, err = do(req)
+			return err
+		})
+		return resp, err
+	}
+}
+
 func (a *App) runLogin(flags Flags, home adapter.Home) int {
+	pairings := a.pairings(home)
+	prior, err := pairings.Snapshot()
+	if err != nil {
+		fmt.Fprintln(a.Stderr, "could not read existing local credentials.")
+		return ExitFail
+	}
 	base := a.hostedBase()
 	label := defaultDeviceLabel(a.GOOS, a.GOARCH)
 	body, _ := json.Marshal(map[string]string{
@@ -94,11 +122,8 @@ func (a *App) runLogin(flags Flags, home adapter.Home) int {
 				fmt.Fprintln(a.Stderr, "invalid pairing response. Run wheretoken login again.")
 				return ExitFail
 			}
-			cs := a.credStore(home)
-			if err := savePairing(cs, map[string]string{
-				credstore.KeyLogin: login, credstore.KeyDeviceID: dev,
-				credstore.KeyHMAC: hmacKey, credstore.KeyDeviceToken: tok,
-			}); err != nil {
+			approved := credstore.Pairing{Login: login, DeviceID: dev, HMAC: hmacKey, Token: tok}
+			if err := pairings.Replace(prior, approved); err != nil {
 				fmt.Fprintln(a.Stderr, err, "Run wheretoken login again.")
 				return ExitFail
 			}
@@ -108,14 +133,8 @@ func (a *App) runLogin(flags Flags, home adapter.Home) int {
 				return ExitOK
 			}
 			fmt.Fprintln(a.Stdout, "Syncing aggregated usage only — prompts, code and file paths are never uploaded.")
-			// Use the approved tuple throughout this upload. Another login can
-			// replace individual store entries between separate reads.
 			scanned := a.doScan(home, flags.Quiet, flags.Offline, flags.ASCII)
-			if current, err := cs.Get(credstore.KeyDeviceToken); err != nil || current != tok {
-				fmt.Fprintln(a.Stderr, "Initial sync skipped. Could not confirm the same device is still signed in.")
-				return ExitFail
-			}
-			_, sources, syncErr := a.syncResult(flags, home, scanned, tok, dev, key)
+			_, sources, syncErr := a.syncResult(flags, home, scanned, approved)
 			if syncErr != nil {
 				fmt.Fprintln(a.Stderr, "! Initial sync failed. Run wheretoken sync to retry.")
 				return ExitFail
@@ -128,81 +147,10 @@ func (a *App) runLogin(flags Flags, home adapter.Home) int {
 	return ExitFail
 }
 
-// Keep the token last. Sync uses it as the sign-in marker. The store
-// supports only individual keys, so hide that marker before replacing
-// metadata and publish it only after every other key has been verified.
-var pairingKeys = [...]string{credstore.KeyLogin, credstore.KeyDeviceID, credstore.KeyHMAC, credstore.KeyDeviceToken}
-
-func readCredential(cs credstore.Store, key string) (string, error) {
-	value, err := cs.Get(key)
-	if errors.Is(err, credstore.ErrNotFound) {
-		return "", nil
-	}
-	return value, err
-}
-
-func writeCredential(cs credstore.Store, key, value string) bool {
-	if value == "" {
-		if err := cs.Delete(key); err != nil && !errors.Is(err, credstore.ErrNotFound) {
-			return false
-		}
-	} else if err := cs.Set(key, value); err != nil {
-		return false
-	}
-	// A fallback store can accept a write while the primary still shadows it.
-	got, err := readCredential(cs, key)
-	return err == nil && got == value
-}
-
-func savePairing(cs credstore.Store, next map[string]string) error {
-	old := make(map[string]string, len(pairingKeys))
-	for _, k := range pairingKeys {
-		v, err := readCredential(cs, k)
-		if err != nil {
-			return errors.New("could not read existing local credentials.")
-		}
-		old[k] = v
-	}
-	if old[credstore.KeyDeviceToken] != "" && !writeCredential(cs, credstore.KeyDeviceToken, "") {
-		return errors.New("could not clear the previous device token.")
-	}
-	for _, k := range pairingKeys {
-		if k != credstore.KeyDeviceToken && next[k] == old[k] {
-			continue
-		}
-		if !writeCredential(cs, k, next[k]) {
-			// A failed Set may itself have changed the value. Restore the
-			// token only if all the old metadata is readable again.
-			if !restorePairing(cs, old) {
-				return errors.New("could not save credentials or restore the previous pairing.")
-			}
-			return errors.New("could not save local credentials.")
-		}
-	}
-	return nil
-}
-
-func restorePairing(cs credstore.Store, old map[string]string) bool {
-	if !writeCredential(cs, credstore.KeyDeviceToken, "") {
-		return false
-	}
-	restored := true
-	for _, k := range pairingKeys {
-		if k == credstore.KeyDeviceToken {
-			continue
-		}
-		got, err := readCredential(cs, k)
-		if err != nil || (got != old[k] && !writeCredential(cs, k, old[k])) {
-			restored = false
-		}
-	}
-	token := old[credstore.KeyDeviceToken]
-	return restored && (token == "" || writeCredential(cs, credstore.KeyDeviceToken, token))
-}
-
 func (a *App) runLogout(flags Flags, home adapter.Home) int {
-	cs := a.credStore(home)
-	tok, err := readCredential(cs, credstore.KeyDeviceToken)
+	pairings := a.pairings(home)
+	old, err := pairings.Snapshot()
+	tok := old.Token
 	if err != nil {
 		fmt.Fprintln(a.Stderr, "could not read device token. Retry wheretoken logout.")
 		return ExitFail
@@ -218,7 +166,7 @@ func (a *App) runLogout(flags Flags, home adapter.Home) int {
 		return ExitFail
 	}
 	req.Header.Set("Authorization", "Bearer "+tok)
-	res, err := a.doHTTP(req)
+	res, err := a.pairedDo(home, old, a.doHTTP)(req)
 	if err != nil {
 		fmt.Fprintln(a.Stderr, "could not revoke device on server")
 		fmt.Fprintln(a.Stderr, "local credentials were not deleted; retry when online")
@@ -229,17 +177,9 @@ func (a *App) runLogout(flags Flags, home adapter.Home) int {
 		fmt.Fprintf(a.Stderr, "revoke failed: HTTP %d\n", res.StatusCode)
 		return ExitFail
 	}
-	if current, err := cs.Get(credstore.KeyDeviceToken); err != nil || current != tok {
-		fmt.Fprintln(a.Stderr, "Could not confirm the same device is still signed in. Local credentials were not deleted.")
+	if err := pairings.Clear(old); err != nil {
+		fmt.Fprintln(a.Stderr, err, "Retry wheretoken logout.")
 		return ExitFail
-	}
-	// Keep the revoked token until cleanup completes. Retrying logout
-	// can then finish deletion after the server returns 401.
-	for _, k := range pairingKeys {
-		if !writeCredential(cs, k, "") {
-			fmt.Fprintln(a.Stderr, "could not clear local credentials. Retry wheretoken logout.")
-			return ExitFail
-		}
 	}
 	fmt.Fprintln(a.Stdout, "logged out")
 	return ExitOK

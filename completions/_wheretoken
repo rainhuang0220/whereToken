@@ -80,6 +80,9 @@ _wheretoken() {
         '--json[JSON output]' \
         '1:action:(status connect disconnect browser collect watch check import backfill)'
       ;;
+    sync)
+      _arguments -s '1:action:(reconcile)' '--dry-run[preview history changes]' '--apply[apply reviewed plan]:plan id:' '--undo[revert reviewed plan]:plan id:' '--home[fake home]:dir:_files -/' '--quiet[no progress]' '--help[help]'
+      ;;
     update|upgrade|uninstall)
       _arguments -s \
         '(-h --help)'{-h,--help}'[help]' \
