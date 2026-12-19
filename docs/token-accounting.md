@@ -370,6 +370,21 @@ the replay before recording a `codex-mixed-overlap` revision. The revision,
 replacement and local correction allowance commit together. A fresh import
 of already corrected data and a repeated scan grant no extra allowance.
 
+### Reviewing and undoing a local Codex correction
+
+Run `wheretoken corrections` to list recorded mixed-counter corrections.
+Compare the event time and the old and new token counts for each affected
+request. The 64-character ID identifies one revision locally and hides
+the session and request identifiers. An initial scan that already counted
+the overlap correctly has no correction to undo.
+
+To restore a prior count, copy the full ID of an active correction and run
+`wheretoken corrections undo ID`. This increases local usage by the amount
+previously removed. The command checks the recorded payloads, parser versions
+and latest revision in the same transaction as the undo. The ID expires
+after any later revision of that fact, even when the count returns to the
+same value. A retry cannot undo a different correction.
+
 The internal Go API `Ledger.Revert(factID, reason)` can restore the prior
 payload of the latest correction while its version and hash still match.
 It writes a compensating revision, adjusts the local allowance and prevents

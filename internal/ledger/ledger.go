@@ -599,6 +599,10 @@ func (l *Ledger) Correct(e event.UsageEvent, reason string, parserVersion int) (
 	if err != nil {
 		return false, err
 	}
+	// Only the proof-checked mixed parser can create an actionable record.
+	if reason == mixedReason {
+		return false, ErrCorrectionRejected
+	}
 	id, ok := Key(e)
 	if !ok {
 		return false, ErrCorrectionRejected
@@ -656,6 +660,12 @@ func (l *Ledger) Revert(factID, reason string) (bool, error) {
 		return false, err
 	}
 	defer tx.Rollback()
+	return revertTx(tx, factID, reason)
+}
+
+// revertTx commits the compensating revision and permit together. The
+// caller owns rollback when the precondition fails or the write is rejected.
+func revertTx(tx *sql.Tx, factID, reason string) (bool, error) {
 	cur, ver, ok, err := loadFact(tx, factID)
 	if err != nil || !ok {
 		if err == nil {
@@ -1033,13 +1043,13 @@ func loadFact(tx *sql.Tx, id string) (fact, int, bool, error) {
 }
 
 func writeFact(tx *sql.Tx, f fact, parserVersion int) error {
-	_, err := tx.Exec(`UPDATE facts SET model=?, vendor=?, ts=?, miss=?, cache_read=?, cache_create=?, output=?, reasoning=?, quality=?, derivation=?, parser_version=?, payload_hash=? WHERE id=?`,
+	result, err := tx.Exec(`UPDATE facts SET model=?, vendor=?, ts=?, miss=?, cache_read=?, cache_create=?, output=?, reasoning=?, quality=?, derivation=?, parser_version=?, payload_hash=? WHERE id=?`,
 		f.Model, f.Vendor, f.TS, f.Miss, f.CacheRead, f.CacheCreate, f.Output, f.Reasoning, f.Quality, f.Derivation, parserVersion, f.Hash, f.ID)
-	return err
+	return checkRevisionWrite(result, err)
 }
 
 func insertRevision(tx *sql.Tx, prev, next fact, prevVer, nextVer int, reason string) error {
-	_, err := tx.Exec(`INSERT INTO revisions(
+	result, err := tx.Exec(`INSERT INTO revisions(
 		fact_id, reason, prev_parser_version, next_parser_version, prev_hash, next_hash,
 		prev_model, next_model, prev_vendor, next_vendor, prev_ts, next_ts,
 		prev_miss, prev_cache_read, prev_cache_create, prev_output, prev_reasoning,
@@ -1052,7 +1062,23 @@ func insertRevision(tx *sql.Tx, prev, next fact, prevVer, nextVer int, reason st
 		next.Miss, next.CacheRead, next.CacheCreate, next.Output, next.Reasoning,
 		prev.Quality, next.Quality, prev.Derivation, next.Derivation,
 		time.Now().UTC().Format(time.RFC3339Nano))
-	return err
+	return checkRevisionWrite(result, err)
+}
+
+// SQLite RAISE(IGNORE) can suppress a write without an SQL error. Never
+// commit a revision, replacement and permit unless all writes took effect.
+func checkRevisionWrite(result sql.Result, err error) error {
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return ErrCorrectionRejected
+	}
+	return nil
 }
 
 func factTokens(f fact) int64 {
