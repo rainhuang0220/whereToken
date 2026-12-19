@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -159,17 +160,26 @@ func TestInstallCMDPreservesLiteralProcessPath(t *testing.T) {
 
 func TestInstallPS1PreservesLiteralProcessPath(t *testing.T) {
 	fx := newWindowsInstallFixture(t, windowsInstallFixtureOpts{processPathPrefix: `C:\Some User\Tools! & %SystemRoot%\bin`})
+	fx.prependUserPath(t, fx.processPathPrefix)
+	prior := fx.userPath(t)
 	out := fx.runPS1(t, psSameShellProbe(fx.binDir))
 	assertSameShellSuccess(t, out, fx.binDir)
+	if fx.userPath(t) != fx.binDir+";"+prior {
+		t.Fatal("PowerShell installer expanded or changed the existing registry PATH")
+	}
 }
 
 func testInstallCMDPreservesPathEntry(t *testing.T, userEntry, processEntry string) {
 	t.Helper()
 	fx := newWindowsInstallFixture(t, windowsInstallFixtureOpts{processPathPrefix: processEntry})
 	fx.prependUserPath(t, userEntry)
+	prior := fx.userPath(t)
 	out := fx.runCMD(t, cmdSameShellProbe(fx.binDir))
 	assertSameShellSuccess(t, out, fx.binDir)
 	got := fx.userPath(t)
+	if got != fx.binDir+";"+prior {
+		t.Fatal("cmd installer changed the existing registry PATH")
+	}
 	if !pathHasExactEntry(got, userEntry) {
 		t.Fatalf("User Path lost %q:\n%s", userEntry, got)
 	}
@@ -207,6 +217,7 @@ func TestCIWindowsInstallerSmokeStaysOneShell(t *testing.T) {
 }
 
 type windowsInstallFixtureOpts struct {
+	candidate         string
 	badChecksum       bool
 	omitAsset         bool
 	processPathPrefix string
@@ -242,8 +253,11 @@ func newWindowsInstallFixture(t *testing.T, opts windowsInstallFixtureOpts) *win
 		t.Fatal(err)
 	}
 
-	stub := buildWhereTokenStub(t)
-	payload, err := os.ReadFile(stub)
+	exe := opts.candidate
+	if exe == "" {
+		exe = buildWhereTokenStub(t)
+	}
+	payload, err := os.ReadFile(exe)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -429,6 +443,9 @@ func needWindowsTools(t *testing.T) {
 	t.Helper()
 	for _, name := range []string{"cmd.exe", "powershell.exe", "curl.exe", "tar.exe", "certutil.exe", "reg.exe"} {
 		if _, err := exec.LookPath(name); err != nil {
+			if os.Getenv("GITHUB_ACTIONS") == "true" {
+				t.Fatalf("required Windows tool missing: %s", name)
+			}
 			t.Skip(name)
 		}
 	}
@@ -568,4 +585,61 @@ func decodeRegOutput(b []byte) string {
 		return strings.TrimRight(string(utf16.Decode(u16)), "\x00")
 	}
 	return string(b)
+}
+
+// Keep the stub tests for exact PATH and executable identity. Also exercise
+// the candidate, including its embedded assets and offline SQLite scan, using
+// the two actual installers in the shell which issues the subsequent commands.
+func TestInstallCMDAndPS1Candidate(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("requires native Windows")
+	}
+	exe := filepath.Join(t.TempDir(), "wheretoken.exe")
+	build := exec.Command("go", "build", "-ldflags=-X main.version=0.7.26-install-probe", "-o", exe, "../../cmd/wheretoken")
+	if raw, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build candidate: %v\n%s", err, raw)
+	}
+	candidate, err := os.ReadFile(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, shell := range []string{"cmd", "powershell"} {
+		t.Run(shell, func(t *testing.T) {
+			fx := newWindowsInstallFixture(t, windowsInstallFixtureOpts{candidate: exe})
+			home := t.TempDir()
+			for _, k := range []string{"WHERETOKEN_EXTRA_ROOTS", "WHERETOKEN_INDEX", "WHERETOKEN_LEDGER", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "KIMI_CODE_HOME"} {
+				t.Setenv(k, "")
+			}
+			t.Setenv("WHERETOKEN_HOME", home)
+			t.Setenv("WHERETOKEN_OFFLINE", "1")
+			t.Setenv("WHERETOKEN_COMMUNITY", "off")
+			dir := filepath.Join(home, ".kimi-code", "sessions", "x", "s", "agents", "main")
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			wire, err := os.ReadFile(filepath.Join(fx.root, "testdata", "adapters", "kimi", "session", "agents", "main", "wire.jsonl"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "wire.jsonl"), wire, 0600); err != nil {
+				t.Fatal(err)
+			}
+			var got string
+			if shell == "cmd" {
+				got = fx.runCMD(t, cmdSameShellProbe(fx.binDir)+"\r\nwheretoken --explain --json --quiet\r\nif errorlevel 1 exit /b 1\r\n")
+			} else {
+				got = fx.runPS1(t, psSameShellProbe(fx.binDir)+"\nwheretoken --explain --json --quiet\nif ($LASTEXITCODE -ne 0) { throw 'scan failed' }\n")
+			}
+			installed, err := os.ReadFile(filepath.Join(fx.binDir, "wheretoken.exe"))
+			if err != nil || !bytes.Equal(candidate, installed) {
+				t.Fatal("installer changed candidate bytes")
+			}
+			for _, item := range []string{"0.7.26-install-probe", `"total": 1185`, `"source": "kimi"`, `"tokens_known": true`} {
+				if !strings.Contains(got, item) {
+					t.Fatalf("%s missing from candidate output", item)
+				}
+			}
+			t.Logf("windows/%s %s installed exact candidate, resolved in same process, ran --version, default report, offline JSON fixture total=1185", runtime.GOARCH, shell)
+		})
+	}
 }
