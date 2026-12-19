@@ -923,7 +923,7 @@ test("printed Newsprint sleeps at rest and falls back when WebGL is unavailable"
   await expect(page.locator("#hero-value")).toHaveText(snapshot.periods["7d"].totals.total.display);
 });
 
-test("Newsprint keeps controls usable while worker startup is blocked and without Worker", async ({ page }) => {
+test("Newsprint keeps controls usable while worker startup is blocked and without Worker", async ({ page, browserName }) => {
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await page.setViewportSize({ width: 1440, height: 900 });
   let intercepted = false;
@@ -943,6 +943,13 @@ test("Newsprint keeps controls usable while worker startup is blocked and withou
     await page.getByRole("tab", { name: "7d", exact: true }).press("ArrowRight");
     await expect(page.getByRole("tab", { name: "30d", exact: true })).toBeFocused();
     await expect(page.locator("#hero-value")).toHaveText(snapshot.periods["30d"].totals.total.display);
+    // macOS WebKit 2203 can crash in the overlay scrollbar hide timer
+    // after reload. Suppress its painting only on this document. Keep
+    // the native wheel event and verify scrolling through worker startup.
+    if (browserName === "webkit" && process.platform === "darwin") {
+      await page.evaluate(() => { document.documentElement.style.scrollbarWidth = "none"; });
+      await expect(page.locator("html")).toHaveCSS("scrollbar-width", "none");
+    }
     await page.mouse.wheel(0, 400);
     await expect.poll(() => page.evaluate(() => scrollY)).toBeGreaterThan(0);
   } finally {

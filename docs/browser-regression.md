@@ -74,3 +74,21 @@ npm test -- --project=firefox --repeat-each=2 --grep 'loads the static project s
 DEBUG=pw:browser npm test -- --project=webkit --repeat-each=5 \
   --grep 'keeps controls usable while worker startup is blocked|degrades gracefully to HTML on small screens'
 ```
+
+## Release follow-up for v0.7.27
+
+Two more complete macOS runs each passed 173 of 174 cases. Both failed
+during creation of the next page. The native reports again show
+`EXC_BAD_ACCESS` in `scrollbarVisibilityDidChange` from
+`_beginHideOverlayScrollers`. Waiting for the first frame alone does not
+prevent that native callback. The small-screen test passed ten times in
+isolation and the two-test sequence passed ten times with a cold browser.
+
+Only the blocked-startup document in macOS WebKit now uses the CSS
+`scrollbar-width: none` before the wheel action. The test checks that the
+style took effect, sends a real wheel event, checks positive scrolling
+before and after startup, then reloads without Worker support. The next
+document gets the original scrollbar style. The two-test sequence passed
+twice with this change. The workaround does not cover overlay scrollbar
+painting on that one document. It changes no application styles, browser
+launch flags, system preferences, timeouts, retries or other test cases.
