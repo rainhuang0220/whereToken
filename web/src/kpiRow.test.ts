@@ -260,3 +260,10 @@ it('distinguishes standard fallback from confirmed long context', async () => {
   expect(html).toContain('654,321 tokens 缺少逐次明细')
   expect(html).toContain('已确认长档 432,100 tokens')
 })
+
+it('keeps unavailable streaks distinct from a measured zero days', async () => {
+  const noCalendar = await render(KpiRow, { all })
+  expect(noCalendar).not.toContain('>0 天<')
+  const known = await render(KpiRow, { all, currentStreak: 0, maxStreak: 0 })
+  expect(known).toContain('>0 天<')
+})

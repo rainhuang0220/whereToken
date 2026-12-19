@@ -225,7 +225,26 @@ describe('selectSeries / wallCells', () => {
     const cells = wallCells(stale, { kind: 'all', id: 'all' }, '2026-08-15')
     expect(cells.length).toBe(371)
     expect(cells.every((c) => c.kind !== 'lit')).toBe(true)
-    expect(cells.some((c) => c.kind === 'empty')).toBe(true)
+    expect(cells[0].kind).toBe('unknown')
+    expect(brickCaption(cells[0]).amount).toBe('不可用')
+  })
+
+  it('pads only the snapshot week when the browser clock moves on', () => {
+    const cells = wallCells(payloadWithCalendar(cal), { kind: 'all', id: 'all' }, '2026-12-01')
+    expect(cells).toHaveLength(7)
+    expect(cells.at(-1)?.kind).toBe('future')
+    expect(cells[4].kind).toBe('lit')
+  })
+
+  it('distinguishes filtered-out dates, missing series and measured zero', () => {
+    const payload = payloadWithCalendar(cal)
+    const today = wallCells(payload, { kind: 'all', id: 'all' }, '2026-08-15', 'today')
+    expect(brickCaption(today[0]).amount).toBe('周期外')
+    expect(brickCaption(today[5]).amount).toBe('0.00 M')
+    const missing = wallCells(payload, { kind: 'source', id: 'absent' }, '2026-08-15')
+    expect(brickCaption(missing[0]).amount).toBe('不可用')
+    payload.all.quality = 'degraded'
+    expect(brickCaption(wallCells(payload, { kind: 'all', id: 'all' }, '2026-08-15')[5]).amount).toBe('不可用')
   })
 
   it('picks pre-aggregated drill tables without summing on the client', () => {

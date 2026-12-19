@@ -1,6 +1,6 @@
-import type { AxisSel, CalendarSeries, Day, DrillTables, SummaryPayload } from './types'
+import type { AxisSel, CalendarSeries, Day, DrillTables, PeriodId, SummaryPayload } from './types'
 
-export type CellKind = 'empty' | 'lit' | 'future'
+export type CellKind = 'empty' | 'lit' | 'future' | 'unknown' | 'excluded'
 
 export type Cell = {
   date: string
@@ -36,13 +36,16 @@ export function layoutCells(opts: {
   windowTo: string
   today: string
   days: Day[]
+  period?: PeriodId
+  incomplete?: boolean
 }): Cell[] {
   const from = parseISODate(opts.windowFrom)
   const today = parseISODate(opts.today)
-  const weekEnd = new Date(today)
-  weekEnd.setDate(weekEnd.getDate() + (6 - mondayIndex(today)))
-  const requestedTo = parseISODate(opts.windowTo)
-  const to = requestedTo.getTime() > weekEnd.getTime() ? requestedTo : weekEnd
+  const to = parseISODate(opts.windowTo)
+  to.setDate(to.getDate() + 6 - mondayIndex(to))
+  const start = new Date(today)
+  const span = { today: 1, '7d': 7, '30d': 30, all: 0 }[opts.period ?? 'all']
+  start.setDate(start.getDate() - span + 1)
   const byDate = new Map((opts.days ?? []).map((d) => [d.date, d]))
   const cells: Cell[] = []
   for (let cursor = new Date(from), i = 0; cursor.getTime() <= to.getTime(); cursor.setDate(cursor.getDate() + 1), i++) {
@@ -51,8 +54,12 @@ export function layoutCells(opts: {
     let kind: CellKind = 'empty'
     if (cursor.getTime() > today.getTime()) {
       kind = 'future'
-    } else if (hit) {
+    } else if (span && cursor < start) {
+      kind = 'excluded'
+    } else if (hit && hit.total > 0) {
       kind = 'lit'
+    } else if (opts.incomplete) {
+      kind = 'unknown'
     }
     cells.push({
       date,
@@ -70,6 +77,8 @@ export function brickCaption(cell: Cell): { date: string; amount: string } {
   const parts = cell.date.split('-')
   const date = `${Number(parts[1])}月${Number(parts[2])}日`
   if (cell.kind === 'future') return { date, amount: '未到' }
+  if (cell.kind === 'excluded') return { date, amount: '周期外' }
+  if (cell.kind === 'unknown') return { date, amount: '不可用' }
   if (cell.kind === 'empty' || !cell.day) return { date, amount: '0.00 M' }
   return { date, amount: cell.day.total_m }
 }
@@ -132,14 +141,22 @@ function defaultWindow(today: string): { from: string; to: string } {
   return { from: formatISODate(from), to: today }
 }
 
-export function wallCells(payload: SummaryPayload | null | undefined, axis: AxisSel, today: string): Cell[] {
+export function wallCells(payload: SummaryPayload | null | undefined, axis: AxisSel, today: string, period: PeriodId = 'all'): Cell[] {
   const cal = payload?.calendar
   const series = selectSeries(payload, axis)
-  const fallback = defaultWindow(today)
+  // Anchor the grid in the snapshot timezone, including on static demos.
+  const cutoff = cal?.window_to || today
+  const fallback = defaultWindow(cutoff)
+  const slice = axis.kind === 'all' ? payload?.all :
+    (axis.kind === 'source' ? payload?.by_source : payload?.by_vendor)?.find(row => row.id === axis.id)
+  const incomplete = series === emptySeries || !cal?.window_to || !cal.window_from ||
+    !slice?.quality || slice.quality === 'degraded' || slice.quality === 'absent'
   return layoutCells({
     windowFrom: cal?.window_from || fallback.from,
     windowTo: cal?.window_to || fallback.to,
-    today,
+    today: cutoff,
+    period,
+    incomplete,
     days: series.days ?? [],
   })
 }

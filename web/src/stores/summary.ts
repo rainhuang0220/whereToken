@@ -14,60 +14,65 @@ export const useSummaryStore = defineStore('summary', {
     progress: null as ScanProgress | null,
     period: 'all' as PeriodId,
     periodSeq: 0,
+    pendingPeriod: null as PeriodId | null,
   }),
   actions: {
+    display(period: PeriodId, payload: SummaryPayload) {
+      // Object-form $patch would retain optional fields from the old period.
+      this.$patch(state => {
+        state.period = period
+        state.payload = payload
+        state.scannedAt = formatScannedAt(payload.scanned_at)
+        state.error = ''
+      })
+    },
     async hydrate() {
-      const n = ++this.periodSeq
-      const want = this.period
-      try {
-        const last = await fetchSummary(want)
-        if (!acceptPeriod(this.periodSeq, n)) return
-        if (last.scanned_at) {
-          this.payload = last
-          this.scannedAt = formatScannedAt(last.scanned_at)
-        }
-      } catch (err) {
-        if (!acceptPeriod(this.periodSeq, n)) return
-        if (isUnauthorized(err)) return
-        this.error = err instanceof Error ? err.message : String(err)
-      }
-      if (!acceptPeriod(this.periodSeq, n)) return
-      if (!this.payload?.scanned_at) {
-        await this.refresh()
-      }
+      await this.readPeriod(this.period)
     },
     async setPeriod(period: PeriodId) {
-      if (this.period === period && this.payload) return
-      const n = ++this.periodSeq
-      if (!this.payload?.scanned_at) {
+      // During the first scan the selected window can change before any
+      // summary exists. Let that scan finish and load the latest selection.
+      if (this.loading && !this.payload) {
         this.period = period
-        await this.hydrate()
         return
       }
+      if (this.period === period && this.payload) {
+        if (this.pendingPeriod) {
+          this.periodSeq++
+          this.pendingPeriod = null
+        }
+        return
+      }
+      await this.readPeriod(period)
+    },
+    async reloadQuiet() {
+      if (this.loading || this.pendingPeriod) return
+      await this.readPeriod(this.period, true)
+    },
+    async readPeriod(period: PeriodId, quiet = false) {
+      const n = ++this.periodSeq
+      this.pendingPeriod = period
       try {
         const next = await fetchSummary(period)
         if (!acceptPeriod(this.periodSeq, n)) return
-        this.period = period
-        this.payload = next
-        this.error = ''
+        if (next.scanned_at) {
+          this.display(period, next)
+          return
+        }
       } catch (err) {
-        if (!acceptPeriod(this.periodSeq, n)) return
-        if (isUnauthorized(err)) return
+        if (!acceptPeriod(this.periodSeq, n) || isUnauthorized(err) || quiet) return
         this.error = err instanceof Error ? err.message : String(err)
+      } finally {
+        if (acceptPeriod(this.periodSeq, n)) this.pendingPeriod = null
       }
-    },
-    async reloadQuiet() {
-      try {
-        const next = await fetchSummary(this.period)
-        this.payload = next
-        if (next.scanned_at) this.scannedAt = formatScannedAt(next.scanned_at)
-        this.error = ''
-      } catch {
-        /* keep last payload while waiting for first sync */
+      if (!quiet && !this.payload?.scanned_at) {
+        this.period = period
+        await this.refresh()
       }
     },
     async refresh() {
       if (this.loading) return
+      this.pendingPeriod = null
       this.loading = true
       this.error = ''
       const n = ++this.periodSeq
@@ -82,14 +87,18 @@ export const useSummaryStore = defineStore('summary', {
         const next = await rescan((p) => {
           this.progress = p
         })
-        if (!acceptPeriod(this.periodSeq, n)) return
-        this.scannedAt = formatScannedAt(next.scanned_at) || new Date().toLocaleString('zh-CN')
-        if (this.period === 'all') {
-          this.payload = next
-        } else {
-          const windowed = await fetchSummary(this.period)
-          if (!acceptPeriod(this.periodSeq, n)) return
-          this.payload = windowed
+        // During a cold start there may still be no displayed payload.
+        // A second click while fetching that first window must win too.
+        while (acceptPeriod(this.periodSeq, n)) {
+          const period = this.period
+          try {
+            const result = period === 'all' ? next : await fetchSummary(period)
+            if (period !== this.period) continue
+            if (acceptPeriod(this.periodSeq, n)) this.display(period, result)
+            return
+          } catch (err) {
+            if (period === this.period) throw err
+          }
         }
       } catch (err) {
         if (!acceptPeriod(this.periodSeq, n)) return

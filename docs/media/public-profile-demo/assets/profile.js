@@ -79,6 +79,7 @@
     freshnessSource: "snapshot",
     publicationVerifiedAt: "",
     jobID: "",
+    draft: null,
   };
   const SESSION_KEY = "wt-profile-session";
   const VERIFIED_PROFILE_KEY = "wt-verified-profile-v1";
@@ -156,6 +157,7 @@
 
   function applyWallPalette(id, persist) {
     if (!WALL_PALETTES[id]) return;
+    if (state.draft && state.draft.palette !== id) closePublish();
     state.palette = id;
     if (id !== "newsprint") {
       try { sessionStorage.removeItem("wheretoken.newsprint.creases.v1"); } catch (_) {}
@@ -672,17 +674,22 @@
     const trendLabels = { today: t("trend.today"), "7d": t("trend.7d"), "30d": t("trend.30d"), "53w": t("trend.53w"), all: t("trend.all") };
     $("trend-label").textContent = trendLabels[state.range];
     host.setAttribute("aria-label", trendLabels[state.range]);
-    const pts = [];
-    let unknown = false;
-    for (let i = start; i < end; i++) {
-      const cell = ser.states[i] || "";
-      if (cell === "future") continue;
-      if (cell === "unknown") { unknown = true; continue; }
-      pts.push({ date: dates[i], value: ser.values[i] || 0 });
+    // Each point keeps its calendar slot. Unknown days break the line and
+    // never contribute to a sum, even when hovering or leaving the chart.
+    const pts = dates.slice(start, end).map((date, offset) => {
+      const i = start + offset;
+      const known = ser.states[i] === "active" || ser.states[i] === "empty";
+      return { date, value: known && Number.isFinite(ser.values[i]) ? ser.values[i] : null };
+    });
+    const measured = pts.filter(p => p.value !== null);
+    if (!measured.length) {
+      label.textContent = "—";
+      return;
     }
-    const max = Math.max(1, ...pts.map((p) => p.value));
-    const sum = pts.reduce((n, p) => n + p.value, 0);
-    label.textContent = unknown ? t("coverage.partial") : compact(sum) + " " + unitLabel();
+    const max = Math.max(1, ...measured.map(p => p.value));
+    const sum = measured.reduce((n, p) => n + p.value, 0);
+    const summary = measured.length < pts.length ? t("coverage.partial") : compact(sum) + " " + unitLabel();
+    label.textContent = summary;
     const w = 1000;
     const h = 72;
     const ns = "http://www.w3.org/2000/svg";
@@ -692,13 +699,20 @@
     const pad = 4;
     const xy = pts.map((p, i) => {
       const x = pts.length === 1 ? w / 2 : pad + (i * (w - pad * 2)) / (pts.length - 1);
-      const y = h - pad - (p.value / max) * (h - pad * 2);
-      return [x, y, p];
+      const y = p.value === null ? null : h - pad - (p.value / max) * (h - pad * 2);
+      return { x, y, ...p };
     });
-    const d = xy.map((p, i) => (i ? "L" : "M") + p[0].toFixed(1) + " " + p[1].toFixed(1)).join(" ");
+    const d = xy.map((p, i) => {
+      if (p.y === null) return "";
+      const point = p.x.toFixed(1) + " " + p.y.toFixed(1);
+      if (i && xy[i - 1].y !== null) return "L" + point;
+      // A zero-length segment with round caps shows isolated measurements.
+      return "M" + point + "l0 0";
+    }).join(" ");
     const line = document.createElementNS(ns, "path");
     line.setAttribute("class", "line");
     line.setAttribute("d", d);
+    line.setAttribute("stroke-linecap", "round");
     svg.append(line);
     const dot = document.createElementNS(ns, "circle");
     dot.setAttribute("class", "dot");
@@ -708,21 +722,21 @@
     svg.addEventListener("mousemove", (ev) => {
       const r = svg.getBoundingClientRect();
       const x = ((ev.clientX - r.left) / r.width) * w;
-      let best = 0;
-      let dist = Infinity;
-      xy.forEach((p, i) => {
-        const dx = Math.abs(p[0] - x);
-        if (dx < dist) { dist = dx; best = i; }
-      });
-      const p = xy[best];
-      dot.setAttribute("cx", p[0]);
-      dot.setAttribute("cy", p[1]);
+      const fraction = Math.max(0, Math.min(1, (x - pad) / (w - 2 * pad)));
+      const p = xy[Math.round(fraction * (xy.length - 1))];
+      if (p.y === null) {
+        dot.setAttribute("visibility", "hidden");
+        label.textContent = formatDay(p.date) + " · " + t("tip.unknown");
+        return;
+      }
+      dot.setAttribute("cx", p.x);
+      dot.setAttribute("cy", p.y);
       dot.setAttribute("visibility", "visible");
-      label.textContent = formatDay(p[2].date) + " · " + compact(p[2].value) + " " + unitLabel();
+      label.textContent = formatDay(p.date) + " · " + compact(p.value) + " " + unitLabel();
     });
     svg.addEventListener("mouseleave", () => {
       dot.setAttribute("visibility", "hidden");
-      label.textContent = compact(sum) + " " + unitLabel();
+      label.textContent = summary;
     });
     host.append(svg);
   }
@@ -1157,6 +1171,8 @@
     if (!dialog) return;
     const to = (WALL_PALETTES[state.palette] || WALL_PALETTES.newsprint).label;
     const owner = liveOwner(state.snap);
+    state.draft = { owner, palette: state.palette };
+    state.jobID = "";
     $("publish-title").textContent = t("publish.title");
     $("publish-summary").textContent = owner ? t("publish.summary", { palette: to, owner: owner }) : t("publish.summaryGeneric", { palette: to });
     $("publish-target").textContent = owner ? "https://github.com/" + owner : "";
@@ -1170,6 +1186,7 @@
   }
 
   function closePublish() {
+    state.draft = null;
     const dialog = $("publish-dialog");
     if (dialog) dialog.hidden = true;
   }
@@ -1180,7 +1197,7 @@
     const phase = job && job.phase;
     if (phase === "published" || phase === "already_published") {
       progress.textContent = t("publish.done");
-      state.published = state.palette;
+      if (WALL_PALETTES[job.palette]) state.published = job.palette;
       $("publish-confirm").hidden = true;
       $("publish-retry").hidden = true;
       updateOwnerChrome();
@@ -1225,13 +1242,15 @@
   function confirmPublish() {
     const session = readSession();
     const owner = liveOwner(state.snap);
-    if (!session || session.login !== owner) return;
+    const draft = state.draft;
+    if (!draft || !session || session.login !== owner || draft.owner !== owner || draft.palette !== state.palette) return;
+    $("apply-github").disabled = true;
     $("publish-progress").textContent = t("publish.working");
     $("publish-confirm").disabled = true;
     fetch(liveOrigin() + LIVE_PROFILE + encodeURIComponent(owner) + "/publish", {
       method: "POST",
       headers: authHeaders(),
-      body: JSON.stringify({ palette: state.palette, confirm: true }),
+      body: JSON.stringify({ palette: draft.palette, confirm: true }),
     }).then((r) => r.json().then((job) => ({ ok: r.ok, job }))).then(({ job }) => {
       showJob(job);
       if (job && job.id && job.phase !== "published" && job.phase !== "already_published" && job.phase !== "failed" && job.phase !== "partial_failure" && job.phase !== "conflict") {
@@ -1241,7 +1260,7 @@
     }).catch(() => {
       $("publish-progress").textContent = t("publish.failed");
       $("publish-confirm").disabled = false;
-    });
+    }).finally(() => { $("apply-github").disabled = false; });
   }
 
   function retryPublish() {

@@ -1,6 +1,7 @@
 package card
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/rainhuang0220/whereToken/internal/publicprofile"
@@ -18,8 +19,22 @@ func TestFromSnapshotKeepsTopThreeAndAggregatesRest(t *testing.T) {
 		{ID: "kimi", Label: "Kimi", Totals: value(5), Share: "5%"},
 	}
 	snap := publicprofile.Snapshot{Periods: publicprofile.Periods{All: publicprofile.Period{Totals: value(100), ByAgent: rows}}}
-	got := FromSnapshot(snap).Agents
+	card := FromSnapshot(snap)
+	got := card.Agents
 	if len(got) != 4 || !got[3].Rest || got[3].TokensRaw != 15 || got[3].ShareText != "15.0%" {
 		t.Fatalf("agents=%+v", got)
+	}
+
+	for i, want := range []float64{0.5, 0.2, 0.15, 0.15} {
+		if got[i].ShareRatio != want {
+			t.Errorf("agent %d share=%g, want %g", i, got[i].ShareRatio, want)
+		}
+	}
+	var svg strings.Builder
+	if err := Render(&svg, card); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(svg.String(), `width="215.0" height="8"`) {
+		t.Fatal("missing half-width bar for Claude")
 	}
 }

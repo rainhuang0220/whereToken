@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { persistLang, resolveLang, t, type Lang } from '../i18n'
-import { isHosted } from '../mode'
+import { dashboardMode } from '../mode'
 import {
   PALETTE_LABEL,
   PUBLIC_PALETTES,
@@ -26,7 +26,7 @@ import {
   type PublishPreflight,
 } from './publicAppearance'
 
-const hosted = isHosted()
+const local = dashboardMode() === 'local'
 const route = useRoute()
 const router = useRouter()
 const lang = ref<Lang>('en')
@@ -41,12 +41,14 @@ const preflight = ref<PublishPreflight | null>(null)
 const job = ref<PublishJob | null>(null)
 const publishError = ref('')
 let poll = 0
+let preflightVersion = 0
+const submitting = ref(false)
 
 const stagePage = computed(() => (selected.value === 'newsprint' ? '#f7f6f1' : '#ffffff'))
 const stageInk = computed(() => '#1f2328')
 const stageMuted = computed(() => (selected.value === 'newsprint' ? '#4b4b4b' : '#57606a'))
 const paper = computed(() =>
-  selected.value === 'newsprint' && !hosted ? 'url("/api/public-profile/surface.jpg")' : 'none',
+  selected.value === 'newsprint' && local ? 'url("/api/public-profile/surface.jpg")' : 'none',
 )
 const shipped = computed(() => bundlePalette(view.value))
 const pending = computed(() => publicationPending(selected.value, view.value))
@@ -58,7 +60,7 @@ const phaseLabel = computed(() => {
   const text = t(lang.value, 'phase.' + phase)
   return text === 'phase.' + phase ? fallback : text
 })
-const running = computed(() => publishRunning(job.value?.phase))
+const running = computed(() => submitting.value || publishRunning(job.value?.phase))
 const desktopLink = computed(() => handoffURL(selected.value))
 
 function tr(key: string, vars?: Record<string, string>) {
@@ -77,16 +79,18 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  preflightVersion++
   window.clearInterval(poll)
 })
 
-watch(selected, (value) => {
-  if (preflight.value && preflight.value.palette !== value) {
-    preflight.value = null
-    job.value = null
-    publishError.value = ''
-  }
-})
+function invalidatePreflight() {
+  preflightVersion++
+  preflight.value = null
+  job.value = null
+  publishError.value = ''
+}
+
+watch(selected, invalidatePreflight, { flush: 'sync' })
 
 watch(frame, async () => {
   await nextTick()
@@ -103,17 +107,17 @@ async function boot() {
   await refresh()
   const handoff = handoffFromQuery(route.query as Record<string, unknown>)
   if (handoff.palette) selected.value = handoff.palette
-  if (handoff.publish && !hosted) await openPreflight()
+  if (handoff.publish && local) await openPreflight()
 }
 
 async function refresh() {
-  if (hosted) {
+  if (!local) {
     view.value = { ...emptyPublication(), status: 'hosted' }
     selected.value = 'newsprint'
     return
   }
   try {
-    const next = await loadPublication(false)
+    const next = await loadPublication()
     view.value = next
     if (!busy.value) selected.value = next.public_palette
     loadError.value = ''
@@ -126,7 +130,8 @@ async function refresh() {
 }
 
 async function apply() {
-  if (hosted || busy.value) return
+  if (!local || busy.value || running.value) return
+  invalidatePreflight()
   busy.value = true
   loadError.value = ''
   view.value = { ...view.value, status: 'loading' }
@@ -142,38 +147,42 @@ async function apply() {
 }
 
 async function openPreflight() {
-  if (hosted || busy.value) return
-  publishError.value = ''
-  job.value = null
+  if (!local || busy.value || running.value) return
+  invalidatePreflight()
+  const version = preflightVersion
+  const palette = selected.value
   try {
-    preflight.value = await loadPreflight(selected.value)
+    const draft = await loadPreflight(palette)
+    if (version !== preflightVersion) return
+    if (draft.palette === palette) preflight.value = draft
+    else publishError.value = tr('appearance.preflightFailed')
   } catch {
-    publishError.value = tr('appearance.preflightFailed')
+    if (version === preflightVersion) publishError.value = tr('appearance.preflightFailed')
   }
 }
 
-async function confirmPublish() {
+async function submit(action: 'approve' | 'retry_readme') {
   const current = preflight.value
-  if (!current?.ready || hosted || running.value) return
+  if (!local || !current || current.palette !== selected.value || busy.value || running.value) return
+  if (action === 'approve' ? !current.ready : !job.value?.retry_readme) return
+  const version = preflightVersion
   publishError.value = ''
+  submitting.value = true
   try {
-    job.value = await postPublish(current, 'approve')
-    startPoll()
+    const result = await postPublish(current, action)
+    if (version !== preflightVersion) return
+    job.value = result
+    if (publishRunning(result.phase)) startPoll()
+    else if (result.phase === 'verified') void refresh()
   } catch {
-    publishError.value = tr('appearance.publishRefused')
+    publishError.value = tr(action === 'approve' ? 'appearance.publishRefused' : 'appearance.retryRefused')
+  } finally {
+    submitting.value = false
   }
 }
 
-async function retryReadme() {
-  const current = preflight.value
-  if (!current || hosted) return
-  publishError.value = ''
-  try {
-    job.value = await postPublish(current, 'retry_readme')
-    startPoll()
-  } catch {
-    publishError.value = tr('appearance.retryRefused')
-  }
+function confirmPublish() {
+  return submit('approve')
 }
 
 function startPoll() {
@@ -239,10 +248,10 @@ function paint(id: PublicPaletteId, intensity: number): Record<string, string> {
         <button type="button" :aria-pressed="lang === 'zh-CN'" @click="chooseLang('zh-CN')">中文</button>
       </div>
       <p class="public-face-state" role="status">
-        <span>{{ tr('appearance.bundle', { name: shipped ? PALETTE_LABEL[shipped] : tr('appearance.bundleMissing') }) }}</span>
+        <span v-if="local">{{ tr('appearance.bundle', { name: shipped ? PALETTE_LABEL[shipped] : tr('appearance.bundleMissing') }) }}</span>
         <span>{{ tr('appearance.editing', { name: PALETTE_LABEL[selected] }) }}</span>
         <span v-if="phaseLabel">{{ phaseLabel }}</span>
-        <span v-else-if="pending">{{ tr('appearance.unsaved') }}</span>
+        <span v-else-if="local && pending">{{ tr('appearance.unsaved') }}</span>
       </p>
     </header>
 
@@ -253,6 +262,7 @@ function paint(id: PublicPaletteId, intensity: number): Record<string, string> {
         type="button"
         class="public-choice"
         role="radio"
+        :disabled="running"
         :aria-checked="selected === id"
         :tabindex="selected === id ? 0 : -1"
         @click="selected = id"
@@ -292,14 +302,14 @@ function paint(id: PublicPaletteId, intensity: number): Record<string, string> {
       </div>
     </div>
 
-    <div class="public-actions">
-      <button type="button" class="lever" :disabled="hosted || busy" @click="apply">
+    <div v-if="local" class="public-actions">
+      <button type="button" class="lever" :disabled="busy || running" @click="apply">
         {{ busy ? tr('appearance.saving') : tr('appearance.save') }}
       </button>
-      <button type="button" class="lever primary" :disabled="hosted || running" @click="openPreflight">{{ tr('appearance.publish') }}</button>
+      <button type="button" class="lever primary" :disabled="busy || running" @click="openPreflight">{{ tr('appearance.publish') }}</button>
       <button type="button" class="lever" @click="preview">{{ tr('appearance.preview') }}</button>
     </div>
-    <section v-if="preflight && !hosted" class="public-preflight" aria-live="polite">
+    <section v-if="preflight && local" class="public-preflight" aria-live="polite">
       <p>{{ phaseLabel }}</p>
       <p>{{ tr('appearance.selected', { palette: preflight.palette, live: preflight.live_palette || tr('appearance.liveUnknown') }) }}</p>
       <p>{{ preflight.product_repo }} {{ preflight.product_branch }} · public-profile/</p>
@@ -322,18 +332,18 @@ function paint(id: PublicPaletteId, intensity: number): Record<string, string> {
       <p v-for="block in preflight.blockers || []" :key="block">{{ block }}</p>
       <p v-if="preflight.static_svg">{{ tr('appearance.staticSvg') }}</p>
       <p>{{ preflight.release_note }}</p>
-      <button v-if="preflight.ready && !running" type="button" class="lever primary" @click="confirmPublish">{{ tr('appearance.confirm') }}</button>
-      <button v-if="job?.retry_readme" type="button" class="lever" @click="retryReadme">{{ tr('appearance.retry') }}</button>
+      <button v-if="preflight.ready && !running && !job" type="button" class="lever primary" @click="confirmPublish">{{ tr('appearance.confirm') }}</button>
+      <button v-if="job?.retry_readme" type="button" class="lever" :disabled="running" @click="submit('retry_readme')">{{ tr('appearance.retry') }}</button>
       <p v-if="job?.product_url"><a :href="job.product_url">{{ tr('appearance.productCommit') }}</a></p>
       <p v-if="job?.pages_run_url"><a :href="job.pages_run_url">{{ tr('appearance.pages') }}</a></p>
       <p v-if="job?.profile_url"><a :href="job.profile_url">{{ tr('appearance.readmeCommit') }}</a></p>
       <p v-if="job?.live_page && job.phase === 'verified'"><a :href="job.live_page">{{ tr('appearance.livePage') }}</a></p>
       <p v-if="job?.error">{{ job.error }}</p>
-      <p v-if="publishError">{{ publishError }}</p>
     </section>
-    <p v-if="hosted" class="public-copy">{{ tr('appearance.hosted') }}</p>
-    <p v-if="hosted" class="public-command"><code>{{ desktopLink }}</code></p>
-    <p class="public-copy" role="status">{{ copy }}</p>
-    <p class="public-command"><code>{{ view.export_command }}</code></p>
+    <p v-if="publishError" class="public-copy" role="alert">{{ publishError }}</p>
+    <p v-if="!local" class="public-copy">{{ tr('appearance.hosted') }}</p>
+    <p v-if="!local" class="public-command"><code>{{ desktopLink }}</code></p>
+    <p v-if="local" class="public-copy" role="status">{{ copy }}</p>
+    <p v-if="local" class="public-command"><code>{{ view.export_command }}</code></p>
   </section>
 </template>

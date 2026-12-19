@@ -66,7 +66,7 @@ const portraitTitle = computed(() =>
     </div>
     <div class="read-cell">
       <span class="read-k">最长连烧</span>
-      <strong>{{ formatCount(maxStreak || 0) }} 天</strong>
+      <strong>{{ maxStreak == null ? '—' : formatCount(maxStreak) + ' 天' }}</strong>
     </div>
     <div class="read-cell">
       <span class="read-k">当日用量</span>
@@ -85,7 +85,7 @@ const portraitTitle = computed(() =>
     </button>
     <div class="read-cell">
       <span class="read-k">当前连烧</span>
-      <strong>{{ formatCount(currentStreak || 0) }} 天</strong>
+      <strong>{{ currentStreak == null ? '—' : formatCount(currentStreak) + ' 天' }}</strong>
     </div>
     <div class="read-cell">
       <span class="read-k">请求</span>

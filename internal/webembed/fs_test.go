@@ -1,7 +1,9 @@
 package webembed
 
 import (
+	"errors"
 	"io"
+	"io/fs"
 	"strings"
 	"testing"
 )
@@ -34,6 +36,16 @@ func TestEmbedDoesNotLoadGoogleFonts(t *testing.T) {
 	}
 	s := string(raw)
 	if strings.Contains(s, "fonts.googleapis.com") || strings.Contains(s, "fonts.gstatic.com") {
-		t.Fatalf("go install stub must stay local-first: %s", s)
+		t.Fatalf("go install dashboard must stay local-first: %s", s)
+	}
+}
+
+func TestLocalDashboardExcludesDemoLedger(t *testing.T) {
+	fsys, ok := FS()
+	if !ok {
+		t.Fatal("embed missing")
+	}
+	if _, err := fs.Stat(fsys, "sample"); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("demo-only sample directory included in local bundle: %v", err)
 	}
 }
