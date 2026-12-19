@@ -151,3 +151,45 @@ func TestIgnoreWorktreeRolloutsAcrossLiveAndCachedReads(t *testing.T) {
 		}
 	}
 }
+
+func TestMovedRolloutHasOneCachedCheckpoint(t *testing.T) {
+	dir := t.TempDir()
+	bindIndex(t, dir)
+	root := filepath.Join(dir, "codex")
+	from := filepath.Join(root, "sessions", "2026", "rollout-move.jsonl")
+	to := filepath.Join(root, "archived_sessions", filepath.Base(from))
+	writeRollout(t, from, 10, 2)
+	f, err := os.OpenFile(from, os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fmt.Fprintln(f, `{"timestamp":"2026-01-01T00:00:01Z","type":"response_item","payload":{"type":"message","role":"user"}}`); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	if got := parseSum(t, root); got != 12 {
+		t.Fatal(got)
+	}
+	if err := os.MkdirAll(filepath.Dir(to), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(from, to); err != nil {
+		t.Fatal(err)
+	}
+	if got := parseSum(t, root); got != 12 {
+		t.Fatal(got)
+	}
+	st := index.Active()
+	if events, turns, gaps, err := st.ExportCached(nil); err != nil || gaps != 0 || len(events) != 1 || len(turns) != 1 {
+		t.Errorf("cached events=%d turns=%d gaps=%d err=%v", len(events), len(turns), gaps, err)
+	}
+	if events, gaps, err := st.ExportUsage(nil); err != nil || gaps != 0 || len(events) != 1 {
+		t.Errorf("import events=%d gaps=%d err=%v", len(events), gaps, err)
+	}
+	if err := os.Remove(to); err != nil {
+		t.Fatal(err)
+	}
+	if got := parseSum(t, root); got != 12 {
+		t.Errorf("replayed deleted copies: %d", got)
+	}
+}

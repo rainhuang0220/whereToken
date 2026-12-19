@@ -110,10 +110,14 @@ func fromCells(s publicprofile.Snapshot) []Cell {
 func fromAgents(all publicprofile.Period) []Agent {
 	var out []Agent
 	var rest int64
+	total := int64(0)
+	if all.Totals.Total.Value != nil {
+		total = *all.Totals.Total.Value
+	}
 	for i, a := range all.ByAgent {
 		if i >= 3 {
 			if a.Totals.Total.Value != nil {
-				rest += *a.Totals.Total.Value
+				rest = satAdd(rest, *a.Totals.Total.Value)
 			}
 			continue
 		}
@@ -127,14 +131,11 @@ func fromAgents(all publicprofile.Period) []Agent {
 			TokensRaw:     raw,
 			TokensDisplay: a.Totals.Total.Display,
 			ShareText:     a.Share,
+			ShareRatio:    partRatio(raw, total),
 			Rest:          false,
 		})
 	}
 	if rest > 0 {
-		total := int64(0)
-		if all.Totals.Total.Value != nil {
-			total = *all.Totals.Total.Value
-		}
 		out = append(out, Agent{
 			ID:            agentRestID,
 			Label:         agentRestLabel,

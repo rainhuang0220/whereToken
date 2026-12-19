@@ -181,16 +181,8 @@ func BuildLocalAgg(events []event.UsageEvent, now time.Time, loc *time.Location)
 	now = now.In(loc)
 	day := now.Format("2006-01-02")
 	_, offset := now.Zone()
-	var today []event.UsageEvent
-	for _, e := range events {
-		if e.Timestamp.IsZero() {
-			continue
-		}
-		if e.Timestamp.In(loc).Format("2006-01-02") == day {
-			today = append(today, e)
-		}
-	}
-	sum := metric.CostSlice(today)
+	w, _ := metric.ParseWindow(true, "", "", "", now, loc)
+	sum := metric.CanonicalEvents(events).In(w, loc).CostSlice()
 	agg := LocalAgg{
 		LocalDate:       day,
 		UTCOffsetMin:    offset / 60,

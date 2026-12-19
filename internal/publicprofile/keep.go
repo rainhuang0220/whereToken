@@ -26,10 +26,7 @@ func ShouldReplaceProjection(prev, next Snapshot) bool {
 // measured, and that any drop in its token status is a held account
 // observation rather than a weaker reading of that agent.
 func measuredSetHeld(prev, next Snapshot) bool {
-	nextAgents := make(map[string]Breakdown, len(next.Periods.All.ByAgent))
-	for _, row := range next.Periods.All.ByAgent {
-		nextAgents[row.ID] = row
-	}
+	nextAgents := coverageAgents(prev, next)
 	saw := false
 	for _, row := range prev.Periods.All.ByAgent {
 		if !measuredAgent(row) {
@@ -84,10 +81,7 @@ func coverageRank(status string) int {
 // lostProviderIDs lists catalog ids that were measured and are now missing
 // or failed. The result is safe to print: lowercase agent ids, comma separated.
 func lostProviderIDs(prev, next Snapshot) string {
-	nextAgents := make(map[string]Breakdown, len(next.Periods.All.ByAgent))
-	for _, row := range next.Periods.All.ByAgent {
-		nextAgents[row.ID] = row
-	}
+	nextAgents := coverageAgents(prev, next)
 	var ids []string
 	for _, row := range prev.Periods.All.ByAgent {
 		if !measuredAgent(row) || !safeAgentID(row.ID) {
@@ -125,10 +119,7 @@ func safeAgentID(id string) bool {
 }
 
 func lostMeasuredProvider(prev, next Snapshot) bool {
-	nextAgents := make(map[string]Breakdown, len(next.Periods.All.ByAgent))
-	for _, row := range next.Periods.All.ByAgent {
-		nextAgents[row.ID] = row
-	}
+	nextAgents := coverageAgents(prev, next)
 	for _, row := range prev.Periods.All.ByAgent {
 		if !measuredAgent(row) {
 			continue
@@ -150,4 +141,37 @@ func measuredAgent(row Breakdown) bool {
 		return false
 	}
 	return row.Totals.Total.Value != nil && *row.Totals.Total.Value > 0
+}
+
+// Older snapshots folded local agents beyond rank eight into "other".
+// Accept an expansion only if newly named, measured local agents cover
+// the old bucket. Every previously named agent still has to be present.
+func coverageAgents(prev, next Snapshot) map[string]Breakdown {
+	agents := make(map[string]Breakdown, len(next.Periods.All.ByAgent))
+	for _, row := range next.Periods.All.ByAgent {
+		agents[row.ID] = row
+	}
+	old := prev.Periods.All.ByAgent
+	if _, ok := agents[AgentOtherID]; ok || len(old) <= maxBreakdown {
+		return agents
+	}
+	tail := old[len(old)-1]
+	if tail.ID != AgentOtherID || !measuredAgent(tail) {
+		return agents
+	}
+	known := make(map[string]bool, len(old))
+	for _, row := range old {
+		known[row.ID] = true
+	}
+	var expanded int64
+	for id, row := range agents {
+		canonical, _ := publicSource(id)
+		if !known[id] && id == canonical && !cloudSource(id) && measuredAgent(row) {
+			expanded = satAdd(expanded, *row.Totals.Total.Value)
+		}
+	}
+	if expanded >= *tail.Totals.Total.Value {
+		agents[AgentOtherID] = tail
+	}
+	return agents
 }

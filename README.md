@@ -152,7 +152,7 @@ If you already have Go:
 go install github.com/rainhuang0220/whereToken/cmd/wheretoken@latest
 ```
 
-Release binaries and `brew tap` include the dashboard. `go install` and `brew --HEAD` build the CLI only. To serve the dashboard from a clone, build the web UI (`cd web && npm run build`) and set `WHERETOKEN_WEB` to `web/dist`.
+Current source builds include the local dashboard. When developing the UI, run `cd web && npm ci && npm run build` and point `WHERETOKEN_WEB` at the absolute path of `web/dist`.
 
 The `npm/` wrapper is **not on the npm registry** yet. GitHub Release binaries are currently **unsigned**.
 
@@ -181,6 +181,7 @@ wheretoken
 wheretoken --today
 wheretoken --since 7d
 wheretoken --json
+wheretoken --offline --since 7d --explain
 wheretoken serve
 wheretoken doctor
 wheretoken pricing
@@ -191,6 +192,10 @@ wheretoken uninstall
 ```
 
 `wheretoken doctor` explains which agents were found and whether their usage data is complete. `wheretoken rebuild` deletes the local scan cache and reads agent data again. Run `wheretoken --help` for the complete command reference.
+
+To check a daily total, run `wheretoken --offline --today --explain`. See the four token components, contributions from local records, account observations and retained history, and how many tokens lack full pricing. Add `--json` for the same breakdown. When usage is unavailable, the report omits the breakdown. [Accounting and migration notes](docs/accounting-design.md)
+
+Use `wheretoken corrections` to review [local Codex overlap corrections](docs/token-accounting.md#mixed-codex-counters-parser-version-4). If sync asks for a review, `wheretoken sync reconcile --dry-run` compares sanitized daily rows with the paired service. No remote changes are made during preview. See [Hosted migration and rollback](docs/hosted-reconciliation.md) before confirming.
 
 ## Dashboard
 

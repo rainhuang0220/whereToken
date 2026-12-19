@@ -53,7 +53,7 @@ func (a *App) refreshDo(req *http.Request) (*http.Response, error) {
 	if req.Method == http.MethodPut {
 		timeout *= 3
 	}
-	client := &http.Client{Timeout: timeout, Transport: scopedProfileRefreshTransport(a.hostedBase())}
+	client := &http.Client{CheckRedirect: stopHostedRedirect, Timeout: timeout, Transport: scopedProfileRefreshTransport(a.hostedBase())}
 	var last error
 	for attempt := 0; attempt < 3; attempt++ {
 		if attempt > 0 {
@@ -84,7 +84,7 @@ func (a *App) refreshDo(req *http.Request) (*http.Response, error) {
 		}
 	}
 	if proxyDialFailed(last) {
-		direct := &http.Client{Timeout: timeout, Transport: scopedProfileRefreshTransport(a.hostedBase())}
+		direct := &http.Client{CheckRedirect: stopHostedRedirect, Timeout: timeout, Transport: scopedProfileRefreshTransport(a.hostedBase())}
 		direct.Transport.(*http.Transport).Proxy = func(*http.Request) (*url.URL, error) { return nil, nil }
 		next := req.Clone(req.Context())
 		if body != nil {
@@ -477,8 +477,13 @@ func (a *App) executeProfileRefresh(ctx context.Context, flags Flags, home adapt
 		return ExitOK
 	}
 	defer release()
+	pair, loginErr := a.profileRefreshCreds(home)
 	res := a.doScanWithKeychainPolicy(home, flags.Quiet, flags.Offline, flags.ASCII, false, true)
-	events, restored := a.retainAccountObservations(home, res.Events, res.Errors, nil)
+	if res.Failure != "" {
+		a.noteRefresh(home, publicprofile.PhaseFailed, publicprofile.CodeWillRetry)
+		return a.refreshFailed()
+	}
+	events, _ := a.retainAccountObservations(home, res.Events, res.Errors)
 	prev, _ := publicprofile.LoadRefreshState(publicprofile.RefreshStatePath(home))
 	res.Collection = mergeRefreshCollection(res, prev.Collection, a.Now())
 	if err := a.saveRefreshCollection(home, res.Collection, publicprofile.Snapshot{}, publicprofile.ApplyResult{}, prev.Publication.PagesExpected); err != nil {
@@ -490,7 +495,12 @@ func (a *App) executeProfileRefresh(ctx context.Context, flags Flags, home adapt
 		a.noteRefresh(home, publicprofile.PhaseFailed, publicprofile.CodeWillRetry)
 		return a.refreshFailed()
 	}
-	token, login, loginErr := a.profileRefreshCreds(home)
+	if res.PublicationBlocked() {
+		a.noteRefresh(home, publicprofile.PhaseFailed, publicprofile.CodeWillRetry)
+		fmt.Fprintln(a.Stderr, "public profile not updated: unresolved Codex counters")
+		return ExitFail
+	}
+	login := pair.Login
 	pagesExpected := login == "rainhuang0220" && a.hostedBase() == HostedWebURL
 	if loginErr != nil {
 		result := publicprofile.ApplyResult{Auth: true}
@@ -509,19 +519,8 @@ func (a *App) executeProfileRefresh(ctx context.Context, flags Flags, home adapt
 		}
 	}
 	ctx = a.withCorrectionPermit(ctx, home)
-	publisher := projectionClient{app: a, token: token, login: login}
+	publisher := projectionClient{app: a, home: home, pair: pair, login: login}
 	applied := publicprofile.ApplyRefresh(ctx, snap, a.Now(), false, publisher)
-	if !restored && applied.Decision.Code == publicprofile.CodeBlockedData && applied.Remote != nil {
-		seeded, ok := a.retainAccountObservations(home, res.Events, res.Errors, applied.Remote)
-		if ok {
-			snap, err = a.refreshSnapshot(home, res, seeded)
-			if err != nil {
-				a.noteRefresh(home, publicprofile.PhaseFailed, publicprofile.CodeWillRetry)
-				return a.refreshFailed()
-			}
-			applied = publicprofile.ApplyRefresh(ctx, snap, a.Now(), false, publisher)
-		}
-	}
 	if err := a.saveRefreshCollection(home, res.Collection, snap, applied, pagesExpected); err != nil {
 		a.noteRefresh(home, publicprofile.PhaseFailed, publicprofile.CodeWillRetry)
 		return a.refreshFailed()
@@ -566,11 +565,9 @@ func (a *App) refreshSnapshot(home adapter.Home, res scan.Result, events []event
 	})
 }
 
-// retainAccountObservations reuses a confirmed account-API observation when
-// the fresh fetch failed. remote, when set, can seed that observation from
-// the accepted public snapshot. Local token rows for that source are cleared
-// so the observation is not added on top of them.
-func (a *App) retainAccountObservations(home adapter.Home, events []event.UsageEvent, errs []string, remote *publicprofile.Snapshot) ([]event.UsageEvent, bool) {
+// Only local, account-bound observations can seed a retry. A remote
+// display projection cannot establish the account or per-day composition.
+func (a *App) retainAccountObservations(home adapter.Home, events []event.UsageEvent, errs []string) ([]event.UsageEvent, bool) {
 	if os.Getenv("WHERETOKEN_NO_LEDGER") == "1" {
 		return events, false
 	}
@@ -617,26 +614,7 @@ func (a *App) retainAccountObservations(home adapter.Home, events []event.UsageE
 			changed = true
 			continue
 		}
-		if remote == nil {
-			continue
-		}
-		days, ok := publicprofile.DaysFromSnapshot(*remote, source)
-		if !ok {
-			continue
-		}
-		observed, err := time.Parse(time.RFC3339, remote.GeneratedAt)
-		if err != nil {
-			continue
-		}
-		if err := lg.SaveObservation(source, "verified_snapshot", "retained", observed, publicprofile.EventsFromDays(source, days)); err != nil {
-			continue
-		}
-		got, ok, err = lg.ChainedRetainedEvents(source)
-		if err != nil || !ok {
-			continue
-		}
-		events = publicprofile.ApplyRetainedEvents(events, got)
-		changed = true
+
 	}
 	return events, changed
 }
@@ -735,7 +713,7 @@ func refreshDetailSafe(s string) bool {
 }
 
 func (a *App) setCommitAuthor(home adapter.Home, enabled bool) int {
-	token, _, err := a.profileRefreshCreds(home)
+	pair, err := a.profileRefreshCreds(home)
 	if err != nil {
 		fmt.Fprintln(a.Stderr, "not signed in; run wheretoken login")
 		return ExitFail
@@ -750,8 +728,8 @@ func (a *App) setCommitAuthor(home adapter.Home, enabled bool) int {
 		return ExitFail
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+token)
-	resp, err := a.refreshDo(req)
+	req.Header.Set("Authorization", "Bearer "+pair.Token)
+	resp, err := a.pairedDo(home, pair, a.refreshDo)(req)
 	if err != nil {
 		fmt.Fprintln(a.Stderr, "public profile refresh failed; will retry")
 		return ExitFail
@@ -772,17 +750,15 @@ func (a *App) setCommitAuthor(home adapter.Home, enabled bool) int {
 	return ExitOK
 }
 
-func (a *App) profileRefreshCreds(home adapter.Home) (token, login string, err error) {
-	cs := a.credStore(home)
-	token, err = cs.Get(credstore.KeyDeviceToken)
-	if err != nil || token == "" {
-		return "", "", fmt.Errorf("not logged in; run wheretoken login")
+func (a *App) profileRefreshCreds(home adapter.Home) (credstore.Pairing, error) {
+	pair, err := a.pairings(home).Snapshot()
+	if err != nil {
+		return credstore.Pairing{}, err
 	}
-	login, err = cs.Get(credstore.KeyLogin)
-	if err != nil || !refreshLoginOK(login) {
-		return "", "", fmt.Errorf("not logged in; run wheretoken login")
+	if pair.Token == "" || !refreshLoginOK(pair.Login) {
+		return credstore.Pairing{}, fmt.Errorf("not logged in; run wheretoken login")
 	}
-	return token, login, nil
+	return pair, checkPairingService(pair, a.hostedBase())
 }
 
 func refreshLoginOK(login string) bool {
@@ -806,7 +782,8 @@ func (a *App) scanLockPath(home adapter.Home) string {
 
 type projectionClient struct {
 	app   *App
-	token string
+	home  adapter.Home
+	pair  credstore.Pairing
 	login string
 }
 
@@ -836,7 +813,7 @@ func (p projectionClient) fetchOnce(req *http.Request) (publicprofile.RemoteView
 		return publicprofile.RemoteView{}, nil
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
 		return publicprofile.RemoteView{}, publicprofile.ErrNotSignedIn
-	case resp.StatusCode >= 400:
+	case resp.StatusCode >= 300:
 		return publicprofile.RemoteView{}, publicprofile.RefreshHTTPStatus(resp.StatusCode)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, (2<<20)+1))
@@ -851,7 +828,7 @@ func (p projectionClient) fetchOnce(req *http.Request) (publicprofile.RemoteView
 }
 
 func (p projectionClient) Put(ctx context.Context, body []byte) (publicprofile.PutResult, error) {
-	return p.app.putSanitizedProjectionDo(ctx, p.token, body, p.app.refreshDo)
+	return p.app.putSanitizedProjectionDo(ctx, p.pair.Token, body, p.app.pairedDo(p.home, p.pair, p.app.refreshDo))
 }
 
 func FormatProfileRefreshDoctor(home adapter.Home) string {

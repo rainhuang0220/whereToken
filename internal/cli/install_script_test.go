@@ -37,7 +37,6 @@ func TestInstallScriptMentionsReleaseAssets(t *testing.T) {
 		"releases/latest/download",
 		"export PATH=",
 		"$HOME/.local/bin",
-		"/usr/local/bin",
 		"${BIN_DIR}/wheretoken",
 		".zshrc",
 	} {
@@ -473,7 +472,8 @@ func TestPackageReleaseScriptNamesChecksums(t *testing.T) {
 	}
 }
 
-func TestInstallShDownloadsVerifiedRelease(t *testing.T) {
+func bashRelease(t *testing.T) (script, url string) {
+	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("bash installer")
 	}
@@ -488,7 +488,7 @@ func TestInstallShDownloadsVerifiedRelease(t *testing.T) {
 	arch := runtime.GOARCH
 	asset := fmt.Sprintf("wheretoken_%s_%s.tar.gz", osName, arch)
 
-	payload := []byte("#!/bin/sh\necho wheretoken 0.1.0\n")
+	payload := []byte("#!/bin/sh\nif [ \"$1\" = --version ]; then echo wheretoken 0.1.0; else echo ran-stub; fi\n")
 	var tarbuf bytes.Buffer
 	gz := gzip.NewWriter(&tarbuf)
 	tw := tar.NewWriter(gz)
@@ -523,16 +523,23 @@ func TestInstallShDownloadsVerifiedRelease(t *testing.T) {
 	if !ok {
 		t.Fatal("caller")
 	}
-	script := filepath.Join(filepath.Dir(file), "..", "..", "scripts", "install.sh")
+	return filepath.Join(filepath.Dir(file), "..", "..", "scripts", "install.sh"), srv.URL
+}
+
+const testUnixPath = "/usr/bin:/bin:/usr/sbin:/sbin"
+
+func TestInstallShDownloadsVerifiedRelease(t *testing.T) {
+	script, url := bashRelease(t)
 	prefix := t.TempDir()
 	home := t.TempDir()
 	cmd := exec.Command("bash", script)
-	cmd.Env = append(os.Environ(),
-		"PREFIX="+prefix,
-		"HOME="+home,
-		"WHERETOKEN_RELEASE_URL="+srv.URL,
-		"PATH=/usr/bin:/bin:/usr/sbin:/sbin",
-	)
+	cmd.Env = []string{
+		"PREFIX=" + prefix,
+		"SHELL=/bin/zsh",
+		"HOME=" + home,
+		"WHERETOKEN_RELEASE_URL=" + url,
+		"PATH=" + testUnixPath,
+	}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("install.sh: %v\n%s", err, out)
@@ -554,6 +561,9 @@ func TestInstallShDownloadsVerifiedRelease(t *testing.T) {
 	}
 	if strings.Contains(got, "next: wheretoken") {
 		t.Fatalf("do not ask for a second PATH step:\n%s", got)
+	}
+	if !strings.Contains(got, "not on this shell's PATH") || strings.Contains(got, "command available") {
+		t.Fatalf("must explain that the parent shell cannot yet resolve it:\n%s", got)
 	}
 	rc, err := os.ReadFile(filepath.Join(home, ".zshrc"))
 	if err != nil {
@@ -605,5 +615,114 @@ func TestInstallShRejectsChecksumMismatch(t *testing.T) {
 	}
 	if strings.Contains(string(out), "GOPATH") {
 		t.Fatalf("GOPATH lecture on checksum failure:\n%s", out)
+	}
+}
+
+// Keep the bootstrap and the user's next commands in a single parent shell.
+// The installer runs in a child, just as it does with curl | bash.
+func TestInstallShResolvesInParentShell(t *testing.T) {
+	script, url := bashRelease(t)
+	for _, shell := range []string{"bash", "zsh"} {
+		t.Run(shell, func(t *testing.T) {
+			if _, err := exec.LookPath(shell); err != nil {
+				t.Skip(shell)
+			}
+			home := t.TempDir()
+			first := filepath.Join(home, "Some User ! & $test %VAR%", "bin")
+			if err := os.MkdirAll(first, 0755); err != nil {
+				t.Fatal(err)
+			}
+			pathValue := first + ":" + filepath.Join(home, ".local", "bin") + ":" + testUnixPath
+			cmd := exec.Command(shell, "-f", "-c", `
+set -e
+before=$PATH
+cat "$1" | bash
+test "$before" = "$PATH"
+test "$(command -v wheretoken)" = "$2/wheretoken"
+test "$(wheretoken --version)" = "wheretoken 0.1.0"
+test "$(wheretoken)" = "ran-stub"
+`, "smoke", script, first)
+			cmd.Env = []string{"HOME=" + home, "PATH=" + pathValue, "WHERETOKEN_RELEASE_URL=" + url}
+			out, err := cmd.CombinedOutput()
+			if err != nil || !strings.Contains(string(out), "command available") {
+				t.Fatalf("same-shell resolution: %v\n%s", err, out)
+			}
+			if _, err := os.Stat(filepath.Join(home, ".zshrc")); !os.IsNotExist(err) {
+				t.Fatal("changed shell startup despite available user PATH")
+			}
+		})
+	}
+}
+
+func TestInstallShDoesNotClaimShadowedBinary(t *testing.T) {
+	script, url := bashRelease(t)
+	home := t.TempDir()
+	first := filepath.Join(home, "bin")
+	dest := filepath.Join(home, ".local", "bin")
+	if err := os.MkdirAll(first, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(first, "wheretoken"), []byte("#!/bin/sh\necho other\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("bash", script)
+	cmd.Env = []string{"HOME=" + home, "PATH=" + first + ":" + dest + ":" + testUnixPath, "BIN_DIR=" + dest, "WHERETOKEN_RELEASE_URL=" + url}
+	out, err := cmd.CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "shadowed") || strings.Contains(string(out), "command available") {
+		t.Fatalf("shadowed install: %v\n%s", err, out)
+	}
+}
+
+func TestInstallShQuotesPersistentPath(t *testing.T) {
+	script, url := bashRelease(t)
+	home := t.TempDir()
+	dest := filepath.Join(home, "Custom dir $literal ! & 'quoted'", "bin")
+	cmd := exec.Command("bash", "--noprofile", "--norc", "-c", `
+set -e
+bash "$1"
+bash "$1"
+source "$HOME/.zshrc"
+test "$(command -v wheretoken)" = "$BIN_DIR/wheretoken"
+test "$PATH" = "$BIN_DIR:$2"
+`, "check", script, testUnixPath)
+	cmd.Env = []string{"HOME=" + home, "SHELL=/bin/zsh", "BIN_DIR=" + dest, "PATH=" + testUnixPath, "WHERETOKEN_RELEASE_URL=" + url}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("literal PATH not preserved: %v\n%s", err, out)
+	}
+}
+
+func TestInstallShNoUserPathReportsPending(t *testing.T) {
+	script, url := bashRelease(t)
+	home := t.TempDir()
+	cmd := exec.Command("bash", script)
+	cmd.Env = []string{"HOME=" + home, "SHELL=/bin/bash", "PATH=" + testUnixPath, "WHERETOKEN_RELEASE_URL=" + url}
+	out, err := cmd.CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "not on this shell's PATH") || !strings.Contains(string(out), "export PATH=") || strings.Contains(string(out), "command available") {
+		t.Fatalf("unresolved install: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".local", "bin", "wheretoken")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".bashrc")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestInstallShDoesNotEscapeHomeThroughDefaultSymlink(t *testing.T) {
+	script, url := bashRelease(t)
+	home := t.TempDir()
+	other := t.TempDir()
+	if err := os.Symlink(other, filepath.Join(home, ".local")); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("bash", script)
+	cmd.Env = []string{"HOME=" + home, "PATH=" + testUnixPath, "WHERETOKEN_RELEASE_URL=" + url}
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatalf("unexpected success: %s", out)
+	}
+	if _, err := os.Stat(filepath.Join(other, "bin")); !os.IsNotExist(err) {
+		t.Fatal("created files outside HOME through a symlink")
 	}
 }

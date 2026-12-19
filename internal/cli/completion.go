@@ -43,7 +43,7 @@ _wheretoken() {
   local cmd="" i
   for ((i=1; i<COMP_CWORD; i++)); do
     case "${COMP_WORDS[i]}" in
-      serve|scan|collect|sources|doctor|rebuild|update|upgrade|uninstall|community|pricing|login|logout|sync|completion|card|profile|cursor|help|version) cmd="${COMP_WORDS[i]}" ;;
+      serve|scan|collect|sources|doctor|rebuild|update|upgrade|uninstall|community|pricing|login|logout|sync|corrections|completion|card|profile|cursor|help|version) cmd="${COMP_WORDS[i]}" ;;
     esac
   done
   local opts
@@ -61,10 +61,12 @@ _wheretoken() {
     pricing) opts="--vendor --model --json --usage --width --ascii --no-color --quiet -q --help" ;;
     completion) opts="bash zsh fish powershell --quiet -q --help" ;;
     login) opts="--quiet -q --offline --home --help --no-sync" ;;
-    logout|sync) opts="--quiet -q --offline --home --help" ;;
+    corrections) opts="undo --offline --home --help" ;;
+    sync) opts="reconcile --dry-run --apply --undo --quiet -q --offline --home --help" ;;
+    logout) opts="--quiet -q --offline --home --help" ;;
     card) opts="--quiet -q --offline --home --help --version" ;;
     profile) opts="build validate palette publish refresh status on off watch cobalt magenta newsprint --include-models --include-cost --public-palette --production --allow-partial --dry-run --yes --product --profile-repo --pages --checkout --quiet -q --offline --home --help" ;;
-    *) opts="serve scan collect sources doctor rebuild update uninstall community pricing login logout sync completion card profile cursor help version --help --version --json --today --since --from --to --ascii --no-color --quiet -q --offline --rank --no-community --tool --vendor --model --claude --kimi --grok --minimax --openclaw --codex --opencode --cursor --trae --home --port --width" ;;
+    *) opts="serve scan collect sources doctor rebuild update uninstall community pricing login logout sync corrections completion card profile cursor help version --help --version --json --explain --today --since --from --to --ascii --no-color --quiet -q --offline --rank --no-community --tool --vendor --model --claude --kimi --grok --minimax --openclaw --codex --opencode --cursor --trae --home --port --width" ;;
   esac
   COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
 }
@@ -76,7 +78,7 @@ _wheretoken() {
   local cmd w
   for w in $words; do
     case $w in
-      serve|scan|collect|sources|doctor|rebuild|update|upgrade|uninstall|community|pricing|login|logout|sync|completion|card|profile|cursor|help|version) cmd=$w ;;
+      serve|scan|collect|sources|doctor|rebuild|update|upgrade|uninstall|community|pricing|login|logout|sync|corrections|completion|card|profile|cursor|help|version) cmd=$w ;;
     esac
   done
   case $cmd in
@@ -153,6 +155,12 @@ _wheretoken() {
         '--json[JSON output]' \
         '1:action:(status connect disconnect browser collect watch check import backfill)'
       ;;
+    corrections)
+      _arguments -s '1:action:(undo)' '2:correction id:' '--home[fake home]:dir:_files -/' '--help[help]'
+      ;;
+    sync)
+      _arguments -s '1:action:(reconcile)' '--dry-run[preview history changes]' '--apply[apply reviewed plan]:plan id:' '--undo[revert reviewed plan]:plan id:' '--home[fake home]:dir:_files -/' '--quiet[no progress]' '--help[help]'
+      ;;
     update|upgrade|uninstall)
       _arguments -s \
         '(-h --help)'{-h,--help}'[help]' \
@@ -211,6 +219,7 @@ _wheretoken() {
       _arguments -s \
         '(-h --help)'{-h,--help}'[help]' \
         '(-V --version)'{-V,--version}'[version]' \
+        '--explain[explain token totals]' \
         '--json[JSON on stdout]' \
         '--today[only today]' \
         '--since[last N days]:since:(7d 30d)' \
@@ -238,7 +247,7 @@ _wheretoken() {
         '--no-sync[skip initial hosted sync after login]' \
         '--port[serve port]:port:' \
         '--width[table width]:cols:' \
-        '1:command:(serve scan collect sources doctor rebuild update uninstall community pricing login logout sync completion card profile cursor help version)'
+        '1:command:(serve scan collect sources doctor rebuild update uninstall community pricing login logout sync corrections completion card profile cursor help version)'
       ;;
   esac
 }
@@ -246,10 +255,11 @@ _wheretoken "$@"
 `
 
 const fishCompletion = `complete -c wheretoken -f
-complete -c wheretoken -n "__fish_use_subcommand" -a "serve scan collect sources doctor rebuild update uninstall community pricing login logout sync completion card profile cursor help version"
+complete -c wheretoken -n "__fish_use_subcommand" -a "serve scan collect sources doctor rebuild update uninstall community pricing login logout sync corrections completion card profile cursor help version"
 complete -c wheretoken -l help -s h
 complete -c wheretoken -l version -s V
 complete -c wheretoken -l json
+complete -c wheretoken -l explain
 complete -c wheretoken -n "not __fish_seen_subcommand_from scan serve sources doctor pricing completion card" -l today
 complete -c wheretoken -n "not __fish_seen_subcommand_from scan serve sources doctor pricing completion card" -l since -r -a "7d 30d"
 complete -c wheretoken -n "not __fish_seen_subcommand_from scan serve sources doctor pricing completion card" -l from -r
@@ -259,6 +269,11 @@ complete -c wheretoken -l no-color
 complete -c wheretoken -l quiet -s q
 complete -c wheretoken -l offline
 complete -c wheretoken -n "__fish_seen_subcommand_from login" -l no-sync
+complete -c wheretoken -n "__fish_seen_subcommand_from corrections" -a undo
+complete -c wheretoken -n "__fish_seen_subcommand_from sync" -a reconcile
+complete -c wheretoken -n "__fish_seen_subcommand_from reconcile" -l dry-run
+complete -c wheretoken -n "__fish_seen_subcommand_from reconcile" -l apply -r
+complete -c wheretoken -n "__fish_seen_subcommand_from reconcile" -l undo -r
 complete -c wheretoken -n "not __fish_seen_subcommand_from scan serve sources doctor pricing completion card" -l tool -r -a "claude kimi grok minimax openclaw codex opencode cursor trae"
 complete -c wheretoken -n "not __fish_seen_subcommand_from scan serve sources doctor completion card" -l vendor -r -a "anthropic moonshot openai minimax google deepseek doubao zhipu alibaba xai unknown"
 complete -c wheretoken -n "not __fish_seen_subcommand_from scan serve sources doctor completion card" -l model -r
@@ -310,6 +325,7 @@ const powershellCompletion = `Register-ArgumentCompleter -Native -CommandName wh
       'login' { $cmd = $t }
       'logout' { $cmd = $t }
       'sync' { $cmd = $t }
+      'corrections' { $cmd = $t }
       'completion' { $cmd = $t }
       'card' { $cmd = $t }
       'profile' { $cmd = $t }
@@ -333,8 +349,10 @@ const powershellCompletion = `Register-ArgumentCompleter -Native -CommandName wh
     'completion' { @('bash','zsh','fish','powershell','--quiet','--help') }
     'card' { @('--quiet','--offline','--home','--help','--version') }
     'profile' { @('build','validate','palette','publish','refresh','status','on','off','watch','cobalt','magenta','newsprint','--include-models','--include-cost','--public-palette','--production','--allow-partial','--quiet','--offline','--home','--help') }
+    'corrections' { @('undo','--offline','--home','--help') }
+    'sync' { @('reconcile','--dry-run','--apply','--undo','--quiet','--home','--help') }
     'login' { @('--no-sync','--quiet','--offline','--home','--help') }
-    default { @('serve','scan','collect','sources','doctor','rebuild','update','uninstall','community','pricing','login','logout','sync','completion','card','profile','cursor','help','version','--help','--version','--json','--today','--since','--from','--to','--ascii','--no-color','--quiet','--offline','--rank','--no-community','--tool','--vendor','--model','--claude','--kimi','--grok','--minimax','--openclaw','--codex','--opencode','--cursor','--trae','--home','--port','--width') }
+    default { @('serve','scan','collect','sources','doctor','rebuild','update','uninstall','community','pricing','login','logout','sync','corrections','completion','card','profile','cursor','help','version','--help','--version','--json','--explain','--today','--since','--from','--to','--ascii','--no-color','--quiet','--offline','--rank','--no-community','--tool','--vendor','--model','--claude','--kimi','--grok','--minimax','--openclaw','--codex','--opencode','--cursor','--trae','--home','--port','--width') }
   }
   $cmds | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
     [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterName', $_)

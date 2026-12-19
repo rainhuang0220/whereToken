@@ -2,13 +2,17 @@ package syncagg
 
 import (
 	"bytes"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
+	"math"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/rainhuang0220/whereToken/internal/event"
+	"github.com/rainhuang0220/whereToken/internal/metric"
 )
 
 type SourceInput struct {
@@ -35,6 +39,7 @@ type BuildInput struct {
 }
 
 type Batch struct {
+	CodexReceipts       []string     `json:"codex_receipts,omitempty"`
 	SchemaVersion       int          `json:"schema_version"`
 	IdempotencyKey      string       `json:"idempotency_key,omitempty"`
 	DeviceID            string       `json:"device_id"`
@@ -105,7 +110,7 @@ func Build(in BuildInput) (Batch, error) {
 		DailyModelUsage:     []DailyModel{},
 	}
 
-	merged := mergeByRequest(in.Events)
+	merged := metric.CanonicalEvents(in.Events)
 	rows := map[rowKey]*DailyModel{}
 	turnCount := map[string]int64{}
 
@@ -138,6 +143,9 @@ func Build(in BuildInput) (Batch, error) {
 			}
 			rows[k] = row
 		}
+		if e.Miss > math.MaxInt64-row.Miss || e.CacheRead > math.MaxInt64-row.CacheRead || e.CacheCreate > math.MaxInt64-row.CacheCreate || e.Output > math.MaxInt64-row.Output {
+			return Batch{}, fmt.Errorf("daily token counter overflow")
+		}
 		row.Miss += e.Miss
 		row.CacheRead += e.CacheRead
 		row.CacheCreate += e.CacheCreate
@@ -145,9 +153,7 @@ func Build(in BuildInput) (Batch, error) {
 		if !e.SkipRequest {
 			row.Requests++
 		}
-		if e.Quality == event.QualityAuthoritative {
-			row.Quality = string(e.Quality)
-		}
+		row.Quality = string(metric.CombinedQuality(event.Quality(row.Quality), e.Quality))
 		if e.Derivation == event.DeriveProviderAPI {
 			row.Derivation = e.Derivation
 		}
@@ -253,50 +259,6 @@ func sourceScopes(rows []DailyModel, tool string) []SourceScope {
 	return out
 }
 
-func mergeByRequest(events []event.UsageEvent) []event.UsageEvent {
-	var out []event.UsageEvent
-	index := map[string]int{}
-	for _, e := range events {
-		if e.RequestID == "" {
-			out = append(out, e)
-			continue
-		}
-		key := e.Source + "\x00" + e.RequestID
-		if i, ok := index[key]; ok {
-			out[i] = maxEvent(out[i], e)
-			continue
-		}
-		index[key] = len(out)
-		out = append(out, e)
-	}
-	return out
-}
-
-func maxEvent(a, b event.UsageEvent) event.UsageEvent {
-	if b.Miss > a.Miss {
-		a.Miss = b.Miss
-	}
-	if b.CacheRead > a.CacheRead {
-		a.CacheRead = b.CacheRead
-	}
-	if b.CacheCreate > a.CacheCreate {
-		a.CacheCreate = b.CacheCreate
-	}
-	if b.Output > a.Output {
-		a.Output = b.Output
-	}
-	if b.SkipRequest {
-		a.SkipRequest = true
-	}
-	if a.Derivation == "" {
-		a.Derivation = b.Derivation
-	}
-	if a.Quality == "" {
-		a.Quality = b.Quality
-	}
-	return a
-}
-
 func DecodeBatch(raw []byte) (Batch, error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
@@ -304,24 +266,49 @@ func DecodeBatch(raw []byte) (Batch, error) {
 	if err := dec.Decode(&b); err != nil {
 		return Batch{}, err
 	}
-	if b.SchemaVersion != SchemaVersion {
-		return Batch{}, fmt.Errorf("unsupported schema_version %d", b.SchemaVersion)
+	if dec.Decode(new(any)) != io.EOF {
+		return Batch{}, fmt.Errorf("expected one batch")
 	}
-	if b.DeviceID == "" {
-		return Batch{}, fmt.Errorf("device_id required")
+	return b, b.Validate()
+}
+
+// Validate rejects ambiguous keys before a batch can be compared to history.
+func (b Batch) Validate() error {
+	if b.SchemaVersion != SchemaVersion || b.DeviceID == "" || len(b.IdempotencyKey) > 64 {
+		return fmt.Errorf("invalid sync envelope")
 	}
-	for i := range b.DailyModelUsage {
-		if _, err := ParseScope(string(b.DailyModelUsage[i].SourceScope)); err != nil {
-			return Batch{}, err
-		}
-		if n := len([]rune(b.DailyModelUsage[i].Model)); n > 128 {
-			return Batch{}, fmt.Errorf("model too long")
-		}
-	}
-	for i := range b.Sources {
-		if _, err := ParseScope(string(b.Sources[i].SourceScope)); err != nil {
-			return Batch{}, err
+	for i, id := range b.CodexReceipts {
+		if !ValidReviewID(id) || (i > 0 && b.CodexReceipts[i-1] >= id) {
+			return fmt.Errorf("invalid correction receipts")
 		}
 	}
-	return b, nil
+	seen := map[rowKey]bool{}
+	for _, r := range b.DailyModelUsage {
+		if _, err := ParseScope(string(r.SourceScope)); err != nil {
+			return err
+		}
+		if _, err := time.Parse(time.DateOnly, r.Date); err != nil || r.Revision <= 0 || r.Date < "1000-01-01" {
+			return fmt.Errorf("invalid sync day or revision")
+		}
+		if r.SourceScope == ScopeAccountGlobal && r.Tool != "cursor" || r.Tool == "" || r.Tool != strings.ToLower(strings.TrimSpace(r.Tool)) || len([]rune(r.Tool)) > 32 || len([]rune(r.Vendor)) > 32 || len([]rune(r.Model)) > 128 || len([]rune(r.Quality)) > 32 || len([]rune(r.Derivation)) > 64 {
+			return fmt.Errorf("invalid sync identity")
+		}
+		if _, err := hex.DecodeString(r.SourceKeyHash); err != nil || len(r.SourceKeyHash) != 64 || strings.ToLower(r.SourceKeyHash) != r.SourceKeyHash {
+			return fmt.Errorf("invalid source key")
+		}
+		if r.Miss < 0 || r.CacheRead < 0 || r.CacheCreate < 0 || r.Output < 0 || r.Requests < 0 || r.UserTurns < 0 {
+			return fmt.Errorf("negative sync count")
+		}
+		key := rowKey{r.SourceScope, r.Tool, r.SourceKeyHash, r.Date, strings.ToLower(r.Vendor), strings.ToLower(r.Model)}
+		if seen[key] {
+			return fmt.Errorf("duplicate sync key")
+		}
+		seen[key] = true
+	}
+	for _, s := range b.Sources {
+		if _, err := ParseScope(string(s.SourceScope)); err != nil {
+			return err
+		}
+	}
+	return nil
 }

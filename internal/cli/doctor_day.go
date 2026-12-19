@@ -41,16 +41,8 @@ func (a *App) formatDayDiagnosis(home adapter.Home, day string) string {
 		return b.String()
 	}
 	defer lg.Close()
-	subject, err := lg.Meta(cursor.AccountSubjectMeta)
-	if err != nil {
-		fmt.Fprintf(&b, "cursor_account: unavailable\n")
-	} else {
-		label := accountLabel(subject)
-		if lg.BrowserOnly() {
-			label = "browser_export"
-		}
-		fmt.Fprintf(&b, "cursor_account: %s\n", label)
-	}
+	cursorSource, label := diagnosticCursorSource(lg)
+	fmt.Fprintf(&b, "cursor_account: %s\n", label)
 	if reason, err := lg.Meta(cursor.LastAttemptMeta); err == nil {
 		switch reason {
 		case "FOREGROUND_REQUIRED":
@@ -64,14 +56,16 @@ func (a *App) formatDayDiagnosis(home adapter.Home, day string) string {
 		at, pct, ok := strings.Cut(value, " ")
 		observed, errTime := time.Parse(time.RFC3339, at)
 		used, errPct := strconv.ParseFloat(pct, 64)
-		if err == nil && ok && errTime == nil && errPct == nil && used >= 0 && used <= 100 {
+		if cursorSource == "cursor" && err == nil && ok && errTime == nil && errPct == nil && used >= 0 && used <= 100 {
 			fmt.Fprintf(&b, "latest_%s: %.2f%% observed=%s (outside daily token totals)\n", key, used, observed.Format(time.RFC3339))
 		} else {
 			fmt.Fprintf(&b, "latest_%s: unavailable\n", key)
 		}
 	}
-	summary, err := lg.CursorAuditSummary()
-	if err != nil || summary.Windows == 0 {
+	summary, err := lg.CursorAuditSummaryFor(cursorSource)
+	if cursorSource == "" || err != nil {
+		fmt.Fprintln(&b, "cursor_queried: unavailable")
+	} else if summary.Windows == 0 {
 		fmt.Fprintf(&b, "cursor_queried: none\n")
 	} else {
 		fmt.Fprintf(&b, "cursor_queried: %s..%s windows=%d\n", summary.From, summary.To, summary.Windows)
@@ -79,13 +73,13 @@ func (a *App) formatDayDiagnosis(home adapter.Home, day string) string {
 	}
 	// Reconstruct the local day from timestamped details. UTC-only
 	// snapshots have a synthetic noon timestamp and cannot prove a local day.
-	if last, err := lg.Meta("cursor_browser_last_sync"); err == nil {
+	if last, err := lg.Meta("cursor_browser_last_sync"); err == nil && cursorSource == "cursor" {
 		if stamp, err := time.Parse(time.RFC3339, last); err == nil {
 			fmt.Fprintf(&b, "cursor_browser_sync: %s (partial)\n", stamp.Format(time.RFC3339))
 		}
 	}
-	if confirmedCursorHistoryAccount(lg) || lg.BrowserOnly() {
-		if events, ok, err := lg.ChainedRetainedEvents("cursor"); err == nil && ok {
+	if cursorSource != "" {
+		if events, ok, err := lg.ChainedRetainedEvents(cursorSource); err == nil && ok {
 			var n int
 			var tokens, bot int64
 			for _, e := range events {
@@ -120,7 +114,7 @@ func (a *App) formatDayDiagnosis(home adapter.Home, day string) string {
 	first := utcStart.Format("2006-01-02")
 	last := utcEnd.Add(-time.Second).Format("2006-01-02")
 	for key := first; key <= last; {
-		diag, err := lg.DiagnoseDay(key)
+		diag, err := lg.DiagnoseDayFor(key, cursorSource)
 		if err != nil {
 			fmt.Fprintf(&b, "utc_day: %s status: unavailable\n", key)
 		} else {
@@ -166,6 +160,10 @@ func writeUTCDay(b *strings.Builder, diag ledger.DayDiagnosis) {
 			}
 		}
 	}
+	if diag.CursorUnavailable {
+		fmt.Fprintln(b, "  cursor_status: unavailable")
+		return
+	}
 	if len(diag.Windows) == 0 {
 		fmt.Fprintf(b, "  cursor_window: none\n")
 		fmt.Fprintf(b, "  cursor_status: not_queried\n")
@@ -180,7 +178,7 @@ func writeUTCDay(b *strings.Builder, diag ledger.DayDiagnosis) {
 		}
 	}
 	switch {
-	case overlap && len(diag.APIDays) > 0:
+	case overlap && hasCursorDay(diag):
 		fmt.Fprintf(b, "  cursor_status: measured\n")
 	case overlap && cursorDayConfirmedZero(diag):
 		fmt.Fprintf(b, "  cursor_status: confirmed_zero\n")
@@ -198,7 +196,7 @@ func writeUTCDay(b *strings.Builder, diag ledger.DayDiagnosis) {
 // cursorDayConfirmedZero is a completed portion of a stored window with no
 // metered day row. The last day of an open window is still partial.
 func cursorDayConfirmedZero(diag ledger.DayDiagnosis) bool {
-	if len(diag.APIDays) > 0 {
+	if hasCursorDay(diag) {
 		return false
 	}
 	saw := false
@@ -222,4 +220,44 @@ func accountLabel(subject string) string {
 		return "unlinked"
 	}
 	return "linked"
+}
+
+// diagnosticCursorSource follows the same separation as collection after a
+// declined link. An existing unbound chain cannot identify an account.
+func diagnosticCursorSource(lg *ledger.Ledger) (string, string) {
+	subject, err := lg.Meta(cursor.AccountSubjectMeta)
+	if err != nil {
+		return "", "unavailable"
+	}
+	decision, err := lg.Meta(cursor.HistoryDecisionMeta)
+	if err != nil {
+		return "", "unavailable"
+	}
+	if decision == cursor.HistoryDeclined {
+		who, err := lg.Meta(cursor.HistoryDecisionSubjectMeta)
+		if err != nil || who == "" || subject != "" {
+			return "", "unavailable"
+		}
+		return cursor.AccountNamespace(who), "separate"
+	}
+	if confirmedCursorHistoryAccount(lg) {
+		return "cursor", "linked"
+	}
+	if lg.BrowserOnly() {
+		return "cursor", "browser_export"
+	}
+	if has, err := lg.HasObservation("cursor"); err != nil || has {
+		return "", "unlinked"
+	}
+	// Historical audit-only rows can explain coverage but contain no usage.
+	return "cursor", accountLabel(subject)
+}
+
+func hasCursorDay(diag ledger.DayDiagnosis) bool {
+	for _, row := range diag.APIDays {
+		if row.Source == "cursor" {
+			return true
+		}
+	}
+	return false
 }

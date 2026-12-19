@@ -2,11 +2,14 @@ package hosted
 
 import (
 	"encoding/json"
+	"math"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/rainhuang0220/whereToken/internal/event"
 	"github.com/rainhuang0220/whereToken/internal/metric"
+	"github.com/rainhuang0220/whereToken/internal/price"
 	"github.com/rainhuang0220/whereToken/internal/profile"
 	"github.com/rainhuang0220/whereToken/internal/syncagg"
 )
@@ -70,7 +73,7 @@ func (s *server) getDashboard(w http.ResponseWriter, r *http.Request) {
 }
 
 func emptyHostedSummary(user User, devs []Device, now time.Time) map[string]any {
-	sum := metric.Aggregate(nil, nil)
+	sum := metric.Requests(nil).ProjectionAt(nil, now, now.Location())
 	return map[string]any{
 		"scanned_at": now.Format(time.RFC3339),
 		"all":        metric.View(sum.All),
@@ -112,16 +115,22 @@ func hostedMeta(devs []Device, never bool) map[string]any {
 }
 
 func aggregateRows(rows []syncagg.DailyModel, now time.Time, loc *time.Location) metric.Summary {
-	var evs []event.UsageEvent
-	var turns []event.TurnEvent
-	seenTurns := map[string]struct{}{}
+	type sourceDay struct {
+		tool, date, key string
+		scope           syncagg.SourceScope
+	}
+	type turnCount struct{ revision, count int64 }
+	turns := map[sourceDay]turnCount{}
+	bySource, byVendor := map[string]int64{}, map[string]int64{}
+	byCross, byModel := map[[2]string]int64{}, map[[2]string]int64{}
+	evs := make([]event.UsageEvent, 0, len(rows))
 	for _, row := range rows {
 		day, err := time.ParseInLocation("2006-01-02", row.Date, loc)
-		if err != nil {
+		if err != nil || row.Miss < 0 || row.CacheRead < 0 || row.CacheCreate < 0 || row.Output < 0 {
 			continue
 		}
 		ts := day.Add(12 * time.Hour)
-		evs = append(evs, event.UsageEvent{
+		e := event.UsageEvent{
 			Source:      row.Tool,
 			Vendor:      row.Vendor,
 			Model:       row.Model,
@@ -133,28 +142,55 @@ func aggregateRows(rows []syncagg.DailyModel, now time.Time, loc *time.Location)
 			Quality:     event.Quality(row.Quality),
 			Derivation:  row.Derivation,
 			SkipRequest: true,
-		})
-		tk := row.Tool + "\x00" + row.Date + "\x00" + string(row.SourceScope) + "\x00" + row.SourceKeyHash
-		if _, ok := seenTurns[tk]; !ok {
-			seenTurns[tk] = struct{}{}
-			for i := int64(0); i < row.UserTurns; i++ {
-				turns = append(turns, event.TurnEvent{Source: row.Tool, Timestamp: ts})
-			}
 		}
+		evs = append(evs, e)
+		// DailyModel repeats the same source-day turn count on each
+		// model. Use the latest revision, independent of SQL row order.
+		key := sourceDay{row.Tool, row.Date, row.SourceKeyHash, row.SourceScope}
+		if old, ok := turns[key]; !ok || row.Revision > old.revision || row.Revision == old.revision && row.UserTurns > old.count {
+			turns[key] = turnCount{row.Revision, row.UserTurns}
+		}
+
+		// Match metric.ModelSlice's priced identity and unpriced fallback.
+		_, id, priced := price.ResolveEvent(e)
+		if !priced {
+			id = strings.TrimSpace(e.Model)
+		}
+		model := [2]string{row.Vendor, id}
+		cross := [2]string{row.Tool, row.Vendor}
+		byModel[model] = addCount(byModel[model], row.Requests)
+		byCross[cross] = addCount(byCross[cross], row.Requests)
+		byVendor[row.Vendor] = addCount(byVendor[row.Vendor], row.Requests)
+		bySource[row.Tool] = addCount(bySource[row.Tool], row.Requests)
 	}
-	sum := metric.AggregateAt(evs, turns, now, loc)
-	sum.Calendar = metric.BuildCalendar(evs, loc, now)
-	var req int64
-	bySrc := map[string]int64{}
-	for _, row := range rows {
-		req += row.Requests
-		bySrc[row.Tool] += row.Requests
+	sum := metric.CanonicalEvents(evs).ProjectionAt(nil, now, loc)
+	sourceTurns := map[string]int64{}
+	for key, t := range turns {
+		sourceTurns[key.tool] = addCount(sourceTurns[key.tool], t.count)
 	}
-	sum.All.Requests = req
 	for i := range sum.BySource {
-		sum.BySource[i].Requests = bySrc[sum.BySource[i].ID]
+		s := &sum.BySource[i]
+		s.Requests, s.UserTurns = bySource[s.ID], sourceTurns[s.ID]
+		sum.All.Requests = addCount(sum.All.Requests, s.Requests)
+		sum.All.UserTurns = addCount(sum.All.UserTurns, s.UserTurns)
+	}
+	for i := range sum.ByVendor {
+		s := &sum.ByVendor[i]
+		s.Requests = byVendor[s.ID]
+	}
+	for i := range sum.BySourceVendor {
+		s := &sum.BySourceVendor[i]
+		s.Requests = byCross[[2]string{s.Source, s.Vendor}]
+	}
+	for i := range sum.ByModel {
+		s := &sum.ByModel[i]
+		s.Requests = byModel[[2]string{s.Vendor, s.Model}]
 	}
 	return sum
+}
+
+func addCount(total, count int64) int64 {
+	return total + min(max(count, 0), math.MaxInt64-total)
 }
 
 func viewSlices(in []metric.Slice) []metric.SliceView {

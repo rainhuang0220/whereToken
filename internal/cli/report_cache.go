@@ -1,13 +1,13 @@
 package cli
 
 import (
-	"github.com/rainhuang0220/whereToken/internal/adapter/codex"
-	"github.com/rainhuang0220/whereToken/internal/adapter/qoder"
-	"github.com/rainhuang0220/whereToken/internal/event"
 	"os"
 	"slices"
 
 	"github.com/rainhuang0220/whereToken/internal/adapter"
+	"github.com/rainhuang0220/whereToken/internal/adapter/codex"
+	"github.com/rainhuang0220/whereToken/internal/adapter/qoder"
+	"github.com/rainhuang0220/whereToken/internal/event"
 	"github.com/rainhuang0220/whereToken/internal/index"
 	"github.com/rainhuang0220/whereToken/internal/ledger"
 	"github.com/rainhuang0220/whereToken/internal/metric"
@@ -31,6 +31,9 @@ func (a *App) cachedReport(home adapter.Home) (scan.Result, bool) {
 	if err != nil || !on {
 		return scan.Result{}, false
 	}
+	if scan.CheckStorage(home) != nil {
+		return scan.Result{}, false
+	}
 	st, err := index.OpenReadOnly(index.PathFor(home))
 	if err != nil {
 		return scan.Result{}, false
@@ -38,6 +41,12 @@ func (a *App) cachedReport(home adapter.Home) (scan.Result, bool) {
 	defer st.Close()
 	events, turns, gaps, err := st.ExportCached(codex.SkipCachedRollout(home))
 	if err != nil || gaps != 0 || len(events)+len(turns) == 0 {
+		return scan.Result{}, false
+	}
+	// Never publish an old Codex checkpoint without checking the rollout.
+	if slices.ContainsFunc(events, func(e event.UsageEvent) bool {
+		return e.Source == "codex" && (e.Codex == nil || e.Codex.Format < event.CodexFormat)
+	}) {
 		return scan.Result{}, false
 	}
 	// An index created before Qoder support has no Qoder checkpoint.
@@ -61,6 +70,9 @@ func (a *App) cachedReport(home adapter.Home) (scan.Result, bool) {
 			return scan.Result{}, false
 		}
 		defer lg.Close()
+		if pending, err := lg.CodexPending(); err != nil || pending {
+			return scan.Result{}, false
+		}
 		if err := lg.ReconcileCodex(events, false); err != nil {
 			return scan.Result{}, false
 		}
@@ -73,10 +85,14 @@ func (a *App) cachedReport(home adapter.Home) (scan.Result, bool) {
 			return scan.Result{}, false
 		}
 	}
+	events, pending := codex.Visible(events)
+	if pending > 0 {
+		return scan.Result{}, false
+	}
 	return scan.Result{
 		Events:  events,
 		Turns:   turns,
-		Summary: metric.Aggregate(events, turns),
+		Summary: metric.AggregateProjectionAt(events, turns, a.Now(), a.Loc),
 		Offline: true,
 	}, true
 }

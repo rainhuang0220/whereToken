@@ -29,6 +29,7 @@ type jsonRow struct {
 }
 
 type jsonSnap struct {
+	Explanation        *Explanation    `json:"explanation,omitempty"`
 	Schema             int             `json:"schema"`
 	Period             string          `json:"period"`
 	Scope              string          `json:"scope,omitempty"`
@@ -63,6 +64,7 @@ type jsonSnap struct {
 
 func WriteJSON(w io.Writer, snap Snapshot) error {
 	out := jsonSnap{
+		Explanation:        snap.Explanation,
 		Schema:             1,
 		Period:             snap.Period,
 		Scope:              snap.Scope,

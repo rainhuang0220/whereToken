@@ -234,12 +234,18 @@ Missing usage (detected tool, no ledger) is **unavailable**, never `0.00 M`.
 
 If source files only append, a later successful scan must not drop tokens.
 A `/reset` that renames `session.jsonl` to `session.jsonl.reset.<ts>` is
-still visible data. Truncation, deletion of the archive, a rolling cloud
-window (Cursor ~53 weeks), or Trae `empty_result` can lower the number
-and must be explainable. One exception: a Codex rollout jsonl this machine
-already parsed, which Codex later deletes, stays in the normalized scan
-cache so the published total is not forgotten. `wheretoken rebuild` drops
-that cache, and the total can then fall. The refresh report says so.
+still visible data. The scan cache can replay deleted Codex rollouts.
+Stable facts survive an index rebuild in the durable ledger. Truncation,
+unkeyed records, coverage changes and unavailable provider observations
+must be diagnosed separately. A missing window must not be converted into
+an invented daily breakdown from a public snapshot.
+
+## Checking a total
+
+Use `wheretoken --offline --explain` with the same date and model filters as
+the original report. Review the four components, contributions and unpriced
+token count. [Accounting design](accounting-design.md) describes the
+reconciliation order, coverage flags, upgrade boundaries and test fixtures.
 
 ## Local scan index
 
@@ -247,8 +253,9 @@ The SQLite file under `~/.cache/wheretoken/` is a performance cache. File
 identity is path + size + mtime + inode, not a content hash. `wheretoken rebuild`
 deletes it. Incremental JSONL stores the last **consumed** byte offset, which
 stays behind EOF while the last line is still being written. A parse error
-on the new tail keeps the cached events for that file. Codex also replays a
-cached rollout after the jsonl is gone; rebuild forgets those rows.
+on the new tail keeps the cached events for that file. A first-run rebuild
+preserves an unimported index before deleting it. Existing confirmed facts
+remain available even if the original rollout has since disappeared.
 
 ## Cost
 
@@ -330,3 +337,110 @@ For inclusive output the declared total equals input plus output, cache read fit
 For a first cumulative observation, subtract the last call only to test for inheritance. The resulting prefix must match a unique earlier cumulative observation in another session with the same model, including nonzero input, cache read, output and reasoning. Record just the last call on a proven match. Subsequent deltas still start at the full cumulative count. Size alone never proves inheritance.
 
 The scan index retains numerical evidence. The ledger checks the old payload hash before applying a downward change. Version 2 records inclusive output and version 3 removes a proven inherited prefix. Historical corrections, before/after values and the correction permit commit together. Exact checkpoint replays cannot restore a corrected prefix. Reverted records and conflicting payloads are protected. Missing rollouts retain previously confirmed facts.
+
+### Mixed Codex counters (parser version 4)
+
+Within a rollout, keep each distinct standalone `last_token_usage` at its
+original timestamp. A trailing call counts immediately. A later cumulative
+snapshot can account for the same call. Subtract the intervening calls from
+its delta only when the observation order, timestamps, identities and every
+counter agree. For example, a cumulative 100, standalone 20 and cumulative
+120 yield 120 across two requests. A closing 145 contributes the remaining
+25 at its own timestamp. A fully covered snapshot keeps its ledger identity
+and contributes neither tokens nor a request.
+
+Distinct request IDs or turn boundaries preserve equal-sized calls. IDs are
+used in memory only. An identical unkeyed repeat at a different timestamp
+needs a confirming counter. An explicit zero establishes a new origin.
+A smaller nonzero snapshot alone cannot prove a reset. Conflicting evidence,
+including incompatible component counts or historical payloads, leaves the
+unproven reduction unapplied. The local report carries
+`codex: MIXED_COUNTERS_UNRESOLVED` and publication pauses. A missing file
+does not clear this flag. Restore the complete rollout and run
+`wheretoken scan` to verify it again. If the evidence is gone, the ledger
+alone cannot reconstruct hidden calls or determine where a counter reset.
+
+On the first normal scan with version 4, live pre-upgrade index entries
+are reparsed even when the file is unchanged. Deleted legacy checkpoints
+with a recognizable mixed transition retain their prior counts pending
+verification. Legacy numeric request keys retain their old sequence.
+Newly recognized calls that had no old key use a separate `v4-` suffix.
+The ledger compares the closing fact, baseline and retained calls with
+the replay before recording a `codex-mixed-overlap` revision. The revision,
+replacement and local correction allowance commit together. A fresh import
+of already corrected data and a repeated scan grant no extra allowance.
+
+### Reviewing and undoing a local Codex correction
+
+Run `wheretoken corrections` to list recorded mixed-counter corrections.
+Compare the event time and the old and new token counts for each affected
+request. The 64-character ID identifies one revision locally and hides
+the session and request identifiers. An initial scan that already counted
+the overlap correctly has no correction to undo.
+
+To restore a prior count, copy the full ID of an active correction and run
+`wheretoken corrections undo ID`. This increases local usage by the amount
+previously removed. The command checks the recorded payloads, parser versions
+and latest revision in the same transaction as the undo. The ID expires
+after any later revision of that fact, even when the count returns to the
+same value. A retry cannot undo a different correction.
+
+The internal Go API `Ledger.Revert(factID, reason)` can restore the prior
+payload of the latest correction while its version and hash still match.
+It writes a compensating revision, adjusts the local allowance and prevents
+automatic reapplication. Repeating the same revert makes no further change.
+The API acts on one local ledger fact. It cannot restore source files,
+undo an initial insertion with no revision or change an already published
+remote snapshot. Rebuilding the index keeps this local revision history.
+
+### Local evidence for a historical Codex adjustment
+
+A successful scan records the numerical basis for each automatic revision
+in the same ledger transaction. An older revision can gain this evidence
+when a later scan replays the complete source or a compatible checkpoint.
+The previous and replacement amounts alone cannot establish an overlap.
+A fresh, correctly counted event with no historical revision supplies no
+reduction. The old aggregate correction allowance supplies no evidence.
+
+The local review checks both recorded payload hashes, the current fact and
+its version, the latest revision and all supporting facts. A reverted or
+superseded revision expires, including when a later edit restores the same
+numbers. A missing, omitted or changed supporting fact prevents export.
+Outstanding mixed-counter warnings prevent export until resolved.
+
+The three supported corrections use the following checks.
+
+- Inclusive output (version 1 to 2) removes a second copy of reasoning
+  where the source confirms that output already includes it.
+- Inherited prefix (version 1 or 2 to 3) requires a unique earlier cumulative
+  vector in another session. Only the child’s own final call remains.
+- Mixed counters (version 1 or 2 to 4) keep the standalone calls and assign
+  the residual delta to the closing entry. A full overlap removes one
+  request. A partial overlap keeps the request and its residual components.
+
+Only the closing fact's date in the selected time zone, model and vendor
+receive the change. Earlier counters and standalone calls can belong to a
+different day or model. For example, 100, 20 and 120 previously contributed
+140 and now contribute 120. A closing 145 previously gave 165 and now gives
+145. Adding an independent 5 later increases the second result to 150 and
+leaves the correction ID and the 20-token overlap unchanged.
+
+The local API supplies the current totals for the same date, model and
+vendor so the client can compare them with the proposed batch. A fully
+covered last entry can leave this group empty. An omitted fact in the same
+group prevents export of that group's evidence. Missing data elsewhere
+cannot justify a zero. The review uses an opaque ID, parser versions,
+reason, numeric counters and request counts. The references to local
+facts, exact timestamps, session identifiers and paths stay off the wire.
+Device ownership, the remote baseline and prior consumption of a correction
+must be checked by Hosted. A local checksum cannot establish any of them.
+
+When one fact passes through versions 1, 2 and then 3 or 4, the final
+revision can carry the ID and original amount of the earlier inclusive
+correction. Both records must have intact hashes, the first replacement
+must equal the second input, and the final counters must independently
+confirm the reasoning convention. These two revisions describe one request.
+For example, a day corrected from 148 to 146 and then to 123 can explain
+a drop of 25 from version 1 or 23 from version 2. The earlier 2 cannot be
+deducted again when it has already been applied. A broken link, manual
+intervention or a revert prevents use of that chain.

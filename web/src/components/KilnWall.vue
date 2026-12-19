@@ -90,6 +90,8 @@ const cap = computed(() => (hover.value ? brickCaption(hover.value) : null))
       <span>{{ cap.amount }}</span>
     </p>
     <p class="legend">
+      <template v-if="cells.some(c => c.kind === 'unknown')"><i data-kind="unknown" />不可用</template>
+      <template v-if="cells.some(c => c.kind === 'excluded')"><i data-kind="excluded" />周期外</template>
       冷
       <i data-kind="empty" />
       <i data-kind="lit" data-level="1" />

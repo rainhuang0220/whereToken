@@ -15,6 +15,7 @@ const (
 	KeyHMAC        = "source-hmac-key"
 	KeyDeviceID    = "device-id"
 	KeyLogin       = "user-login"
+	KeyService     = "hosted-service"
 )
 
 type Store interface {
@@ -45,7 +46,7 @@ func (s *FileStore) Get(key string) (string, error) {
 	}
 	v := strings.TrimSpace(string(raw))
 	if v == "" {
-		return "", ErrNotFound
+		return "", errUnavailable
 	}
 	return v, nil
 }
@@ -54,7 +55,24 @@ func (s *FileStore) Set(key, value string) error {
 	if err := os.MkdirAll(s.Dir, 0o700); err != nil {
 		return err
 	}
-	return os.WriteFile(s.path(key), []byte(value+"\n"), 0o600)
+	f, err := os.CreateTemp(s.Dir, ".credential-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if _, err = f.WriteString(value + "\n"); err == nil {
+		err = f.Sync()
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	if err = os.Rename(f.Name(), s.path(key)); err != nil {
+		return err
+	}
+	return s.syncDir()
 }
 
 func (s *FileStore) Delete(key string) error {
@@ -62,7 +80,22 @@ func (s *FileStore) Delete(key string) error {
 	if os.IsNotExist(err) {
 		return nil
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	return s.syncDir()
+}
+
+func (s *FileStore) syncDir() error {
+	if !IsUnix() {
+		return nil
+	}
+	d, err := os.Open(s.Dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
 }
 
 func Open(configDir string) Store {

@@ -218,3 +218,47 @@ func TestBuildRequiresHashKey(t *testing.T) {
 		t.Fatal("Build accepted missing HMAC key")
 	}
 }
+
+func TestDailyMixedQualityAndOverflow(t *testing.T) {
+	a := event.UsageEvent{Source: "claude", Miss: 7, Quality: event.QualityDegraded, Timestamp: time.Now()}
+	b := a
+	b.Quality = event.QualityAuthoritative
+	in := BuildInput{DeviceID: "example", UserHashKey: make([]byte, 32), Loc: time.UTC, Revision: 1}
+	for _, pair := range [][]event.UsageEvent{{a, b}, {b, a}} {
+		in.Events = pair
+		batch, err := Build(in)
+		if err != nil || len(batch.DailyModelUsage) != 1 || batch.DailyModelUsage[0].Quality != "degraded" {
+			t.Errorf("quality lost: %v %+v", err, batch.DailyModelUsage)
+		}
+	}
+	a.Miss = 1<<63 - 1
+	in.Events = []event.UsageEvent{a, b}
+	if _, err := Build(in); err == nil {
+		t.Error("overflow accepted for upload")
+	}
+}
+
+func TestDecodeBatchRejectsAmbiguousDayIdentities(t *testing.T) {
+	original, err := Build(testBuildInput(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mutation := range []func(*Batch){
+		func(b *Batch) { b.DailyModelUsage[0].Date = "2026-02-29" },
+		func(b *Batch) { b.DailyModelUsage[0].Revision = 0 },
+		func(b *Batch) { b.DailyModelUsage[0].Miss = -1 },
+		func(b *Batch) { b.DailyModelUsage[0].SourceKeyHash = "" },
+		func(b *Batch) { b.DailyModelUsage = append(b.DailyModelUsage, b.DailyModelUsage[0]) },
+	} {
+		b := original
+		b.DailyModelUsage = append([]DailyModel(nil), original.DailyModelUsage...)
+		mutation(&b)
+		raw, err := json.Marshal(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := DecodeBatch(raw); err == nil {
+			t.Errorf("accepted invalid day identity %v", b.DailyModelUsage[0])
+		}
+	}
+}

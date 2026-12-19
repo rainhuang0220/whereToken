@@ -10,11 +10,12 @@ import (
 // Window is a local-timezone filter over event timestamps.
 // From is inclusive, To is exclusive. Zero From/To means that side is open.
 type Window struct {
-	Today bool
-	Days  int
-	From  time.Time
-	To    time.Time
-	Label string
+	Today        bool
+	Days         int
+	From         time.Time
+	To           time.Time
+	Label        string
+	calendarDays int // only date-only boundaries use civil-day comparisons
 }
 
 func (w Window) IsAll() bool {
@@ -48,6 +49,13 @@ func (w Window) Contains(ts time.Time, loc *time.Location) bool {
 func (w Window) Previous() Window {
 	if w.From.IsZero() || w.To.IsZero() {
 		return Window{}
+	}
+	days := w.calendarDays
+	if w.Days > 0 {
+		days = w.Days
+	}
+	if days > 0 {
+		return Window{From: w.From.AddDate(0, 0, -days), To: w.From, Label: "previous", calendarDays: days}
 	}
 	dur := w.To.Sub(w.From)
 	return Window{From: w.From.Add(-dur), To: w.From, Label: "previous"}
@@ -159,6 +167,13 @@ func ParseWindow(today bool, since, from, to string, now time.Time, loc *time.Lo
 	}
 	if !w.From.IsZero() && !w.To.IsZero() && !w.From.Before(w.To) {
 		return Window{}, fmt.Errorf("--from must be before --to")
+	}
+	if len(from) == len(time.DateOnly) && len(to) == len(time.DateOnly) {
+		// Count dates independent of local UTC-offset changes.
+		ordinal := func(t time.Time) int64 {
+			return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC).Unix() / 86400
+		}
+		w.calendarDays = int(ordinal(w.To) - ordinal(w.From))
 	}
 	w.Label = windowLabel(w)
 	return w, nil

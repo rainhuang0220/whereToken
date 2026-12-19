@@ -388,3 +388,48 @@ func TestMaterializedReplyCannotFabricateVerification(t *testing.T) {
 		t.Fatalf("materialization acknowledgement fabricated GitHub proof: %+v", got)
 	}
 }
+
+func TestApplyRefreshChecksBothPublicationFloorsBeforePut(t *testing.T) {
+	start := time.Date(2026, 9, 25, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name                      string
+		verified, accepted, local int64
+		nextDay, failed           bool
+		wantCode                  string
+		wantPuts                  int
+	}{
+		{"below visible increment", 1_000_000, 1_020_000, 1_005_000, false, false, CodeBlockedRegression, 0},
+		{"above visible increment", 1_000_000, 1_020_000, 1_015_000, false, false, CodeBlockedRegression, 0},
+		{"date rollover", 1_000_000, 1_020_000, 1_015_000, true, false, CodeBlockedRegression, 0},
+		{"pending retry", 1_000_000, 1_020_000, 1_015_000, false, true, CodeBlockedRegression, 0},
+		{"before first verification", 0, 1_020_000, 1_015_000, false, false, CodeBlockedRegression, 0},
+		{"higher verified total", 1_020_000, 1_000_000, 1_015_000, false, false, CodeBlockedRegression, 0},
+		{"equal accepted at rollover", 1_000_000, 1_020_000, 1_020_000, true, false, CodeDateRollover, 1},
+		{"growth still measured against verified", 1_000_000, 1_020_000, 1_020_001, false, false, CodePublished, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			accepted := mustBuild(t, usageInput(start, time.UTC, tc.accepted))
+			view := RemoteView{Found: true, Snapshot: accepted, WallKnown: true, UpdatedAt: start}
+			if tc.verified > 0 {
+				verified := mustBuild(t, usageInput(start, time.UTC, tc.verified))
+				view.Wall = WallFromSnapshot(verified, start)
+				view.Wall.LitDays = EncodeLitDays(verified)
+			}
+			if tc.failed {
+				view.Pending = PendingIntent{SnapshotID: accepted.SnapshotID, Failed: true}
+			}
+			now := start.Add(time.Hour)
+			if tc.nextDay {
+				now = now.AddDate(0, 0, 1)
+			}
+			pub := &fakePublisher{view: view}
+			got := ApplyRefresh(context.Background(), mustBuild(t, usageInput(now, time.UTC, tc.local)), now, false, pub)
+			if got.Decision.Code != tc.wantCode || pub.puts != tc.wantPuts || got.Decision.Publish != (tc.wantPuts > 0) {
+				t.Fatalf("decision=%+v puts=%d, want %s and %d puts", got.Decision, pub.puts, tc.wantCode, tc.wantPuts)
+			}
+			if got.Remote == nil || got.Remote.SnapshotID != accepted.SnapshotID || got.VerifiedWall.SnapshotID != view.Wall.SnapshotID {
+				t.Fatal("lost publication evidence")
+			}
+		})
+	}
+}

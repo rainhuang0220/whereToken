@@ -3,10 +3,7 @@
 
 const { spawn } = require('child_process')
 const fs = require('fs')
-const path = require('path')
-
-const name = process.platform === 'win32' ? 'wheretoken.exe' : 'wheretoken'
-const bin = path.join(__dirname, name)
+const { nativePath: bin } = require('../lib/platform')
 
 if (!fs.existsSync(bin)) {
   process.stderr.write(

@@ -88,26 +88,13 @@ func (s *server) putPublicProjection(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid profile", http.StatusBadRequest)
 		return
 	}
-	if prev, err := s.opts.Store.Projection(r.Context(), user.ID); err == nil {
-		var prevSnap publicprofile.Snapshot
-		parsed := json.Unmarshal(prev.SnapshotJSON, &prevSnap) == nil
-		if parsed && !publicprofile.ShouldReplaceProjection(prevSnap, snap) {
-			writeKeptProjection(w, prevSnap, "coverage")
-			return
-		}
-		if parsed && tokenRegressed(prevSnap, snap) {
-			// A device bearer is not a permit. Keep the previous projection
-			// before any save, so a rejected drop writes nothing to replay
-			// and does not move the verified wall.
-			writeKeptProjection(w, prevSnap, "regression")
-			return
-		}
-		if parsed {
-			_ = s.rememberLitDays(r.Context(), user.ID, s.verifiedWall(r.Context(), user.ID), prevSnap)
-		}
-	}
-	if err := s.opts.Store.SaveProjection(r.Context(), user.ID, canonical, snap); err != nil {
+	prev, kept, err := s.opts.Store.acceptProjection(r.Context(), user.ID, canonical, snap)
+	if err != nil {
 		http.Error(w, "server error", http.StatusInternalServerError)
+		return
+	}
+	if kept != "" {
+		writeKeptProjection(w, prev, kept)
 		return
 	}
 	// Once the upload is committed a disconnected client must not cancel
@@ -170,6 +157,8 @@ func (s *server) considerPublication(ctx context.Context, user User, snap public
 	case publicprofile.ActionNoChange:
 		if snap.SnapshotID != "" && snap.SnapshotID == verified.SnapshotID {
 			_ = s.opts.Store.SetReadmeApplied(ctx, user.ID, snap.SnapshotID)
+		} else if decision.Reason == publicprofile.ReasonDelta || decision.Reason == publicprofile.ReasonEarlierDate && pending.Reason != publicprofile.ReasonCooldown {
+			_ = s.opts.Store.SetPublicationIntent(ctx, user.ID, snap.SnapshotID, "held", decision.Reason, "", sql.NullTime{}, 0)
 		}
 		return "coalesced"
 	case publicprofile.ActionBlocked:
@@ -209,7 +198,7 @@ func (s *server) publishUsageNow(ctx context.Context, user User, snap publicprof
 		_ = s.opts.Store.SetPublicationIntent(ctx, user.ID, snap.SnapshotID, "failed", kind, "github_unconfigured", sql.NullTime{}, row.PublishRetryCount)
 		return "deferred"
 	}
-	if _, err := s.publishPalette(ctx, user, palette, kind, nil); err != nil {
+	if _, err := s.publishPalette(ctx, user, palette, kind, snap.SnapshotID, nil); err != nil {
 		s.notePublishFailure(ctx, user.ID, snap.SnapshotID, kind, err)
 		return "deferred"
 	}
@@ -274,7 +263,14 @@ func (s *server) usagePalette(ctx context.Context, userID int64) string {
 
 func (s *server) verifiedWall(ctx context.Context, userID int64) publicprofile.VerifiedWall {
 	pres, err := s.opts.Store.Presentation(ctx, userID)
-	if err != nil || pres.ReadmeSnapshotID == "" {
+	if err != nil {
+		return publicprofile.VerifiedWall{}
+	}
+	return verifiedPresentation(pres)
+}
+
+func verifiedPresentation(pres presentationRow) publicprofile.VerifiedWall {
+	if pres.ReadmeSnapshotID == "" {
 		return publicprofile.VerifiedWall{}
 	}
 	wall := publicprofile.VerifiedWall{
@@ -387,7 +383,7 @@ func (s *server) retryFailedReadmes(ctx context.Context) {
 			if publicprofile.ValidatePalette(palette) != nil {
 				continue
 			}
-			if _, err := s.publishPalette(ctx, user, palette, "theme", nil); err != nil {
+			if _, err := s.publishPalette(ctx, user, palette, "theme", snap.SnapshotID, nil); err != nil {
 				s.notePublishFailure(ctx, user.ID, snap.SnapshotID, "theme:"+palette, err)
 			}
 			continue
@@ -585,7 +581,7 @@ func wallPhase(row projectionRow, wall publicprofile.VerifiedWall) string {
 	case "blocked_data":
 		return "blocked"
 	}
-	if wall.Proven && wall.SnapshotID != "" && (row.DesiredSnapshotID == "" || row.DesiredSnapshotID == wall.SnapshotID || row.ReadmeStatus == "applied") {
+	if wall.Proven && wall.SnapshotID != "" && (row.DesiredSnapshotID == "" || row.DesiredSnapshotID == wall.SnapshotID) {
 		return "verified"
 	}
 	if wall.Proven {
@@ -660,28 +656,23 @@ func (s *server) postPublicPublish(w http.ResponseWriter, r *http.Request, login
 	if !ok {
 		return
 	}
-	if row, err := s.opts.Store.Projection(r.Context(), user.ID); err == nil {
-		var snap publicprofile.Snapshot
-		if json.Unmarshal(row.SnapshotJSON, &snap) == nil {
-			decision := publicprofile.DecidePublication(publicprofile.PublicationInput{
-				Candidate:   snap,
-				Accepted:    &snap,
-				Verified:    s.verifiedWall(r.Context(), user.ID),
-				Pending:     s.pendingIntent(r.Context(), user.ID),
-				Now:         s.now(),
-				ThemeChange: true,
-			})
-			if decision.Action != publicprofile.ActionPublishNow {
-				http.Error(w, "snapshot is not publishable", http.StatusConflict)
-				return
-			}
-		}
+	row, err := s.opts.Store.Projection(r.Context(), user.ID)
+	var snap publicprofile.Snapshot
+	if err != nil || json.Unmarshal(row.SnapshotJSON, &snap) != nil || snap.SnapshotID != row.SnapshotID {
+		http.Error(w, "snapshot unavailable", http.StatusConflict)
+		return
 	}
-	job, err := s.publishPalette(r.Context(), user, palette, "theme", nil)
+	decision := publicprofile.DecidePublication(publicprofile.PublicationInput{
+		Candidate: snap, Accepted: &snap, Verified: s.verifiedWall(r.Context(), user.ID),
+		Pending: s.pendingIntent(r.Context(), user.ID), Now: s.now(), ThemeChange: true,
+	})
+	if decision.Action != publicprofile.ActionPublishNow {
+		http.Error(w, "snapshot is not publishable", http.StatusConflict)
+		return
+	}
+	job, err := s.publishPalette(r.Context(), user, palette, "theme", snap.SnapshotID, nil)
 	if err != nil {
-		if row, rerr := s.opts.Store.Projection(r.Context(), user.ID); rerr == nil {
-			s.notePublishFailure(r.Context(), user.ID, row.SnapshotID, "theme:"+palette, err)
-		}
+		s.notePublishFailure(r.Context(), user.ID, snap.SnapshotID, "theme:"+palette, err)
 	}
 	s.writeJob(w, job, err)
 }
@@ -703,7 +694,7 @@ func (s *server) postPublicRetry(w http.ResponseWriter, r *http.Request, login, 
 		http.Error(w, "not retryable", http.StatusConflict)
 		return
 	}
-	next, err := s.publishPalette(r.Context(), user, job.Palette, job.Kind, &job)
+	next, err := s.publishPalette(r.Context(), user, job.Palette, job.Kind, job.SnapshotID, &job)
 	s.writeJob(w, next, err)
 }
 

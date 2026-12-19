@@ -3,7 +3,6 @@ package codex
 import (
 	"bufio"
 	"encoding/json"
-	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -56,6 +55,7 @@ func (Adapter) Parse(root adapter.SourceRoot, emit func(event.UsageEvent), emitT
 	var rows []event.UsageEvent
 	collect := func(e event.UsageEvent) { rows = append(rows, e) }
 	defer func() {
+		MarkLegacyMixed(rows)
 		if first == nil {
 			Reconcile(rows)
 		}
@@ -94,7 +94,7 @@ func (Adapter) Parse(root adapter.SourceRoot, emit func(event.UsageEvent), emitT
 			return nil
 		}
 		visited[path] = struct{}{}
-		if e := parseRollout(path, root, emitLive, emitLiveTurn); e != nil && first == nil {
+		if e := parseRollout(path, emitLive, emitLiveTurn); e != nil && first == nil {
 			first = e
 		}
 		return nil
@@ -164,21 +164,26 @@ func (u tokenUsage) advances(prev tokenUsage) bool {
 }
 
 type rolloutLine struct {
+	RequestID string          `json:"request_id"`
 	Timestamp string          `json:"timestamp"`
 	Type      string          `json:"type"`
 	Payload   json.RawMessage `json:"payload"`
 }
 
 type eventPayload struct {
-	Type string `json:"type"`
-	Info struct {
-		Total *tokenUsage `json:"total_token_usage"`
-		Last  *tokenUsage `json:"last_token_usage"`
+	RequestID  string `json:"request_id"`
+	ResponseID string `json:"response_id"`
+	Type       string `json:"type"`
+	Info       struct {
+		RequestID string      `json:"request_id"`
+		Total     *tokenUsage `json:"total_token_usage"`
+		Last      *tokenUsage `json:"last_token_usage"`
 	} `json:"info"`
 }
 
 type turnPayload struct {
-	Model string `json:"model"`
+	TurnID string `json:"turn_id"`
+	Model  string `json:"model"`
 }
 
 type itemPayload struct {
@@ -186,14 +191,14 @@ type itemPayload struct {
 	Role string `json:"role"`
 }
 
-func parseRollout(path string, root adapter.SourceRoot, emit func(event.UsageEvent), emitTurn func(event.TurnEvent)) error {
+func parseRollout(path string, emit func(event.UsageEvent), emitTurn func(event.TurnEvent)) error {
 	evs, turns, _, err := index.LoadOrReplay("codex", path, func(f *os.File) ([]event.UsageEvent, []event.TurnEvent, int64, error) {
-		return parseRolloutFile(f, path, root)
+		return parseRolloutFile(f, path)
 	})
 	return index.Forward(evs, turns, err, emit, emitTurn)
 }
 
-func parseRolloutFile(f *os.File, path string, root adapter.SourceRoot) ([]event.UsageEvent, []event.TurnEvent, int64, error) {
+func parseRolloutFile(f *os.File, path string) ([]event.UsageEvent, []event.TurnEvent, int64, error) {
 	r := bufio.NewReaderSize(f, 1<<20)
 	st := &rolloutState{}
 	var evs []event.UsageEvent
@@ -208,9 +213,7 @@ func parseRolloutFile(f *os.File, path string, root adapter.SourceRoot) ([]event
 				b = b[:len(b)-1]
 			}
 			if len(b) > 0 {
-				handleRolloutLine(b, path, root, st, func(e event.UsageEvent) {
-					evs = append(evs, e)
-				}, func(t event.TurnEvent) {
+				handleRolloutLine(b, path, st, &evs, func(t event.TurnEvent) {
 					turns = append(turns, t)
 				})
 			}
@@ -224,16 +227,7 @@ func parseRolloutFile(f *os.File, path string, root adapter.SourceRoot) ([]event
 	}
 }
 
-type rolloutState struct {
-	prevTotal tokenUsage
-	haveTotal bool
-	lastSeen  tokenUsage
-	haveLast  bool
-	model     string
-	seq       int
-}
-
-func handleRolloutLine(b []byte, path string, root adapter.SourceRoot, st *rolloutState, emit func(event.UsageEvent), emitTurn func(event.TurnEvent)) {
+func handleRolloutLine(b []byte, path string, st *rolloutState, rows *[]event.UsageEvent, emitTurn func(event.TurnEvent)) {
 	var rec rolloutLine
 	if err := json.Unmarshal(b, &rec); err != nil {
 		return
@@ -242,7 +236,14 @@ func handleRolloutLine(b []byte, path string, root adapter.SourceRoot, st *rollo
 	switch rec.Type {
 	case "turn_context":
 		var p turnPayload
-		if err := json.Unmarshal(rec.Payload, &p); err == nil && p.Model != "" {
+		if err := json.Unmarshal(rec.Payload, &p); err != nil {
+			return
+		}
+		if p.TurnID != "" && p.TurnID != st.turnID {
+			st.turn++
+			st.turnID = p.TurnID
+		}
+		if p.Model != "" {
 			st.model = p.Model
 		}
 	case "event_msg":
@@ -250,41 +251,31 @@ func handleRolloutLine(b []byte, path string, root adapter.SourceRoot, st *rollo
 		if err := json.Unmarshal(rec.Payload, &p); err != nil || p.Type != "token_count" {
 			return
 		}
-		if p.Info.Total != nil {
-			cur := *p.Info.Total
-			if st.haveTotal && !cur.advances(st.prevTotal) {
+		if p.RequestID == "" {
+			p.RequestID = rec.RequestID
+		}
+		if p.Info.Total != nil && *p.Info.Total == (tokenUsage{}) {
+			// An empty object or a missing/null input field cannot reset a counter.
+			var zero struct {
+				Info struct {
+					Total struct {
+						Input *int64 `json:"input_tokens"`
+					} `json:"total_token_usage"`
+				} `json:"info"`
+			}
+			if json.Unmarshal(rec.Payload, &zero) != nil || zero.Info.Total.Input == nil {
+				st.keys.next(p.Info.Total, p.Info.Last)
 				return
 			}
-			deltaFrom := tokenUsage{}
-			if st.haveTotal {
-				deltaFrom = st.prevTotal
-			}
-			emitUsage(path, root, st.model, ts, &st.seq, deltaFrom, cur, proof(deltaFrom, cur, p.Info.Last, !st.haveTotal), emit)
-			st.prevTotal = cur
-			st.haveTotal = true
-			return
 		}
-		if p.Info.Last != nil {
-			cur := *p.Info.Last
-			if st.haveLast && cur == st.lastSeen {
-				return
-			}
-			ev := proof(tokenUsage{}, cur, nil, false)
-			ev.Total = event.CodexCounts{}
-			emitUsage(path, root, st.model, ts, &st.seq, tokenUsage{}, cur, ev, emit)
-			st.lastSeen = cur
-			st.haveLast = true
-			if !st.haveTotal {
-				st.prevTotal = cur
-				st.haveTotal = true
-			}
-		}
+		st.count(path, ts, p, rows)
 	case "response_item":
 		var p itemPayload
 		if err := json.Unmarshal(rec.Payload, &p); err != nil {
 			return
 		}
 		if p.Type == "message" && p.Role == "user" {
+			st.turn++
 			emitTurn(event.TurnEvent{
 				Source:    "codex",
 				SessionID: strings.TrimSuffix(filepath.Base(path), ".jsonl"),
@@ -294,7 +285,7 @@ func handleRolloutLine(b []byte, path string, root adapter.SourceRoot, st *rollo
 	}
 }
 
-func emitUsage(path string, root adapter.SourceRoot, model string, ts time.Time, seq *int, prev, cur tokenUsage, evidence *event.CodexProof, emit func(event.UsageEvent)) {
+func newUsage(path string, model string, ts time.Time, key string, prev, cur tokenUsage, evidence *event.CodexProof) event.UsageEvent {
 	inDelta := cur.InputTokens - prev.InputTokens
 	cachedDelta := cur.CachedInputTokens - prev.CachedInputTokens
 	writeDelta := cur.CacheWriteInputTokens - prev.CacheWriteInputTokens
@@ -325,14 +316,14 @@ func emitUsage(path string, root adapter.SourceRoot, model string, ts time.Time,
 	if evidence.Inclusive {
 		output = outDelta
 	}
-	*seq++
-	emit(event.UsageEvent{
+	evidence.Format = event.CodexFormat
+	session := strings.TrimSuffix(filepath.Base(path), ".jsonl")
+	return event.UsageEvent{
 		Codex:       evidence,
 		Source:      "codex",
 		Vendor:      vendor.Lookup(model, ""),
-		SourceRoot:  root.Path,
-		RequestID:   fmt.Sprintf("%s:%d", path, *seq),
-		SessionID:   strings.TrimSuffix(filepath.Base(path), ".jsonl"),
+		RequestID:   session + "\x1f" + key,
+		SessionID:   session,
 		Model:       model,
 		Timestamp:   ts,
 		Miss:        miss,
@@ -342,5 +333,5 @@ func emitUsage(path string, root adapter.SourceRoot, model string, ts time.Time,
 		Reasoning:   reasonDelta,
 		Quality:     event.QualityAuthoritative,
 		Derivation:  event.DeriveDerived,
-	})
+	}
 }

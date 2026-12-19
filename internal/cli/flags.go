@@ -15,24 +15,25 @@ import (
 )
 
 const (
-	CommandReport     = "report"
-	CommandServe      = "serve"
-	CommandCollect    = "collect"
-	CommandScan       = "scan"
-	CommandSources    = "sources"
-	CommandDoctor     = "doctor"
-	CommandRebuild    = "rebuild"
-	CommandUpdate     = "update"
-	CommandUninstall  = "uninstall"
-	CommandCompletion = "completion"
-	CommandCommunity  = "community"
-	CommandPricing    = "pricing"
-	CommandLogin      = "login"
-	CommandLogout     = "logout"
-	CommandSync       = "sync"
-	CommandCard       = "card"
-	CommandProfile    = "profile"
-	CommandCursor     = "cursor"
+	CommandReport      = "report"
+	CommandServe       = "serve"
+	CommandCollect     = "collect"
+	CommandScan        = "scan"
+	CommandSources     = "sources"
+	CommandDoctor      = "doctor"
+	CommandRebuild     = "rebuild"
+	CommandUpdate      = "update"
+	CommandUninstall   = "uninstall"
+	CommandCompletion  = "completion"
+	CommandCommunity   = "community"
+	CommandPricing     = "pricing"
+	CommandLogin       = "login"
+	CommandLogout      = "logout"
+	CommandSync        = "sync"
+	CommandCorrections = "corrections"
+	CommandCard        = "card"
+	CommandProfile     = "profile"
+	CommandCursor      = "cursor"
 )
 
 const (
@@ -42,9 +43,11 @@ const (
 )
 
 type Flags struct {
+	CorrectionID         string
+	Reconcile, PlanID    string
 	Command              string
 	Help, Version        bool
-	JSON, Today          bool
+	JSON, Explain, Today bool
 	ASCII                bool
 	NoColor              bool
 	Quiet                bool
@@ -63,6 +66,8 @@ type Flags struct {
 	CursorAction         string
 	CollectAction        string
 	NoSync               bool
+	NewSource            bool
+	ResumeSource         string
 	CardPath             string
 	ProfileAction        string
 	ProfileRefreshAction string
@@ -93,6 +98,32 @@ func IsUsage(err error) bool {
 }
 
 func Parse(args []string) (Flags, error) {
+	f, err := parseArgs(args)
+	if err != nil {
+		return Flags{}, err
+	}
+	// Validate after BOTH flag sets and the command-specific tail have been
+	// consumed. Prefixing a command with a flag cannot bypass these checks.
+	if err := rejectForeignPublishFlags(f); err != nil {
+		return Flags{}, err
+	}
+	if f.Explain && f.Command != CommandReport {
+		return Flags{}, usageError{msg: "--explain applies to the usage report only"}
+	}
+	if f.saw("new-source", "resume-source") && (f.Command != CommandLogin || f.saw("resume-source") && (f.NewSource || !sourceUUID.MatchString(f.ResumeSource))) {
+		return Flags{}, usageError{msg: "use login --new-source or login --resume-source ID"}
+	}
+	if f.saw("date") {
+		switch f.Command {
+		case CommandReport, CommandDoctor, CommandRebuild, CommandPricing:
+		default:
+			return Flags{}, usageError{msg: "--date requires a report, doctor, rebuild or pricing --usage"}
+		}
+	}
+	return f, nil
+}
+
+func parseArgs(args []string) (Flags, error) {
 	f := Flags{Command: CommandReport, Port: 8787, RankPeriod: "today"}
 	if len(args) == 0 {
 		return f, nil
@@ -125,7 +156,61 @@ func Parse(args []string) (Flags, error) {
 	if dateArg && f.saw("today", "since", "from", "to", "date") {
 		return Flags{}, usageError{msg: "positional date cannot be combined with --today, --since, --from, --to, or --date\ntry `wheretoken --help`"}
 	}
-	if f.Date != "" {
+
+	// Resolve at most one command. Only the implicit report can become
+	// another command, and a positional date already selected a report.
+	tail := fs.Args()
+	if len(tail) > 0 && f.Command == CommandReport {
+		if dateArg {
+			return Flags{}, usageError{msg: fmt.Sprintf("unexpected extra argument %q after date\ntry `wheretoken --help`", tail[0])}
+		}
+		if !applyCommandWord(&f, tail[0]) {
+			return Flags{}, usageError{msg: fmt.Sprintf("unknown command %q\ntry `wheretoken --help`", tail[0])}
+		}
+		tail = tail[1:]
+	}
+	if f.Command != CommandLogin && f.saw("new-source", "resume-source") {
+		return Flags{}, usageError{msg: "source selection requires login"}
+	}
+	if f.Command == CommandSync && len(tail) > 0 && tail[0] == "reconcile" {
+		if err := parseReconcile(&f, tail[1:]); err != nil {
+			return Flags{}, err
+		}
+		tail = nil
+	}
+	switch f.Command {
+	case CommandCorrections:
+		return finishCorrections(&f, tail)
+	case CommandCollect:
+		return finishCollect(&f, tail)
+	case CommandCompletion:
+		if err := parseCompletionTail(&f, tail); err != nil {
+			return Flags{}, err
+		}
+		return f, nil
+	case CommandCard:
+		if err := assignToolsAndVendor(&f, tf); err != nil {
+			return Flags{}, err
+		}
+		return finishCard(&f, tail)
+	case CommandProfile:
+		return finishProfile(&f, tail)
+	case CommandCursor:
+		return finishCursor(&f, tail)
+	case CommandCommunity:
+		return finishCommunity(&f, tail)
+	}
+	if len(tail) > 0 {
+		after := newFlagSet(&f, &tf)
+		if err := parseFlagSet(after, &f, tail); err != nil {
+			return Flags{}, err
+		}
+		if extra := after.Args(); len(extra) > 0 {
+			return Flags{}, usageError{msg: fmt.Sprintf("unexpected argument %q after %s", extra[0], f.Command)}
+		}
+	}
+
+	if f.saw("date") {
 		if _, err := time.Parse("2006-01-02", f.Date); err != nil {
 			return Flags{}, usageError{msg: fmt.Sprintf("invalid date %q (use a valid YYYY-MM-DD)\ntry `wheretoken --help`", f.Date)}
 		}
@@ -134,88 +219,6 @@ func Parse(args []string) (Flags, error) {
 		}
 		if f.From == "" && f.To == "" {
 			f.From, f.To = f.Date, f.Date
-		}
-	}
-
-	if f.Command == CommandCollect {
-		return finishCollect(&f, fs.Args())
-	}
-	if f.Command == CommandCompletion {
-		if err := parseCompletionTail(&f, fs.Args()); err != nil {
-			return Flags{}, err
-		}
-		return f, nil
-	}
-	if f.Command == CommandCard {
-		if err := assignToolsAndVendor(&f, tf); err != nil {
-			return Flags{}, err
-		}
-		return finishCard(&f, fs.Args())
-	}
-	if err := rejectForeignPublishFlags(f); err != nil {
-		return Flags{}, err
-	}
-	if f.Command == CommandProfile {
-		return finishProfile(&f, fs.Args())
-	}
-	if f.Command == CommandCursor {
-		return finishCursor(&f, fs.Args())
-	}
-	if extra := fs.Args(); len(extra) > 0 {
-		if dateArg {
-			return Flags{}, usageError{msg: fmt.Sprintf("unexpected extra argument %q after date\ntry `wheretoken --help`", extra[0])}
-		}
-		if f.Command == CommandCommunity {
-			return finishCommunity(&f, extra)
-		}
-		if f.Command == CommandCursor {
-			return finishCursor(&f, extra)
-		}
-		if f.Command == CommandProfile {
-			return finishProfile(&f, extra)
-		}
-		leftover, err := applyTrailingCommand(&f, extra)
-		if err != nil {
-			return Flags{}, err
-		}
-		if f.Command == CommandCollect {
-			return finishCollect(&f, leftover)
-		}
-		if f.Command == CommandCommunity {
-			return finishCommunity(&f, leftover)
-		}
-		if f.Command == CommandCursor {
-			return finishCursor(&f, leftover)
-		}
-		if f.Command == CommandCompletion {
-			if err := parseCompletionTail(&f, leftover); err != nil {
-				return Flags{}, err
-			}
-			return f, nil
-		}
-		if f.Command == CommandCard {
-			if err := assignToolsAndVendor(&f, tf); err != nil {
-				return Flags{}, err
-			}
-			return finishCard(&f, leftover)
-		}
-		if f.Command == CommandProfile {
-			return finishProfile(&f, leftover)
-		}
-		if f.Help || f.Version {
-			if len(leftover) > 0 {
-				return Flags{}, usageError{msg: fmt.Sprintf("unexpected extra argument %q\ntry `wheretoken --help`", leftover[0])}
-			}
-			return f, nil
-		}
-		if len(leftover) > 0 {
-			fs2 := newFlagSet(&f, &tf)
-			if err := parseFlagSet(fs2, &f, leftover); err != nil {
-				return Flags{}, err
-			}
-			if extra2 := fs2.Args(); len(extra2) > 0 {
-				return Flags{}, usageError{msg: fmt.Sprintf("unexpected extra argument %q\ntry `wheretoken --help`", extra2[0])}
-			}
 		}
 	}
 
@@ -238,26 +241,9 @@ func Parse(args []string) (Flags, error) {
 	if f.Command == CommandPricing && !f.Usage && (f.Today || f.Since != "" || f.From != "" || f.To != "" || f.Offline) {
 		return Flags{}, usageError{msg: "pricing reads the built-in price card; only --vendor/--model/--json/--width apply (pricing --usage also takes --today/--since/--from/--to/--offline)\ntry `wheretoken --help`"}
 	}
-	if f.Today && (f.Since != "" || f.From != "" || f.To != "") {
-		return Flags{}, usageError{msg: "use only one of --today, --since, or --from/--to\ntry `wheretoken --help`"}
-	}
-	if f.Since != "" && (f.From != "" || f.To != "") {
-		return Flags{}, usageError{msg: "use only one of --today, --since, or --from/--to\ntry `wheretoken --help`"}
-	}
-	if f.Since != "" {
-		if _, err := metric.ParseSince(f.Since); err != nil {
-			return Flags{}, usageError{msg: err.Error() + "\ntry `wheretoken --help`"}
-		}
-	}
-	if f.From != "" {
-		if _, err := metric.ParseClock(f.From, time.Local, false); err != nil {
-			return Flags{}, usageError{msg: err.Error() + "\ntry `wheretoken --help`"}
-		}
-	}
-	if f.To != "" {
-		if _, err := metric.ParseClock(f.To, time.Local, true); err != nil {
-			return Flags{}, usageError{msg: err.Error() + "\ntry `wheretoken --help`"}
-		}
+	// Use the renderer's parser before starting scans or invalidating a cache.
+	if _, err := metric.ParseWindow(f.Today, f.Since, f.From, f.To, time.Now(), time.Local); err != nil {
+		return Flags{}, usageError{msg: err.Error() + "\ntry `wheretoken --help`"}
 	}
 	if f.RankPeriod == "" {
 		f.RankPeriod = "today"
@@ -266,12 +252,6 @@ func Parse(args []string) (Flags, error) {
 	case "today", "all":
 	default:
 		return Flags{}, usageError{msg: "invalid --rank (today or all)\ntry `wheretoken --help`"}
-	}
-	if f.Command == CommandCommunity && f.CommunityAction == "" {
-		f.CommunityAction = "status"
-	}
-	if f.Command == CommandCursor && f.CursorAction == "" {
-		f.CursorAction = "status"
 	}
 	return f, nil
 }
@@ -322,6 +302,7 @@ func newFlagSet(f *Flags, tf *toolFlags) *flag.FlagSet {
 	fs.BoolVar(&f.Help, "help", f.Help, "")
 	fs.BoolVar(&f.Version, "version", f.Version, "")
 	fs.BoolVar(&f.Version, "V", f.Version, "")
+	fs.BoolVar(&f.Explain, "explain", f.Explain, "")
 	fs.BoolVar(&f.JSON, "json", f.JSON, "")
 	fs.BoolVar(&f.Today, "today", f.Today, "")
 	fs.StringVar(&f.Since, "since", f.Since, "")
@@ -339,6 +320,8 @@ func newFlagSet(f *Flags, tf *toolFlags) *flag.FlagSet {
 	fs.IntVar(&f.Width, "width", f.Width, "")
 	fs.StringVar(&f.RankPeriod, "rank", f.RankPeriod, "")
 	fs.BoolVar(&f.NoCommunity, "no-community", f.NoCommunity, "")
+	fs.BoolVar(&f.NewSource, "new-source", f.NewSource, "")
+	fs.StringVar(&f.ResumeSource, "resume-source", f.ResumeSource, "")
 	fs.BoolVar(&f.NoSync, "no-sync", f.NoSync, "")
 	fs.BoolVar(&f.IncludeModels, "include-models", f.IncludeModels, "")
 	fs.BoolVar(&f.IncludeCost, "include-cost", f.IncludeCost, "")
@@ -469,6 +452,8 @@ func applyCommandWord(f *Flags, word string) bool {
 		f.Command = CommandLogout
 	case "sync":
 		f.Command = CommandSync
+	case "corrections":
+		f.Command = CommandCorrections
 	case "card":
 		f.Command = CommandCard
 	case "profile":
@@ -506,18 +491,6 @@ func finishCursor(f *Flags, extra []string) (Flags, error) {
 		return Flags{}, usageError{msg: fmt.Sprintf("unexpected extra argument %q\ntry `wheretoken --help`", leftover[0])}
 	}
 	return *f, nil
-}
-
-func applyTrailingCommand(f *Flags, extra []string) ([]string, error) {
-	rest := extra[1:]
-	if !applyCommandWord(f, extra[0]) {
-		return nil, usageError{msg: fmt.Sprintf("unknown command %q\ntry `wheretoken --help`", extra[0])}
-	}
-	if f.Command == CommandCompletion && len(rest) > 0 && !strings.HasPrefix(rest[0], "-") {
-		f.CompletionShell = rest[0]
-		rest = rest[1:]
-	}
-	return rest, nil
 }
 
 func finishCommunity(f *Flags, extra []string) (Flags, error) {

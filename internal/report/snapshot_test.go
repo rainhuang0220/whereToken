@@ -122,7 +122,7 @@ func TestSnapshotZeroDataEmDash(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if snap.TotalM != "0.00 M" || snap.HitRateText != "—" {
+	if snap.TotalM != "不可用" || snap.HitRateText != "—" {
 		t.Fatalf("zero %+v", snap)
 	}
 	if snap.Requests != 0 || snap.MaxStreak != 0 {
@@ -432,7 +432,7 @@ func TestFilterToolCursorKnownEmpty(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if snap.TotalM != "0.00 M" || snap.Requests != 0 {
+	if snap.TotalM != "不可用" || snap.Requests != 0 {
 		t.Fatalf("%+v", snap)
 	}
 	if snap.Scope != "Cursor" {
@@ -464,7 +464,7 @@ func TestFilterTodayAndCursor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if snap.TotalM != "0.00 M" || snap.Scope != "Cursor" || !strings.Contains(snap.Period, "今天") {
+	if snap.TotalM != "不可用" || snap.Scope != "Cursor" || !strings.Contains(snap.Period, "今天") {
 		t.Fatalf("%+v", snap)
 	}
 }
@@ -876,5 +876,34 @@ func TestToolSliceDropsUnrelatedLoginNotes(t *testing.T) {
 		if strings.Contains(n, "Trae") || strings.Contains(n, "trae") {
 			t.Fatalf("cursor/claude slice should not foot-note Trae: %v", snap.Notes)
 		}
+	}
+}
+
+func TestEmptyFailedAndIncompleteCoverage(t *testing.T) {
+	now := time.Now()
+	for _, errs := range [][]string{nil, {"scan lock unavailable"}} {
+		snap, err := Build(nil, nil, errs, Filter{}, now, time.UTC)
+		if err != nil || snap.TokensKnown || snap.TotalM != "不可用" || snap.Coverage != "unavailable" {
+			t.Fatalf("empty %+v err %v", snap, err)
+		}
+	}
+	ok := event.UsageEvent{Source: "kimi", Miss: 10, Quality: event.QualityAuthoritative, Timestamp: now}
+	snap, err := Build([]event.UsageEvent{ok}, nil, []string{"codex: partial scan"}, Filter{}, now, time.UTC)
+	if err != nil || !snap.TokensKnown || snap.Coverage != "partial" {
+		t.Fatalf("partial %+v err %v", snap, err)
+	}
+}
+
+func TestExplanationKnownAndMissingWindows(t *testing.T) {
+	now := time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)
+	f := Filter{Explain: true, Today: true, Tool: "claude"}
+	row := event.UsageEvent{Source: "claude", RequestID: "id", Timestamp: now.AddDate(0, 0, -1), Miss: 15, Quality: event.QualityAuthoritative}
+	quiet, err := Build([]event.UsageEvent{row}, nil, []string{"cursor: not connected"}, f, now, time.UTC)
+	if err != nil || !quiet.TokensKnown || quiet.Explanation == nil || quiet.Total != 0 {
+		t.Fatal("measured quiet window")
+	}
+	missing, err := Build([]event.UsageEvent{row}, nil, []string{"claude: parse failed"}, f, now, time.UTC)
+	if err != nil || missing.TokensKnown || missing.Explanation != nil || strings.Contains(strings.Join(missing.Notes, " "), "还没有用量") {
+		t.Fatalf("incomplete window: %v", missing.Notes)
 	}
 }

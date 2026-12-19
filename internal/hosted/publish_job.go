@@ -104,7 +104,7 @@ func renderPreviews(snap publicprofile.Snapshot, palette string) (light, dark []
 	return lb.Bytes(), db.Bytes(), nil
 }
 
-func (s *server) publishPalette(ctx context.Context, user User, palette, kind string, retry *publishJob) (publishJob, error) {
+func (s *server) publishPalette(ctx context.Context, user User, palette, kind, expected string, retry *publishJob) (publishJob, error) {
 	s.publishMu.Lock()
 	defer s.publishMu.Unlock()
 	if err := publicprofile.ValidatePalette(palette); err != nil {
@@ -126,12 +126,15 @@ func (s *server) publishPalette(ctx context.Context, user User, palette, kind st
 	if err != nil {
 		return s.failPublish(ctx, user, palette, kind, retry, "no public snapshot"), err
 	}
+	if expected == "" || row.SnapshotID != expected {
+		return publishJob{}, errVerifiedMoved
+	}
 	lease, err := newUUID4()
 	if err != nil {
 		return s.failPublish(ctx, user, palette, kind, retry, "publish busy"), err
 	}
 	jobStart := s.now()
-	held, err := s.opts.Store.AcquirePublishLease(ctx, user.ID, lease, jobStart.Add(2*time.Minute))
+	held, err := s.opts.Store.AcquirePublishLease(ctx, user.ID, expected, lease, jobStart.Add(2*time.Minute))
 	if err != nil {
 		return s.failPublish(ctx, user, palette, kind, retry, "publish busy"), err
 	}
@@ -146,7 +149,11 @@ func (s *server) publishPalette(ctx context.Context, user User, palette, kind st
 	if snap.SnapshotID != row.SnapshotID {
 		return s.failPublish(ctx, user, palette, kind, retry, "snapshot identity"), errors.New("snapshot identity")
 	}
-	if reason := publicprofile.VerifiedWallRegression(s.verifiedWall(ctx, user.ID), snap, publicprofile.CorrectionFrom(ctx)); reason != "" {
+	pres, presErr := s.opts.Store.Presentation(ctx, user.ID)
+	if presErr != nil && !errors.Is(presErr, ErrNotFound) {
+		return s.failPublish(ctx, user, palette, kind, retry, "verified baseline unavailable"), presErr
+	}
+	if reason := publicprofile.VerifiedWallRegression(verifiedPresentation(pres), snap, publicprofile.CorrectionFrom(ctx)); reason != "" {
 		return s.failPublish(ctx, user, palette, kind, retry, reason), errVerifiedMoved
 	}
 	beforeID := snap.SnapshotID
@@ -166,7 +173,6 @@ func (s *server) publishPalette(ctx context.Context, user User, palette, kind st
 	if err != nil {
 		return s.failPublish(ctx, user, palette, kind, retry, "cache key"), err
 	}
-	pres, presErr := s.opts.Store.Presentation(ctx, user.ID)
 	readme, readmeErr := client.GetFile(ctx, target.Repo, target.ReadmePath, target.Branch)
 	if readmeErr != nil {
 		return s.failPublish(ctx, user, palette, kind, retry, "readme read"), readmeErr
@@ -294,7 +300,10 @@ func (s *server) finishGit(ctx context.Context, job publishJob, err error) (publ
 	if errors.Is(err, ErrGitConflict) {
 		return s.finish(ctx, job, phaseConflict, "remote content changed")
 	}
-	return s.finish(ctx, job, phasePartialFailure, err.Error())
+	// Store only the redacted message, but keep the typed cause (including
+	// Retry-After) for the internal scheduling decision.
+	job, _ = s.finish(ctx, job, phasePartialFailure, err.Error())
+	return job, err
 }
 
 func (s *server) finish(ctx context.Context, job publishJob, phase, message string) (publishJob, error) {

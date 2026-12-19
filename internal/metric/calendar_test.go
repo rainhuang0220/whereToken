@@ -1,6 +1,10 @@
 package metric
 
 import (
+	"fmt"
+	"math"
+	"reflect"
+	"sort"
 	"testing"
 	"time"
 
@@ -194,5 +198,111 @@ func TestLastNDailyTotalsFillsZeros(t *testing.T) {
 		if got[i] != 0 {
 			t.Fatalf("day %d = %d", i, got[i])
 		}
+	}
+}
+
+// Compare each view with an independent filtered scan. Include dimensions
+// without usable dates and rows whose components saturate in input order.
+func TestCalendarMatchesFilteredScans(t *testing.T) {
+	ny, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 11, 2, 6, 30, 0, 0, time.UTC)
+	events := []event.UsageEvent{
+		{Source: "undated", Vendor: "undated", Miss: 100},
+		{Source: "empty", Vendor: "empty", Timestamp: now},
+		{Source: "", Vendor: "same", Timestamp: now, Miss: math.MaxInt64 - 2, CacheRead: 7},
+		{Source: "", Vendor: "same", Timestamp: now, Miss: 9, CacheCreate: 4, Output: 1},
+		{Source: "", Vendor: "same", Timestamp: now, Miss: -5},
+		{Source: "same", Vendor: "", Timestamp: now.AddDate(0, 0, 1), Miss: 42},
+		{Source: "same", Vendor: "same", Timestamp: now.AddDate(-2, 0, 0), Miss: 42},
+		{Source: "same", Vendor: "other", Timestamp: now.AddDate(0, 0, -2), Miss: 42},
+		{Source: "other", Vendor: "same", Timestamp: now.Add(-25 * time.Hour), Miss: 3, CacheRead: 1},
+		{Source: "other", Vendor: "same", Timestamp: now.Add(-24 * time.Hour), Output: 5, Reasoning: 4},
+		{Source: "other", Vendor: "same", Timestamp: now.Add(-2 * time.Hour), CacheCreate: 3},
+		{Source: "cancel", Vendor: "other", Timestamp: now, Miss: 20},
+		{Source: "cancel", Vendor: "other", Timestamp: now, Miss: -20},
+	}
+	for _, loc := range []*time.Location{nil, ny, time.UTC, shanghai()} {
+		for _, rows := range [][]event.UsageEvent{nil, events[:2], events, syntheticUploadEvents(500)} {
+			cal := BuildCalendar(rows, loc, now)
+			zone := loc
+			if zone == nil {
+				zone = time.Local
+			}
+			today := truncateDay(now.In(zone))
+			check := func(name string, got CalendarSeries, include func(event.UsageEvent) bool) {
+				t.Helper()
+				want := referenceCalendarSeries(rows, zone, today, include)
+				if !reflect.DeepEqual(got, want) {
+					t.Fatalf("%s in %v: got %+v want %+v", name, zone, got, want)
+				}
+			}
+			check("all", cal.All, func(event.UsageEvent) bool { return true })
+			sources, vendors := map[string]bool{}, map[string]bool{}
+			for _, e := range rows {
+				sources[e.Source] = true
+				vendors[e.Vendor] = true
+			}
+			if cal.BySource == nil || cal.ByVendor == nil || len(cal.BySource) != len(sources) || len(cal.ByVendor) != len(vendors) {
+				t.Fatalf("missing or unexpected dimensions: %+v", cal)
+			}
+			for id := range sources {
+				check("source "+id, cal.BySource[id], func(e event.UsageEvent) bool { return e.Source == id })
+			}
+			for id := range vendors {
+				check("vendor "+id, cal.ByVendor[id], func(e event.UsageEvent) bool { return e.Vendor == id })
+			}
+		}
+	}
+}
+
+func referenceCalendarSeries(rows []event.UsageEvent, loc *time.Location, today time.Time, include func(event.UsageEvent) bool) CalendarSeries {
+	byDate := map[string]Day{}
+	for _, e := range rows {
+		if !include(e) || e.Timestamp.IsZero() {
+			continue
+		}
+		date := e.Timestamp.In(loc).Format(time.DateOnly)
+		d := byDate[date]
+		d.Date = date
+		d.Miss = satAdd(d.Miss, e.Miss)
+		d.CacheRead = satAdd(d.CacheRead, e.CacheRead)
+		d.CacheCreate = satAdd(d.CacheCreate, e.CacheCreate)
+		d.Output = satAdd(d.Output, e.Output)
+		d.Total = satAdd(d.Total, satAdd(satAdd(e.Miss, e.CacheRead), satAdd(e.CacheCreate, e.Output)))
+		byDate[date] = d
+	}
+	var days []Day
+	for _, day := range byDate {
+		if day.Total > 0 {
+			days = append(days, day)
+		}
+	}
+	sort.Slice(days, func(i, j int) bool { return days[i].Date < days[j].Date })
+	return finishSeries(days, today)
+}
+
+func BenchmarkBuildCalendar(b *testing.B) {
+	now := time.Date(2026, 11, 2, 12, 0, 0, 0, time.UTC)
+	for _, n := range []int{4000, 40000} {
+		b.Run(fmt.Sprint(n), func(b *testing.B) {
+			rows := syntheticUploadEvents(n)
+			for i := range rows {
+				rows[i].Timestamp = now.Add(-time.Duration(i%(90*24)) * time.Hour)
+				if n > 4000 {
+					rows[i].Source = fmt.Sprintf("source%d", i%13)
+					rows[i].Vendor = fmt.Sprintf("vendor%d", (i/13)%11)
+				}
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				cal := BuildCalendar(rows, time.UTC, now)
+				if len(cal.All.Days) == 0 {
+					b.Fatal("empty calendar")
+				}
+			}
+		})
 	}
 }

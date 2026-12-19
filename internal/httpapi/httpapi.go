@@ -85,7 +85,13 @@ func (s *server) routes() *http.ServeMux {
 	mux.HandleFunc("/api/scan", s.postScan)
 	mux.HandleFunc("/api/community", s.handleCommunity)
 	mux.HandleFunc("/api/public-profile", s.publicProfile)
-	mux.HandleFunc("/api/public-profile/publish", s.publicProfilePublish)
+	if s.offline {
+		mux.HandleFunc("/api/public-profile/publish", func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "publishing disabled offline", http.StatusForbidden)
+		})
+	} else {
+		mux.HandleFunc("/api/public-profile/publish", s.publicProfilePublish)
+	}
 	mux.HandleFunc("/api/public-profile/publish/job", s.publicProfilePublishJob)
 	mux.HandleFunc("/api/public-profile/surface.jpg", s.newsprintSurface)
 	mux.HandleFunc("/preview/public-profile/", s.previewPublicProfile)
@@ -151,8 +157,7 @@ func (s *server) getSummary(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !win.IsAll() {
-		cur = scan.ApplyWindow(full, win, time.Local)
-		cur.Compare = scan.CompareWindows(full, win, time.Local)
+		cur = scan.WindowWithComparison(full, win, time.Local)
 	}
 	if err := scan.EncodeSummary(w, cur); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -172,7 +177,8 @@ func (s *server) postScan(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "煅烧进行中", http.StatusConflict)
 		return
 	}
-	defer s.endScan()
+	finishScan := sync.OnceFunc(s.endScan)
+	defer finishScan()
 	release, err := proclock.Lock(filepath.Join(filepath.Dir(publicprofile.RefreshConfigPath(s.home)), "scan.lock"))
 	if err != nil {
 		http.Error(w, "scan unavailable", http.StatusServiceUnavailable)
@@ -207,6 +213,14 @@ func (s *server) postScan(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	res := scan.RunWithProgress(s.home, s.adapters, report)
+	if res.Failure != "" {
+		if stream {
+			writeSSE(w, flush, "error", `{"error":"scan unavailable"}`)
+		} else {
+			http.Error(w, "scan unavailable", http.StatusServiceUnavailable)
+		}
+		return
+	}
 	res.Offline = scan.CloudSkipped(s.adapters)
 	s.attachCommunity(&res)
 	s.mu.Lock()
@@ -220,7 +234,7 @@ func (s *server) postScan(w http.ResponseWriter, r *http.Request) {
 			writeSSE(w, flush, "error", `{"error":"encode"}`)
 			return
 		}
-		s.endScan() // release before the final flush: clients may act on the complete event while the handler is still returning
+		finishScan() // release before the final flush: clients may act on the complete event while the handler is still returning
 		writeSSE(w, flush, "complete", string(raw))
 		return
 	}
@@ -233,7 +247,7 @@ func (s *server) postScan(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	s.endScan()
+	finishScan()
 	_, _ = w.Write(buf.Bytes())
 }
 

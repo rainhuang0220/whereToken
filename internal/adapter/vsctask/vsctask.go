@@ -4,7 +4,9 @@ package vsctask
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"time"
@@ -16,6 +18,8 @@ import (
 )
 
 const maxMessagesBytes = 256 << 20
+
+var errIncomplete = errors.New("task messages incomplete or invalid")
 
 var Products = []string{
 	"Code", "Code - Insiders", "VSCodium", "Cursor", "Windsurf", "Visual Studio Code",
@@ -104,32 +108,38 @@ type metrics struct {
 func parseJSON(f *os.File, path, session string, root adapter.SourceRoot, opt Options) ([]event.UsageEvent, []event.TurnEvent, int64, error) {
 	st, err := f.Stat()
 	if err != nil {
-		return nil, nil, 0, err
+		return nil, nil, 0, index.PathFree(err)
 	}
 	if st.Size() > maxMessagesBytes {
-		return nil, nil, st.Size(), nil
+		return nil, nil, 0, errIncomplete
 	}
 	dec := json.NewDecoder(f)
 	tok, err := dec.Token()
 	if err != nil {
-		return nil, nil, st.Size(), nil
+		return nil, nil, 0, errIncomplete
 	}
 	delim, ok := tok.(json.Delim)
 	if !ok || delim != '[' {
-		return nil, nil, st.Size(), nil
+		return nil, nil, 0, errIncomplete
 	}
 	var evs []event.UsageEvent
 	i := 0
 	for dec.More() {
 		var m msg
 		if dec.Decode(&m) != nil {
-			break
+			return nil, nil, 0, errIncomplete
 		}
 		e, ok := eventFrom(m, i, session, root, opt)
 		if ok {
 			evs = append(evs, e)
 		}
 		i++
+	}
+	if end, err := dec.Token(); err != nil || end != json.Delim(']') {
+		return nil, nil, 0, errIncomplete
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, nil, 0, errIncomplete
 	}
 	return evs, nil, st.Size(), nil
 }

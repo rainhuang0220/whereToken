@@ -148,6 +148,17 @@ func parseFile(f *os.File, path string, root adapter.SourceRoot) ([]event.UsageE
 	var turns []event.TurnEvent
 	sess := sessionIDFromName(path)
 	var workspace string
+	header, err := index.ResumeHeader(f)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	var first line
+	if len(header) > 0 && json.Unmarshal(header, &first) == nil && first.Type == "session" {
+		workspace = first.Cwd
+		if first.ID != "" {
+			sess = first.ID
+		}
+	}
 	consumed, err := index.ScanJSONL(f, func(raw []byte, at int64) error {
 		if len(raw) == 0 {
 			return nil

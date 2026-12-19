@@ -33,6 +33,11 @@ func (s *server) paintCommunity(res *scan.Result) {
 	if res == nil || res.Community != nil {
 		return
 	}
+	if res.PublicationBlocked() {
+		v := community.EmptyView(community.StatusUnavailable, community.DisclaimerEN)
+		res.Community = &v
+		return
+	}
 	req := community.Request{
 		Home:    s.home,
 		Getenv:  osLookup,
@@ -52,6 +57,11 @@ func (s *server) paintCommunity(res *scan.Result) {
 
 func (s *server) attachCommunity(res *scan.Result) {
 	if res == nil || res.Community != nil {
+		return
+	}
+	if res.PublicationBlocked() {
+		v := community.EmptyView(community.StatusUnavailable, community.DisclaimerEN)
+		res.Community = &v
 		return
 	}
 	req := community.Request{

@@ -65,23 +65,38 @@ func BuildCalendar(events []event.UsageEvent, loc *time.Location, now time.Time)
 		Timezone:   loc.String(),
 		WindowFrom: from.Format("2006-01-02"),
 		WindowTo:   today.Format("2006-01-02"),
-		All:        finishSeries(bucketDays(events, loc, nil), today),
 		BySource:   map[string]CalendarSeries{},
 		ByVendor:   map[string]CalendarSeries{},
 	}
-	sources := map[string]struct{}{}
-	vendors := map[string]struct{}{}
-	for _, e := range events {
-		sources[e.Source] = struct{}{}
-		vendors[e.Vendor] = struct{}{}
+	all := dayBuckets{}
+	sources, vendors := dimensionBuckets{}, dimensionBuckets{}
+	labels := map[[3]int]string{}
+	for i := range events {
+		e := &events[i]
+		// Undated rows still establish empty dimension series in the API.
+		source, vendor := sources.get(e.Source), vendors.get(e.Vendor)
+		if e.Timestamp.IsZero() {
+			continue
+		}
+		stamp := e.Timestamp.In(loc)
+		y, m, d := stamp.Date()
+		key := [3]int{y, int(m), d}
+		date := labels[key]
+		if date == "" {
+			date = stamp.Format(time.DateOnly)
+			labels[key] = date
+		}
+		total := satAdd(satAdd(e.Miss, e.CacheRead), satAdd(e.CacheCreate, e.Output))
+		all.add(date, e, total)
+		source.add(date, e, total)
+		vendor.add(date, e, total)
 	}
-	for id := range sources {
-		src := id
-		cal.BySource[id] = finishSeries(bucketDays(events, loc, func(e event.UsageEvent) bool { return e.Source == src }), today)
+	cal.All = all.finish(today)
+	for id, days := range sources {
+		cal.BySource[id] = days.finish(today)
 	}
-	for id := range vendors {
-		vend := id
-		cal.ByVendor[id] = finishSeries(bucketDays(events, loc, func(e event.UsageEvent) bool { return e.Vendor == vend }), today)
+	for id, days := range vendors {
+		cal.ByVendor[id] = days.finish(today)
 	}
 	return cal
 }
@@ -246,42 +261,41 @@ func truncateDay(t time.Time) time.Time {
 	return time.Date(y, m, d, 0, 0, 0, 0, t.Location())
 }
 
-func bucketDays(events []event.UsageEvent, loc *time.Location, keep func(event.UsageEvent) bool) []Day {
-	index := map[string]int{}
-	var days []Day
-	for _, e := range events {
-		if keep != nil && !keep(e) {
-			continue
+// Keep the accumulators compact. Display strings and quartiles are
+// computed only after all components of a given day have been folded.
+type dayCounts struct {
+	miss, cacheRead, cacheCreate, output, total int64
+}
+type dayBuckets map[string]dayCounts
+type dimensionBuckets map[string]dayBuckets
+
+func (b dimensionBuckets) get(id string) dayBuckets {
+	days := b[id]
+	if days == nil {
+		days = dayBuckets{}
+		b[id] = days
+	}
+	return days
+}
+
+func (b dayBuckets) add(date string, e *event.UsageEvent, total int64) {
+	d := b[date]
+	d.miss = satAdd(d.miss, e.Miss)
+	d.cacheRead = satAdd(d.cacheRead, e.CacheRead)
+	d.cacheCreate = satAdd(d.cacheCreate, e.CacheCreate)
+	d.output = satAdd(d.output, e.Output)
+	// Preserve per-event saturation even when a later row is negative.
+	d.total = satAdd(d.total, total)
+	b[date] = d
+}
+
+func (b dayBuckets) finish(today time.Time) CalendarSeries {
+	days := make([]Day, 0, len(b))
+	for date, d := range b {
+		if d.total > 0 {
+			days = append(days, Day{Date: date, Miss: d.miss, CacheRead: d.cacheRead, CacheCreate: d.cacheCreate, Output: d.output, Total: d.total})
 		}
-		if e.Timestamp.IsZero() {
-			continue
-		}
-		date := e.Timestamp.In(loc).Format("2006-01-02")
-		total := satAdd(satAdd(e.Miss, e.CacheRead), satAdd(e.CacheCreate, e.Output))
-		if i, ok := index[date]; ok {
-			days[i].Miss = satAdd(days[i].Miss, e.Miss)
-			days[i].CacheRead = satAdd(days[i].CacheRead, e.CacheRead)
-			days[i].CacheCreate = satAdd(days[i].CacheCreate, e.CacheCreate)
-			days[i].Output = satAdd(days[i].Output, e.Output)
-			days[i].Total = satAdd(days[i].Total, total)
-			continue
-		}
-		index[date] = len(days)
-		days = append(days, Day{
-			Date:        date,
-			Miss:        e.Miss,
-			CacheRead:   e.CacheRead,
-			CacheCreate: e.CacheCreate,
-			Output:      e.Output,
-			Total:       total,
-		})
 	}
 	sort.Slice(days, func(i, j int) bool { return days[i].Date < days[j].Date })
-	var out []Day
-	for _, d := range days {
-		if d.Total > 0 {
-			out = append(out, d)
-		}
-	}
-	return out
+	return finishSeries(days, today)
 }

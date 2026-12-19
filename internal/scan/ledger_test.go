@@ -1,6 +1,7 @@
 package scan
 
 import (
+	"database/sql"
 	"os"
 	"path/filepath"
 	"testing"
@@ -154,4 +155,27 @@ func itoa(n int) string {
 		n /= 10
 	}
 	return string(b[i:])
+}
+
+func TestLedgerWriteErrorIsNotSuccessfulScan(t *testing.T) {
+	h := testhome.New(t.TempDir())
+	if r := Run(h, nil); r.Failure != "" {
+		t.Fatal(r.Failure)
+	}
+	path, err := ledger.PathFor(h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("CREATE TRIGGER stop_write BEFORE INSERT ON facts BEGIN SELECT RAISE(ABORT,'test failure'); END"); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	ad := staticAdapter{"claude", []event.UsageEvent{{Source: "claude", SessionID: "s", RequestID: "q", Miss: 100, Quality: event.QualityAuthoritative}}}
+	if r := Run(h, []adapter.Adapter{ad}); r.Failure == "" {
+		t.Fatal("uncommitted usage admitted for sync")
+	}
 }

@@ -3,7 +3,7 @@ _wheretoken() {
   local cmd w
   for w in $words; do
     case $w in
-      serve|scan|collect|sources|doctor|rebuild|update|upgrade|uninstall|community|pricing|login|logout|sync|completion|card|profile|cursor|help|version) cmd=$w ;;
+      serve|scan|collect|sources|doctor|rebuild|update|upgrade|uninstall|community|pricing|login|logout|sync|corrections|completion|card|profile|cursor|help|version) cmd=$w ;;
     esac
   done
   case $cmd in
@@ -80,6 +80,12 @@ _wheretoken() {
         '--json[JSON output]' \
         '1:action:(status connect disconnect browser collect watch check import backfill)'
       ;;
+    corrections)
+      _arguments -s '1:action:(undo)' '2:correction id:' '--home[fake home]:dir:_files -/' '--help[help]'
+      ;;
+    sync)
+      _arguments -s '1:action:(reconcile)' '--dry-run[preview history changes]' '--apply[apply reviewed plan]:plan id:' '--undo[revert reviewed plan]:plan id:' '--home[fake home]:dir:_files -/' '--quiet[no progress]' '--help[help]'
+      ;;
     update|upgrade|uninstall)
       _arguments -s \
         '(-h --help)'{-h,--help}'[help]' \
@@ -138,6 +144,7 @@ _wheretoken() {
       _arguments -s \
         '(-h --help)'{-h,--help}'[help]' \
         '(-V --version)'{-V,--version}'[version]' \
+        '--explain[explain token totals]' \
         '--json[JSON on stdout]' \
         '--today[only today]' \
         '--since[last N days]:since:(7d 30d)' \
@@ -165,7 +172,7 @@ _wheretoken() {
         '--no-sync[skip initial hosted sync after login]' \
         '--port[serve port]:port:' \
         '--width[table width]:cols:' \
-        '1:command:(serve scan collect sources doctor rebuild update uninstall community pricing login logout sync completion card profile cursor help version)'
+        '1:command:(serve scan collect sources doctor rebuild update uninstall community pricing login logout sync corrections completion card profile cursor help version)'
       ;;
   esac
 }

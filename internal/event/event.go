@@ -56,8 +56,18 @@ type CodexCounts struct {
 	TotalTokens           int64 `json:"total_tokens"`
 }
 
+// CodexReplay is a superseded cumulative delta. Keep its identity for
+// reversibility, but never count it as a request or a zero measurement.
+const CodexReplay = "codex_mixed_replay_v4"
+const CodexFormat = 4
+
 // CodexProof is local scan-index metadata, never part of report JSON.
 type CodexProof struct {
 	Total, Last, Delta          CodexCounts
 	First, Inclusive, Inherited bool
+	Format                      int
+	Standalone, Unresolved      bool
+	// Mixed is the number of immediately preceding standalone calls covered
+	// by this cumulative delta. Delta itself retains the pre-correction count.
+	Mixed int
 }

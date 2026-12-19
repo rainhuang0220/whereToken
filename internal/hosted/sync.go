@@ -1,7 +1,8 @@
 package hosted
 
 import (
-	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"strings"
 
@@ -19,12 +20,12 @@ func (s *server) putSyncBatch(w http.ResponseWriter, r *http.Request) {
 	}
 	dev, user, err := s.deviceFromBearer(r)
 	if err != nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		writeDeviceLookupError(w, err)
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 2<<20)
-	var raw json.RawMessage
-	if err := json.NewDecoder(r.Body).Decode(&raw); err != nil {
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
@@ -33,17 +34,35 @@ func (s *server) putSyncBatch(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid schema", http.StatusBadRequest)
 		return
 	}
+	dev, err = s.opts.Store.usageDevice(r.Context(), dev)
+	if err != nil {
+		writeDeviceLookupError(w, err)
+		return
+	}
 	if batch.DeviceID != "" && batch.DeviceID != dev.PublicID {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
-	batch.DeviceID = dev.PublicID
+	if !validBatchOwner(batch, dev, user) {
+		http.Error(w, "invalid batch identity", http.StatusBadRequest)
+		return
+	}
 	if len(batch.DailyModelUsage) > 20000 || len(batch.Sources) > 32 {
 		http.Error(w, "payload too large", http.StatusRequestEntityTooLarge)
 		return
 	}
-	if err := s.opts.Store.SyncBatch(r.Context(), user.ID, dev.ID, batch); err != nil {
+	if err := s.opts.Store.syncAuthorized(r.Context(), user.ID, dev, batch, r.Header.Get("X-WhereToken-Usage-Source")); err != nil {
 		switch err {
+		case errSourceChoice, errSourceConflict:
+			w.Header().Set("X-WhereToken-Usage-Source", "required")
+			http.Error(w, "upgrade and confirm usage source", 409)
+		case ErrUnauthorized:
+			writeDeviceLookupError(w, err)
+		case errReconciliationRequired:
+			w.Header().Set("X-WhereToken-Reconcile", "required")
+			http.Error(w, "reconciliation required", http.StatusConflict)
+		case errInvalidReconciliation:
+			http.Error(w, "invalid sync keys", http.StatusBadRequest)
 		case ErrStaleRevision:
 			http.Error(w, "stale revision", http.StatusConflict)
 		case ErrRevisionClash, ErrIdempotency:
@@ -53,7 +72,6 @@ func (s *server) putSyncBatch(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	_ = s.opts.Store.TouchSync(r.Context(), dev.ID)
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -71,7 +89,11 @@ func (s *server) deviceRoutes(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := s.opts.Store.RevokeDevice(r.Context(), user.ID, id); err != nil {
-			http.Error(w, "not found", http.StatusNotFound)
+			if errors.Is(err, ErrNotFound) {
+				http.Error(w, "not found", http.StatusNotFound)
+			} else {
+				http.Error(w, "server error", http.StatusInternalServerError)
+			}
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
@@ -87,7 +109,7 @@ func (s *server) revokeSelf(w http.ResponseWriter, r *http.Request) {
 	}
 	dev, _, err := s.deviceFromBearer(r)
 	if err != nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		writeDeviceLookupError(w, err)
 		return
 	}
 	if err := s.opts.Store.RevokeDevice(r.Context(), dev.UserID, dev.PublicID); err != nil {
@@ -95,6 +117,16 @@ func (s *server) revokeSelf(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// Logout treats 401 as confirmation that the device credential is no
+// longer valid. An unavailable store must leave that credential retryable.
+func writeDeviceLookupError(w http.ResponseWriter, err error) {
+	if errors.Is(err, ErrUnauthorized) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	http.Error(w, "service unavailable", http.StatusServiceUnavailable)
 }
 
 func (s *server) deviceFromBearer(r *http.Request) (Device, User, error) {

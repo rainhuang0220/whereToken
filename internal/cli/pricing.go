@@ -285,16 +285,20 @@ func (a *App) runPricingUsage(flags Flags, home adapter.Home) int {
 		res = a.doScan(home, flags.Quiet, flags.Offline, flags.ASCII)
 		stop = a.beginWait(flags, reportWaitLabel)
 	}
+	if res.Failure != "" {
+		return a.scanFailure(res)
+	}
 	if a.Scan == nil {
 		restoreBoundCursorHistoryForReport(home, &res)
 	}
-	win, err := metric.ParseWindow(flags.Today, flags.Since, flags.From, flags.To, a.Now(), a.Loc)
+	now := a.Now()
+	win, err := metric.ParseWindow(flags.Today, flags.Since, flags.From, flags.To, now, a.Loc)
 	if err != nil {
 		fmt.Fprintln(a.Stderr, err.Error())
 		return ExitUsage
 	}
-	var events []event.UsageEvent
-	for _, e := range res.Events {
+	var events metric.Requests
+	for _, e := range metric.CanonicalEvents(res.Events) {
 		if win.Contains(e.Timestamp, a.Loc) && (flags.Vendor == "" || e.Vendor == flags.Vendor) {
 			events = append(events, e)
 		}
@@ -305,7 +309,7 @@ func (a *App) runPricingUsage(flags Flags, home adapter.Home) int {
 	if exact := exactUsageModelEvents(events, modelQuery); len(exact) > 0 {
 		events, modelQuery = exact, ""
 	}
-	sum := metric.AggregateAt(events, nil, a.Now(), a.Loc)
+	sum := events.ProjectionAt(nil, now, a.Loc)
 	rows := filterUsageModels(sum.ByModel, flags.Vendor, modelQuery)
 	stop()
 	if flags.JSON {

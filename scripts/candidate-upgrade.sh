@@ -1,5 +1,5 @@
 #!/bin/bash
-# Exercise wheretoken update from the published v0.7.25 binary to a
+# Exercise wheretoken update from the published v0.7.26 binary to a
 # locally built candidate. Does not tag, publish, or touch a Homebrew Cellar.
 # WHERETOKEN_HOME is an empty temp directory so macOS refresh rebootstrap
 # does not rewrite the owner's LaunchAgent.
@@ -30,16 +30,30 @@ else
   asset="wheretoken_${goos}_${goarch}.tar.gz"
   binname=wheretoken
 fi
-old_ver=0.7.25
-ver=0.7.26-rc.1
-old_url="https://github.com/rainhuang0220/whereToken/releases/download/v${old_ver}/${asset}"
+old_ver=0.7.26
+ver=0.7.27-rc.1
+old_base="https://github.com/rainhuang0220/whereToken/releases/download/v${old_ver}"
 
 py() {
   if command -v python3 >/dev/null 2>&1; then python3 "$@"; else python "$@"; fi
 }
 
 echo "candidate upgrade: ${goos}/${goarch} from v${old_ver} to ${ver}"
-curl -fsSL "$old_url" -o "$work/old.pkg"
+curl -fsSL "$old_base/$asset" -o "$work/old.pkg"
+curl -fsSL "$old_base/checksums.txt" -o "$work/old.checksums"
+# Verify the published updater before extracting or executing it.
+py -c '
+import hashlib, sys
+from pathlib import Path
+archive, sums, name = sys.argv[1:]
+matches = []
+for line in Path(sums).read_text(encoding="utf-8").splitlines():
+    fields = line.split()
+    if len(fields) == 2 and fields[1] in (name, "*" + name):
+        matches.append(fields[0].lower())
+if matches != [hashlib.sha256(Path(archive).read_bytes()).hexdigest()]:
+    sys.exit("missing, ambiguous or incorrect checksum for " + name)
+' "$work/old.pkg" "$work/old.checksums" "$asset"
 if [[ "$goos" == windows ]]; then
   py -c 'import sys,zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$work/old.pkg" "$work"
 else
@@ -92,8 +106,19 @@ fi
 
 home="$work/home"
 mkdir -p "$home"
+# Adapter and storage overrides can escape even a temporary WHERETOKEN_HOME.
+unset CODEX_HOME GEMINI_CLI_HOME KILO_DB KIMI_CODE_HOME OPENCLAW_HOME OPENCLAW_STATE_DIR
+unset OPENCODE_DB QWEN_HOME QWEN_RUNTIME_DIR ZCODE_DB WHERETOKEN_EXTRA_ROOTS
+unset WHERETOKEN_INDEX WHERETOKEN_LEDGER WHERETOKEN_NO_LEDGER WHERETOKEN_COMMUNITY_FILE
+if [[ "$goos" == darwin ]]; then
+  mkdir "$work/fixture-bin"
+  printf '#!/bin/sh\nexit 1\n' >"$work/fixture-bin/security"
+  chmod 700 "$work/fixture-bin/security"
+  export PATH="$work/fixture-bin:$PATH"
+fi
 export WHERETOKEN_HOME="$home"
 export WHERETOKEN_RELEASE_URL="http://127.0.0.1:${port}"
+export WHERETOKEN_HOSTED_URL="$WHERETOKEN_RELEASE_URL"
 
 set +e
 "$old" update --quiet
@@ -115,9 +140,16 @@ cp "$root/testdata/adapters/qoder/usage.jsonl" "$home/.qoder/projects/fixture/sa
 "$old" collect status --json >"$work/health.json"
 py -c 'import json,sys
 for arg in sys.argv[1:]:
-    h=json.load(open(arg))
+    h=json.load(open(arg, "rb"))
     assert h["scheduler"]=="off" and h["local_scan"]["result"]=="ok"
     assert h["local_scan"]["sources"]["qoder"]=="read"' "$work/collect.json" "$work/health.json"
+
+# Exercise the candidate report against the collected fixture, including
+# its opt-in accounting breakdown. The credits-only row contributes no tokens.
+"$old" --offline --quiet --json --explain >"$work/explained.json"
+py -c 'import json,sys
+report=json.load(open(sys.argv[1], "rb"))
+assert report["explanation"]["contributions"] == [{"source":"qoder", "origin":"local", "total":46}]' "$work/explained.json"
 
 # Idempotent second update.
 "$old" update --quiet

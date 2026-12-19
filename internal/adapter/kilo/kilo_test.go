@@ -64,8 +64,8 @@ func TestMalformedJSONDoesNotPanic(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(task, "ui_messages.json"), []byte("{nope"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := (Adapter{}).Parse(adapter.SourceRoot{ID: "kilo", Path: dir}, func(event.UsageEvent) {}, func(event.TurnEvent) {}); err != nil {
-		t.Fatal(err)
+	if err := (Adapter{}).Parse(adapter.SourceRoot{ID: "kilo", Path: dir}, func(event.UsageEvent) {}, func(event.TurnEvent) {}); err == nil {
+		t.Fatal("malformed task must signal an incomplete scan")
 	}
 }
 

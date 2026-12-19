@@ -25,8 +25,15 @@ USAGE
   wheretoken [flags] pricing     built-in model price card with official sources
   wheretoken pricing --usage     your usage priced by the card (--today/--since/--from/--to/--offline)
   wheretoken [flags] login [--no-sync]  pair this device, then sync aggregated usage
+  wheretoken login --resume-source ID   reconnect a reviewed, revoked ledger source
+  wheretoken login --new-source         confirm a separate ledger on the account
   wheretoken [flags] logout      revoke the device token
+  wheretoken corrections          list local Codex overlap corrections
+  wheretoken corrections undo ID  restore one previous local amount
   wheretoken [flags] sync        upload daily usage and the sanitized public profile
+  wheretoken sync reconcile --dry-run    compare sanitized daily usage with hosted history
+  wheretoken sync reconcile --apply ID   apply exactly the reviewed changes
+  wheretoken sync reconcile --undo ID    revert only if the reviewed rows are unchanged
   wheretoken [flags] completion bash|zsh|fish|powershell
   wheretoken [flags] profile build <dir>     public snapshot + light/dark preview + live page
   wheretoken [flags] profile validate <path> check a profile.json or bundle
@@ -69,7 +76,7 @@ normal scan still does not claim it and does not ask.
 With no flags, scans ledgers already on this machine and prints the KPI box
 since records began: total (M), cache hit rate, streaks, today/peak,
 requests, user turns, estimated API-equivalent cost (not a subscription bill),
-and community rank. Then a 7-day spark
+and your usage portrait. Then a 7-day spark
 and a ranking of tools and vendors (with share of total). Degraded Trae/Cursor
 logins become footnotes. Community rank is self-reported anonymous aggregate
 usage among participants, not a global, worldwide, or all-AI-users rank.
@@ -87,11 +94,12 @@ FLAGS
   --model NAME         slice by model id (user turns are per-tool, so that KPI is —)
   --claude --kimi --grok --minimax --openclaw --codex --opencode --qoder --cursor --trae
                        same as --tool=that-id
+  --explain            show the token equation, source contributions and unpriced tokens
   --json               JSON on stdout (schema 1; docs/cli-json.schema.json). scan is a different dump
   --ascii              ASCII box drawing (also auto on old Windows consoles)
   --no-color           no ANSI (NO_COLOR in the environment does the same)
   -q, --quiet          no scan-progress lines on stderr
-  --offline            local ledgers only; skip Cursor/Trae APIs and community upload
+  --offline            local ledgers only; no account requests, hosted sync or community upload
   --rank today|all     community rank period (default today; all = uploaded days, not kiln 全部)
   --no-community       do not upload or fetch community rank
   --home DIR           fake home directory (tests)

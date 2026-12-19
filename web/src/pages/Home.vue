@@ -109,14 +109,36 @@ const axis = ref<AxisSel>({ kind: 'all', id: 'all' })
 
 const series = computed<CalendarSeries>(() => selectSeries(payload.value, axis.value))
 
-const cells = computed(() => wallCells(payload.value, axis.value, todayISO()))
+const cells = computed(() => wallCells(payload.value, axis.value, todayISO(), store.period))
 const drill = computed<DrillTables>(() => selectDrill(payload.value, axis.value))
 const insightCaption = computed(() => observatoryInsightCaption(axis.value))
 
-const litDays = computed(() => series.value.days.length)
+const calendar = computed(() => payload.value?.calendar)
+const measured = computed(() => cells.value.filter(c => c.kind === 'lit' || c.kind === 'empty'))
+const allStats = computed(() => {
+  const all = payload.value?.all
+  if (!all || !calendar.value?.window_to || !all.quality || all.quality === 'absent' ||
+    (all.quality === 'degraded' && !all.total)) return
+  return calendar.value.all?.stats
+})
+const todayAmount = computed(() => {
+  if (payload.value?.all.quality === 'degraded' && !allStats.value?.today_total) return '不可用'
+  return allStats.value?.today_total_m
+})
 const summaryText = computed(() => {
-  const s = series.value.stats
-  return `过去 53 周有 ${litDays.value} 天烧过 token，峰值 ${s.peak_date || '—'} ${s.peak_total_m}，当前连烧 ${s.current_streak} 天，最长 ${s.longest_streak} 天。`
+  const cal = calendar.value
+  if (!cal?.window_from || !cal.window_to) return '日历数据不可用'
+  const start = cells.value.find(c => c.kind !== 'excluded')?.date
+  const dates = start === cal.window_to ? start : `${start} 至 ${cal.window_to}`
+  const timezone = cal.timezone === 'Local' ? '扫描端本地时间' : cal.timezone
+  const active = measured.value.filter(c => c.kind === 'lit').length
+  const missing = cells.value.filter(c => c.kind === 'unknown').length
+  return [
+    `窑墙 ${dates}`, timezone,
+    measured.value.length ? `${active} 天有用量` : '日历数据不可用',
+    missing ? `${missing} 天数据不完整` : '',
+    store.period === 'all' ? '总用量按全部历史统计' : '',
+  ].filter(Boolean).join(' · ')
 })
 
 const mouthLines = computed(() =>
@@ -278,19 +300,19 @@ onUnmounted(() => {
         <KilnWall :cells="cells" :peak-date="series.stats.peak_date" />
         <FiringVeil v-if="store.loading" :progress="store.progress" />
       </div>
-      <FoundryMarks :stats="series.stats" />
+      <FoundryMarks :stats="measured.length ? series.stats : undefined" />
     </section>
-    <p class="sr-only">{{ summaryText }}</p>
+    <p v-if="payload" class="note wall-scope" role="status">{{ summaryText }}</p>
 
     <template v-if="payload">
       <KpiRow
         :all="payload.all"
-        :max-streak="series.stats.longest_streak"
-        :current-streak="series.stats.current_streak"
+        :max-streak="allStats?.longest_streak"
+        :current-streak="allStats?.current_streak"
         :compare-text="compareText"
-        :today-total-m="payload.calendar?.all.stats.today_total_m"
-        :peak-total-m="payload.calendar?.all.stats.peak_total_m"
-        :peak-date="payload.calendar?.all.stats.peak_date"
+        :today-total-m="todayAmount"
+        :peak-total-m="allStats?.peak_total_m"
+        :peak-date="allStats?.peak_date"
         :portrait="payload.portrait"
         :by-model="payload.by_model"
         :by-vendor="payload.by_vendor"

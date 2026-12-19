@@ -58,7 +58,33 @@
     "cost_coverage_pct": { "type": "number", "minimum": 0, "maximum": 100 },
     "cost_status": { "type": "string", "enum": ["complete", "partial", "unavailable"] },
     "cost_usd": { "type": "string" },
-    "community": { "$ref": "#/$defs/community" }
+    "community": { "$ref": "#/$defs/community" },
+    "explanation": {
+      "description": "Opt-in reconciliation for known, unsaturated report totals. Positive contributions add up to total. Reasoning is never added separately.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["miss", "cache_read", "cache_create", "output", "unpriced_tokens", "contributions"],
+      "properties": {
+        "miss": { "type": "integer", "minimum": 0 },
+        "cache_read": { "type": "integer", "minimum": 0 },
+        "cache_create": { "type": "integer", "minimum": 0 },
+        "output": { "type": "integer", "minimum": 0 },
+        "unpriced_tokens": { "type": "integer", "minimum": 0 },
+        "contributions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["source", "origin", "total"],
+            "properties": {
+              "source": { "type": "string" },
+              "origin": { "enum": ["local", "account", "retained"] },
+              "total": { "type": "integer", "minimum": 1 }
+            }
+          }
+        }
+      }
+    }
   },
   "$defs": {
     "row": {

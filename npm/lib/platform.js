@@ -1,5 +1,11 @@
 'use strict'
 
+const path = require('path')
+
+// npm links bin/wheretoken to the JavaScript launcher. The native file
+// must never share its path, even on Unix where both names are identical.
+const nativePath = path.join(__dirname, '..', 'native', process.platform === 'win32' ? 'wheretoken.exe' : 'wheretoken')
+
 function githubAsset({ version, platform, arch }) {
   const ver = String(version || '').replace(/^v/, '')
   const os = { darwin: 'darwin', linux: 'linux', win32: 'windows' }[platform]
@@ -33,4 +39,4 @@ function parseChecksum(text, name) {
   return ''
 }
 
-module.exports = { githubAsset, parseChecksum }
+module.exports = { githubAsset, parseChecksum, nativePath }

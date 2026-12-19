@@ -260,7 +260,7 @@ func TestRenderZeroData(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := Render(snap, Options{})
-	if !strings.Contains(out, "0.00 M") || !strings.Contains(out, "—") {
+	if !strings.Contains(out, "不可用") || !strings.Contains(out, "—") {
 		t.Fatalf("%s", out)
 	}
 	if !strings.Contains(out, "本机没有找到账本") {

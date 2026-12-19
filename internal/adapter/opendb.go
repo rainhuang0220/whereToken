@@ -1,7 +1,6 @@
 package adapter
 
 import (
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,8 +27,7 @@ func ParseOpenDB(source, path string, root SourceRoot) ([]event.UsageEvent, []ev
 }
 
 func scanOpenDB(source, path string, root SourceRoot, emit func(event.UsageEvent), emitTurn func(event.TurnEvent)) error {
-	// immutable=1 ignores uncheckpointed commits in an active WAL.
-	db, err := sql.Open("sqlite", SQLiteURI(path, "mode=ro&_pragma=busy_timeout(2000)"))
+	db, err := OpenRO(path)
 	if err != nil {
 		return errors.New("message ledger unavailable")
 	}

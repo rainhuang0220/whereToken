@@ -48,11 +48,24 @@
   }
 
   function Add-UserPath([string]$dir) {
-    $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+    # Read the raw registry value so entries like %SystemRoot% survive.
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment')
+    $userPath = ''
+    $kind = 'ExpandString'
+    if ($key) {
+      try {
+        $raw = $key.GetValue('Path', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        if ($null -ne $raw) {
+          $kind = $key.GetValueKind('Path').ToString()
+          if ($kind -notin 'String', 'ExpandString') { throw 'Unsupported User PATH registry type' }
+          $userPath = $raw
+        }
+      } finally { $key.Dispose() }
+    }
     if (-not $userPath) { $userPath = '' }
     if (-not (Test-PathListContains $userPath $dir)) {
       $new = if ($userPath) { "$dir;$userPath" } else { $dir }
-      New-ItemProperty -Path 'HKCU:\Environment' -Name Path -PropertyType ExpandString -Value $new -Force | Out-Null
+      New-ItemProperty -Path 'HKCU:\Environment' -Name Path -PropertyType $kind -Value $new -Force | Out-Null
       try {
         # Dummy delete broadcasts WM_SETTINGCHANGE without rewriting Path as REG_SZ.
         [Environment]::SetEnvironmentVariable('WT_PATH_REFRESH', [NullString]::Value, 'User')

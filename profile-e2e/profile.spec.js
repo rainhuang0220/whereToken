@@ -522,10 +522,7 @@ test("makes no external runtime request", async ({ page }) => {
   if (canFold) {
     await expect.poll(() => servedRequests.some(url => url.includes("paper-3d.js")), { timeout: 12000 }).toBe(true);
     await expect.poll(() => servedRequests.some(url => url.includes("paper-worker.js"))).toBe(true);
-    await expect.poll(() => page.evaluate(() => {
-      const paper = window.__WT_PAPER3D__?.getDiagnostics();
-      return paper?.snapshotReady || paper?.state === "degraded";
-    }), { timeout: 15000 }).toBe(true);
+    await waitForPaperStartup(page);
   }
   const networkRequests = observedRequests.map(url => new URL(url))
     .filter(url => url.protocol === "http:" || url.protocol === "https:");
@@ -539,7 +536,7 @@ test("makes no external runtime request", async ({ page }) => {
   }
 });
 
-async function waitForPhysicalPaper(page) {
+async function waitForPaperStartup(page) {
   // Some headless environments expose OffscreenCanvas but cannot allocate a
   // Worker WebGL context. Assert the explicit degradation in those cases.
   await expect.poll(() => page.evaluate(() => {
@@ -551,8 +548,13 @@ async function waitForPhysicalPaper(page) {
     expect(paper.error).toMatch(/Worker WebGL2 unavailable|Worker or OffscreenCanvas unavailable/);
     await expect(page.locator("#wt-paper-resident")).toHaveCount(0);
     await expect(page.locator(".overview")).toHaveCSS("opacity", "1");
-    test.skip(true, paper.error);
   }
+  return paper;
+}
+
+async function waitForPhysicalPaper(page) {
+  const paper = await waitForPaperStartup(page);
+  if (paper.state === "degraded") test.skip(true, paper.error);
   return paper;
 }
 
@@ -921,28 +923,44 @@ test("printed Newsprint sleeps at rest and falls back when WebGL is unavailable"
   await expect(page.locator("#hero-value")).toHaveText(snapshot.periods["7d"].totals.total.display);
 });
 
-test("Newsprint keeps controls usable while worker startup is blocked and without Worker", async ({ page }) => {
+test("Newsprint keeps controls usable while worker startup is blocked and without Worker", async ({ page, browserName }) => {
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await page.setViewportSize({ width: 1440, height: 900 });
+  let intercepted = false;
   let allowStartup;
   const blocked = new Promise(resolve => { allowStartup = resolve; });
   await page.route("**/paper-worker.js?*", async route => {
+    intercepted = true;
     await blocked;
     await route.continue();
   });
   try {
     await page.goto(baseURL + "?palette=newsprint");
+    await expect.poll(() => intercepted).toBe(true);
     await expect(page.locator(".overview")).toHaveCSS("opacity", "1");
     await page.getByRole("tab", { name: "7d", exact: true }).click();
     await expect(page.locator("#hero-value")).toHaveText(snapshot.periods["7d"].totals.total.display);
     await page.getByRole("tab", { name: "7d", exact: true }).press("ArrowRight");
     await expect(page.getByRole("tab", { name: "30d", exact: true })).toBeFocused();
     await expect(page.locator("#hero-value")).toHaveText(snapshot.periods["30d"].totals.total.display);
+    // macOS WebKit 2203 can crash in the overlay scrollbar hide timer
+    // after reload. Suppress its painting only on this document. Keep
+    // the native wheel event and verify scrolling through worker startup.
+    if (browserName === "webkit" && process.platform === "darwin") {
+      await page.evaluate(() => { document.documentElement.style.scrollbarWidth = "none"; });
+      await expect(page.locator("html")).toHaveCSS("scrollbar-width", "none");
+    }
     await page.mouse.wheel(0, 400);
     await expect.poll(() => page.evaluate(() => scrollY)).toBeGreaterThan(0);
   } finally {
     allowStartup();
   }
+  // Verify recovery on the same document before testing a new one without
+  // Worker. The scroll and range choice must survive a late first frame.
+  await waitForPaperStartup(page);
+  await expect(page.locator("#hero-value")).toHaveText(snapshot.periods["30d"].totals.total.display);
+  expect(await page.evaluate(() => scrollY)).toBeGreaterThan(0);
+
   await page.addInitScript(() => { window.Worker = undefined; });
   await page.reload();
   await expect.poll(() => page.evaluate(() => window.__WT_PAPER3D__?.getDiagnostics().state)).toBe("degraded");
@@ -1546,4 +1564,132 @@ test("revisiting a report reuses its exact ink and stock within bounded caches",
   const restyled = await waitForPhysicalPaper(page);
   expect(restyled.inkReused).toBe(false);
   expect(restyled.reusedCaptureRegions).toBe(0);
+});
+
+test("the trend leaves unknown dates in place and restores coverage after hover", async ({ page }) => {
+  const series = snapshot.activity.series.find(item => item.dimension === "all" && (item.metric || "tokens") === "tokens");
+  const last = snapshot.activity.dates.indexOf(snapshot.activity.to);
+  series.states.fill("active");
+  series.values.fill(1);
+  series.states[last - 3] = "unknown";
+  series.values[last - 3] = 0;
+  await page.goto(baseURL + "?range=7d");
+  const trend = page.locator("#trend");
+  const label = page.locator("#trend-value");
+  await expect(label).toHaveText("Partial");
+  const path = await trend.locator(".line").getAttribute("d");
+  expect(path.match(/M/g)).toHaveLength(2);
+  const box = await trend.boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await expect(label).toContainText("Unknown");
+  await page.mouse.move(box.x + box.width - 2, box.y + box.height / 2);
+  await expect(label).toContainText("1 tokens");
+  await page.mouse.move(0, 0);
+  await expect(label).toHaveText("Partial");
+
+  series.states.fill("unknown");
+  series.values.fill(0);
+  await page.reload();
+  await expect(label).toHaveText("—");
+  await expect(trend.locator("svg")).toHaveCount(0);
+});
+
+test("changing palette cancels a draft and keeps completed jobs tied to the approved palette", async ({ page }) => {
+  await page.addInitScript(() => {
+    window.__WT_LIVE_ORIGIN = "https://wheretoken.plainlist.space";
+    window.__WT_LIVE_OWNER = "owner";
+    sessionStorage.setItem("wt-profile-session", JSON.stringify({ token: "fixture", csrf: "fixture", login: "owner" }));
+  });
+  let release;
+  const hold = new Promise(resolve => { release = resolve; });
+  const calls = [];
+  await page.route("https://wheretoken.plainlist.space/**", async route => {
+    if (!route.request().url().endsWith("/publish")) return route.fulfill({ status: 404, body: "{}" });
+    calls.push(route.request().postDataJSON());
+    await hold;
+    await route.fulfill({ json: { phase: "published", id: "fixture", palette: "magenta" } });
+  });
+  try {
+    await page.goto(baseURL + "?palette=cobalt");
+    const open = page.locator("#apply-github");
+    await open.click();
+    await expect(page.locator("#publish-summary")).toContainText("Cobalt");
+    await page.getByRole("tab", { name: "Magenta" }).click();
+    await expect(page.locator("#publish-dialog")).toBeHidden();
+    expect(calls).toHaveLength(0);
+    await open.click();
+    await page.locator("#publish-confirm").click();
+    await expect.poll(() => calls.length).toBe(1);
+    await page.getByRole("tab", { name: "Cobalt" }).click();
+    release();
+    expect(calls).toEqual([{ palette: "magenta", confirm: true }]);
+    await expect(page.locator("#publish-progress")).toHaveText("Published");
+    await expect(page.locator("#palette-mode")).toHaveText("Previewing");
+    await page.getByRole("tab", { name: "Magenta" }).click();
+    await expect(page.locator("#palette-mode")).toHaveText("Published · Magenta");
+  } finally {
+    release();
+  }
+});
+
+test("Cobalt does not request the renderer before the owner palette arrives", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  let release;
+  const hold = new Promise(resolve => { release = resolve; });
+  await page.route("**/presentation.json", async route => {
+    await hold;
+    await route.fulfill({ json: { schema_version: 1, public_palette: "cobalt" } });
+  });
+  try {
+    await page.goto(baseURL, { waitUntil: "domcontentloaded" });
+    await expect(page.locator('script[src*="paper-3d.js"]')).toHaveCount(0);
+    release();
+    await expect(page.locator("html")).toHaveAttribute("data-activity-palette", "cobalt");
+    await expect(page.locator('script[src*="paper-3d.js"]')).toHaveCount(0);
+  } finally {
+    release();
+  }
+});
+
+test("the embedded dashboard retires stale preflights and surfaces failures before confirmation", async ({ page }) => {
+  const dist = path.join(repo, "internal", "webembed", "dist");
+  const preflights = [];
+  let release;
+  const hold = new Promise(resolve => { release = resolve; });
+  await page.route("**/*", async route => {
+    const { pathname, searchParams } = new URL(route.request().url());
+    if (pathname === "/themes") return route.fulfill({ path: path.join(dist, "index.html") });
+    if (/^\/assets\/[\w.-]+$/.test(pathname)) return route.fulfill({ path: path.join(dist, pathname) });
+    if (pathname === "/api/public-profile") return route.fulfill({ json: { public_palette: "cobalt", status: "unconfigured" } });
+    if (pathname === "/api/public-profile/publish" && route.request().method() === "GET") {
+      const palette = searchParams.get("palette");
+      preflights.push(palette);
+      if (palette === "cobalt") await hold;
+      if (palette === "newsprint") return route.fulfill({ status: 500 });
+      return route.fulfill({ json: { ready: true, palette, preflight_id: palette, csrf: "fixture" } });
+    }
+    return route.abort();
+  });
+  try {
+    await page.goto("http://dashboard.invalid/themes");
+    const publish = page.getByRole("button", { name: "Publish to my GitHub profile", exact: true });
+    await expect(page.getByRole("radio", { name: "Cobalt" })).toHaveAttribute("aria-checked", "true");
+    await publish.click();
+    await expect.poll(() => preflights).toEqual(["cobalt"]);
+    await page.getByRole("radio", { name: "Magenta" }).click();
+    await publish.click();
+    const details = page.locator(".public-preflight");
+    await expect(details).toContainText("Selected magenta");
+    const old = page.waitForResponse("**/publish?palette=cobalt");
+    release();
+    await (await old).finished();
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await expect(details).toContainText("Selected magenta");
+    await page.getByRole("radio", { name: "Newsprint" }).click();
+    await publish.click();
+    await expect(page.getByRole("alert")).toContainText("Preflight failed");
+    await expect(details).toHaveCount(0);
+  } finally {
+    release();
+  }
 });

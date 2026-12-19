@@ -59,6 +59,24 @@ func TestBoundCursorRetainedReportIsExplicitAndIdempotent(t *testing.T) {
 	if err = lg.SetMeta(cursor.HistoryDecisionMeta, cursor.HistoryConfirmed); err != nil {
 		t.Fatal(err)
 	}
+	if err = lg.SetMeta(cursor.HistoryDecisionSubjectMeta, "other"); err != nil {
+		t.Fatal(err)
+	}
+	if err = lg.Close(); err != nil {
+		t.Fatal(err)
+	}
+	res = createResult()
+	restoreBoundCursorHistoryForReport(home, &res)
+	if len(res.Events) > 0 {
+		t.Error("previous account leaked into report")
+	}
+	lg, err = ledger.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = lg.SetMeta(cursor.HistoryDecisionSubjectMeta, "auth0|user_test"); err != nil {
+		t.Fatal(err)
+	}
 	if err = lg.Close(); err != nil {
 		t.Fatal(err)
 	}

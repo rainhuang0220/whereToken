@@ -151,3 +151,52 @@ func TestPricingUsageReadsSameCacheAsReport(t *testing.T) {
 		t.Fatalf("pricing bypassed report cache: %+v", got)
 	}
 }
+
+func TestCachedReportRejectsPendingOrStaleCodex(t *testing.T) {
+	for _, mode := range []string{"legacy", "pending", "durable", "settled"} {
+		t.Run(mode, func(t *testing.T) {
+			home := testhome.New(t.TempDir())
+			app, _, _ := testApp(nil)
+			app.Scan = nil
+			app.Home = home
+			if err := publicprofile.SaveRefreshSwitch(publicprofile.RefreshConfigPath(home), true); err != nil {
+				t.Fatal(err)
+			}
+			st, err := index.Open(index.PathFor(home))
+			if err != nil {
+				t.Fatal(err)
+			}
+			source := filepath.Join(t.TempDir(), "rollout-test.jsonl")
+			if err := os.WriteFile(source, []byte("fixture"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			e := event.UsageEvent{Source: "codex", SessionID: "session", RequestID: "a", Timestamp: time.Unix(1, 0), Miss: 20, Codex: &event.CodexProof{Format: event.CodexFormat, Unresolved: mode == "pending"}}
+			if mode == "legacy" {
+				e.Codex.Format = 0
+			}
+			_, _, _, err = st.LoadOrReplay("codex", source, func(*os.File) ([]event.UsageEvent, []event.TurnEvent, int64, error) {
+				return []event.UsageEvent{e}, nil, 0, nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			st.Close()
+			path, err := ledger.PathFor(home)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lg, err := ledger.Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.Codex.Unresolved = mode == "durable"
+			if err := lg.Import([]event.UsageEvent{e}, 0); err != nil {
+				t.Fatal(err)
+			}
+			lg.Close()
+			if _, ok := app.cachedReport(home); ok != (mode == "settled") {
+				t.Fatal("unexpected cached result", ok)
+			}
+		})
+	}
+}

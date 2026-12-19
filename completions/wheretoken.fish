@@ -1,8 +1,9 @@
 complete -c wheretoken -f
-complete -c wheretoken -n "__fish_use_subcommand" -a "serve scan collect sources doctor rebuild update uninstall community pricing login logout sync completion card profile cursor help version"
+complete -c wheretoken -n "__fish_use_subcommand" -a "serve scan collect sources doctor rebuild update uninstall community pricing login logout sync corrections completion card profile cursor help version"
 complete -c wheretoken -l help -s h
 complete -c wheretoken -l version -s V
 complete -c wheretoken -l json
+complete -c wheretoken -l explain
 complete -c wheretoken -n "not __fish_seen_subcommand_from scan serve sources doctor pricing completion card" -l today
 complete -c wheretoken -n "not __fish_seen_subcommand_from scan serve sources doctor pricing completion card" -l since -r -a "7d 30d"
 complete -c wheretoken -n "not __fish_seen_subcommand_from scan serve sources doctor pricing completion card" -l from -r
@@ -12,6 +13,11 @@ complete -c wheretoken -l no-color
 complete -c wheretoken -l quiet -s q
 complete -c wheretoken -l offline
 complete -c wheretoken -n "__fish_seen_subcommand_from login" -l no-sync
+complete -c wheretoken -n "__fish_seen_subcommand_from corrections" -a undo
+complete -c wheretoken -n "__fish_seen_subcommand_from sync" -a reconcile
+complete -c wheretoken -n "__fish_seen_subcommand_from reconcile" -l dry-run
+complete -c wheretoken -n "__fish_seen_subcommand_from reconcile" -l apply -r
+complete -c wheretoken -n "__fish_seen_subcommand_from reconcile" -l undo -r
 complete -c wheretoken -n "not __fish_seen_subcommand_from scan serve sources doctor pricing completion card" -l tool -r -a "claude kimi grok minimax openclaw opencode codex cursor trae gemini qoder qwen cline roo kilo zcode"
 complete -c wheretoken -n "not __fish_seen_subcommand_from scan serve sources doctor completion card" -l vendor -r -a "anthropic moonshot openai minimax google deepseek doubao zhipu alibaba xai unknown"
 complete -c wheretoken -n "not __fish_seen_subcommand_from scan serve sources doctor completion card" -l model -r

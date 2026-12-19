@@ -410,6 +410,7 @@ func TestProfileRefreshHTTPClientTimesOut(t *testing.T) {
 		credstore.KeyDeviceToken: "wtd_1.tok",
 		credstore.KeyLogin:       "rainhuang0220",
 	}}
+	app.Creds.(*memCreds).m[credstore.KeyService] = serviceID("http://" + ln.Addr().String())
 	app.LookupEnv = func(k string) string {
 		if k == "WHERETOKEN_HOSTED_URL" {
 			return "http://" + ln.Addr().String()

@@ -482,3 +482,35 @@ func writeKimiHome(t *testing.T) string {
 	}
 	return dir
 }
+
+// Start a successor as the first request sends its response. Returning from
+// the first handler must not clear the new owner's reservation.
+type handoffWriter struct {
+	*httptest.ResponseRecorder
+	s       *server
+	started bool
+}
+
+func (w *handoffWriter) Write(p []byte) (int, error) {
+	w.started = w.s.beginScan()
+	return w.ResponseRecorder.Write(p)
+}
+func TestScanResponseHandoff(t *testing.T) {
+	t.Setenv("WHERETOKEN_EXTRA_ROOTS", "")
+	s := &server{home: testhome.New(t.TempDir()), offline: true}
+	w := &handoffWriter{ResponseRecorder: httptest.NewRecorder(), s: s}
+	req := httptest.NewRequest("POST", "http://localhost/api/scan", nil)
+	req.Header.Set("Origin", "http://localhost")
+	s.postScan(w, req)
+	if w.Code != 200 || !w.started || s.beginScan() {
+		t.Fatalf("response=%d successor started=%t, reservation lost", w.Code, w.started)
+	}
+}
+func TestOfflineDashboardCannotPublish(t *testing.T) {
+	s := &server{home: testhome.New(t.TempDir()), offline: true, publisher: &fakePublisher{}}
+	w := httptest.NewRecorder()
+	s.routes().ServeHTTP(w, httptest.NewRequest("GET", "http://localhost/api/public-profile/publish", nil))
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("publish preflight HTTP %d", w.Code)
+	}
+}

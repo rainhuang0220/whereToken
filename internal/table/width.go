@@ -21,17 +21,9 @@ func stripANSI(s string) string {
 	var b strings.Builder
 	b.Grow(len(s))
 	for i := 0; i < len(s); {
-		if s[i] == 0x1b && i+1 < len(s) && s[i+1] == '[' {
-			j := i + 2
-			for j < len(s) {
-				c := s[j]
-				j++
-				if c >= '@' && c <= '~' {
-					break
-				}
-			}
-			i = j
-			continue
+		i = skipANSI(s, i)
+		if i == len(s) {
+			break
 		}
 		r, size := utf8.DecodeRuneInString(s[i:])
 		b.WriteRune(r)
@@ -39,6 +31,83 @@ func stripANSI(s string) string {
 	}
 	return b.String()
 }
+
+// skipANSI skips complete CSI sequences, the controls used by this package.
+// A truncated CSI consumes the remaining bytes, as it does in DisplayWidth.
+func skipANSI(s string, i int) int {
+	for strings.HasPrefix(s[i:], "\x1b[") {
+		i = csiEnd(s, i)
+	}
+	return i
+}
+
+func csiEnd(s string, i int) int {
+	i += 2
+	for i < len(s) {
+		c := s[i]
+		i++
+		if c >= '@' && c <= '~' {
+			break
+		}
+	}
+	return i
+}
+
+func isReset(sequence string) bool { return sequence == "\x1b[0m" || sequence == "\x1b[m" }
+
+func needsReset(s string) bool {
+	for {
+		j := strings.LastIndex(s, "\x1b[")
+		if j < 0 {
+			return false
+		}
+		sequence := s[j:csiEnd(s, j)]
+		if strings.HasSuffix(sequence, "m") {
+			return !isReset(sequence)
+		}
+		s = s[:j]
+	}
+}
+
+// nextCluster keeps combining marks, emoji modifiers, flags and joined
+// emoji together. Cell counts still follow runeWidth, as in DisplayWidth.
+// A leading style belongs to its next visible character.
+func nextCluster(s string, i int) (first rune, end, width int) {
+	i = skipANSI(s, i)
+	if i == len(s) {
+		return 0, i, 0
+	}
+	first, size := utf8.DecodeRuneInString(s[i:])
+	end, width = i+size, runeWidth(first)
+	const joiner = '\u200d'
+	prev := first
+	for end < len(s) {
+		j := skipANSI(s, end)
+		if j == len(s) {
+			return first, j, width
+		}
+		r, size := utf8.DecodeRuneInString(s[j:])
+		flag := isRegionalIndicator(first) && isRegionalIndicator(r) && end == i+utf8.RuneLen(first)
+		modifier := r >= 0x1f3fb && r <= 0x1f3ff || r >= 0xe0020 && r <= 0xe007f
+		if r != joiner && prev != joiner && !flag && !modifier && !unicode.IsMark(r) {
+			// Keep a closing style on the same line as its last character.
+			for end < j {
+				after := csiEnd(s, end)
+				if !isReset(s[end:after]) {
+					break
+				}
+				end = after
+			}
+			break
+		}
+		width += runeWidth(r)
+		end = j + size
+		prev = r
+	}
+	return first, end, width
+}
+
+func isRegionalIndicator(r rune) bool { return r >= 0x1f1e6 && r <= 0x1f1ff }
 
 func PadRight(s string, width int) string {
 	pad := width - DisplayWidth(s)
@@ -71,32 +140,25 @@ func TruncateEllipsis(s string, width int, ell string) string {
 	if width <= ew {
 		return truncateRunes(ell, width)
 	}
-	limit := width - ew
-	n := 0
-	var b []rune
-	for _, r := range s {
-		w := runeWidth(r)
-		if n+w > limit {
-			break
-		}
-		b = append(b, r)
-		n += w
-	}
-	return string(b) + ell
+	return truncateRunes(s, width-ew) + ell
 }
 
 func truncateRunes(s string, width int) string {
-	n := 0
-	var b []rune
-	for _, r := range s {
-		w := runeWidth(r)
-		if n+w > width {
-			break
+	for i := 0; i < len(s); {
+		_, end, w := nextCluster(s, i)
+		if w > width {
+			prefix := s[:i]
+			// The omitted suffix may contain the closing SGR. Reset before the
+			// ellipsis and padding so styles cannot escape into the next column.
+			if needsReset(prefix) {
+				return prefix + "\x1b[0m"
+			}
+			return prefix
 		}
-		b = append(b, r)
-		n += w
+		width -= w
+		i = end
 	}
-	return string(b)
+	return s
 }
 
 func PadLeft(s string, width int) string {
@@ -139,8 +201,12 @@ func splitDisplay(s string, width int) (string, string) {
 	lastSpace := 0
 	lastPunct := 0
 	var prev rune
-	for i, r := range s {
-		w := runeWidth(r)
+	wordStart := 0
+	for i := 0; i < len(s); {
+		r, end, w := nextCluster(s, i)
+		if isASCIIWord(r) && !isASCIIWord(prev) {
+			wordStart = i
+		}
 		if n+w > width {
 			if lastPunct > 0 {
 				return strings.TrimRight(s[:lastPunct], " "), strings.TrimLeft(s[lastPunct:], " ")
@@ -148,34 +214,25 @@ func splitDisplay(s string, width int) (string, string) {
 			if lastSpace > 0 {
 				return strings.TrimRight(s[:lastSpace], " "), strings.TrimLeft(s[lastSpace:], " ")
 			}
-			if i > 0 && isASCIIWord(r) {
-				j := i
-				for j > 0 {
-					prevR, size := utf8.DecodeLastRuneInString(s[:j])
-					if !isASCIIWord(prevR) {
-						break
-					}
-					j -= size
-				}
-				if j > 0 {
-					return s[:j], s[j:]
-				}
+			if isASCIIWord(r) && wordStart > 0 {
+				return s[:wordStart], s[wordStart:]
 			}
 			if i == 0 {
-				i = utf8.RuneLen(r)
+				i = end
 			}
 			return s[:i], s[i:]
 		}
 		n += w
 		if r == ' ' {
-			nxt, _ := utf8.DecodeRuneInString(s[i+1:])
+			nxt, _ := utf8.DecodeRuneInString(s[skipANSI(s, end):])
 			if prev != '·' && nxt != '·' && !isWide(nxt) {
 				lastSpace = i
 			}
 		} else if r == '，' || r == '。' || r == '、' {
-			lastPunct = i + len(string(r))
+			lastPunct = end
 		}
 		prev = r
+		i = end
 	}
 	return s, ""
 }

@@ -300,17 +300,13 @@ func publicSource(id string) (string, string) {
 }
 
 func agentFrom(id, label string, part, all int64, rest bool) Agent {
-	ratio := 0.0
-	if all > 0 {
-		ratio = float64(part) / float64(all)
-	}
 	return Agent{
 		ID:            id,
 		Label:         label,
 		TokensRaw:     part,
 		TokensDisplay: FormatCompact(part),
 		ShareText:     metric.FormatShare(part, all),
-		ShareRatio:    ratio,
+		ShareRatio:    partRatio(part, all),
 		Rest:          rest,
 	}
 }

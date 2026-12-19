@@ -99,7 +99,7 @@ func (a *App) runProfilePublish(flags Flags, home adapter.Home) int {
 		}
 		return ExitFail
 	}
-	job, err := pub.Approve(contextBackground(), palette, func(job publicprofile.Job) {
+	job, err := pub.Approve(contextBackground(), pf, func(job publicprofile.Job) {
 		fmt.Fprintf(a.Stdout, "phase=%s %s\n", job.Phase, job.PhaseLabel)
 	})
 	writeJob(a.Stdout, job)
@@ -250,6 +250,9 @@ func (a *App) resolvePresentation(flags Flags, home adapter.Home) publicprofile.
 
 func (a *App) runProfileBuild(flags Flags, home adapter.Home) int {
 	res := a.doScan(home, flags.Quiet, flags.Offline, false)
+	if res.Failure != "" {
+		return a.scanFailure(res)
+	}
 	snap, err := publicprofile.Build(publicprofile.Input{
 		Events:        res.Events,
 		Turns:         res.Turns,

@@ -72,15 +72,15 @@ type Breakdown struct {
 
 type fact struct {
 	// Used on insertion only. Existing facts advance via versioned revisions.
-	inclusiveCodex                     bool
-	grokCalls                          int64
-	ID, Source, SessionID, RequestKey  string
-	Model, Vendor, Quality, Derivation string
-	TS                                 int64
-	Miss, CacheRead, CacheCreate       int64
-	Output, Reasoning                  int64
-	Skip                               bool
-	Hash                               string
+	inclusiveCodex, mixedCodex, pendingCodex bool
+	grokCalls                                int64
+	ID, Source, SessionID, RequestKey        string
+	Model, Vendor, Quality, Derivation       string
+	TS                                       int64
+	Miss, CacheRead, CacheCreate             int64
+	Output, Reasoning                        int64
+	Skip                                     bool
+	Hash                                     string
 }
 
 // Ledger is one SQLite file. The scan cache is a different file.
@@ -253,6 +253,15 @@ AND ((OLD.parser_version=2 AND OLD.ts=NEW.ts AND OLD.model=NEW.model
      AND ((prev_parser_version=1 AND prev_output=NEW.output+NEW.reasoning)
        OR (prev_parser_version=2 AND NEW.output=prev_output+prev_reasoning))))))
 BEGIN SELECT RAISE(IGNORE); END;
+-- Protect versioned mixed-counter corrections against stale max-upserts
+-- from cache replay or an older binary. A revert changes the version.
+CREATE TRIGGER IF NOT EXISTS codex_mixed_v4_guard BEFORE UPDATE ON facts
+WHEN OLD.source='codex' AND OLD.parser_version=4 AND NEW.parser_version=4
+BEGIN SELECT RAISE(IGNORE); END;
+CREATE TABLE IF NOT EXISTS codex_mixed_pending(session_id TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS codex_revision_evidence(
+  revision_id INTEGER PRIMARY KEY, proof BLOB NOT NULL, checksum TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS api_observations (
   source TEXT NOT NULL,
   payload_hash TEXT NOT NULL,
@@ -351,6 +360,9 @@ func (l *Ledger) Import(events []event.UsageEvent, gaps int) error {
 		return err
 	}
 	if _, err := tx.Exec(`INSERT OR REPLACE INTO meta(key,value) VALUES('import_unkeyed',?)`, fmt.Sprintf("%d", unkeyed)); err != nil {
+		return err
+	}
+	if err := migrateCodexIndex(tx, events); err != nil {
 		return err
 	}
 	if l.beforeImportCommit != nil {
@@ -455,7 +467,7 @@ func (l *Ledger) NoteComplete(events []event.UsageEvent) error {
 	present := map[string]struct{}{}
 	sessions := map[sess]struct{}{}
 	for _, e := range events {
-		if e.Derivation == event.DeriveProviderAPI || e.SkipRequest || e.Source == "" || e.SessionID == "" {
+		if e.Derivation == event.DeriveProviderAPI || e.SkipRequest && !codexReplay(e) || e.Source == "" || e.SessionID == "" {
 			continue
 		}
 		sessions[sess{e.Source, e.SessionID}] = struct{}{}
@@ -568,7 +580,7 @@ func (l *Ledger) Unseen(emitted []event.UsageEvent) ([]event.UsageEvent, error) 
 			return nil, err
 		}
 		f.Skip = skip != 0
-		if _, ok := omitted[f.ID]; ok {
+		if _, ok := omitted[f.ID]; ok || f.Derivation == event.CodexReplay {
 			continue
 		}
 		if _, ok := api[f.Source]; ok {
@@ -589,6 +601,10 @@ func (l *Ledger) Correct(e event.UsageEvent, reason string, parserVersion int) (
 	reason, err := cleanReason(reason)
 	if err != nil {
 		return false, err
+	}
+	// Only the proof-checked mixed parser can create an actionable record.
+	if reason == mixedReason || reason == inheritedReason || reason == inclusiveReason {
+		return false, ErrCorrectionRejected
 	}
 	id, ok := Key(e)
 	if !ok {
@@ -647,6 +663,12 @@ func (l *Ledger) Revert(factID, reason string) (bool, error) {
 		return false, err
 	}
 	defer tx.Rollback()
+	return revertTx(tx, factID, reason)
+}
+
+// revertTx commits the compensating revision and permit together. The
+// caller owns rollback when the precondition fails or the write is rejected.
+func revertTx(tx *sql.Tx, factID, reason string) (bool, error) {
 	cur, ver, ok, err := loadFact(tx, factID)
 	if err != nil || !ok {
 		if err == nil {
@@ -721,7 +743,7 @@ func (l *Ledger) Status() (Status, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	var st Status
-	err := l.db.QueryRow(`SELECT COUNT(*), COALESCE(SUM(miss+cache_read+cache_create+output),0) FROM facts WHERE id NOT IN (SELECT id FROM omissions)`).Scan(&st.Facts, &st.Tokens)
+	err := l.db.QueryRow(`SELECT COUNT(*), COALESCE(SUM(miss+cache_read+cache_create+output),0) FROM facts WHERE derivation<>? AND id NOT IN (SELECT id FROM omissions)`, event.CodexReplay).Scan(&st.Facts, &st.Tokens)
 	if err != nil {
 		return Status{}, err
 	}
@@ -738,7 +760,7 @@ func (l *Ledger) Status() (Status, error) {
 func (l *Ledger) Breakdown() (Breakdown, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	rows, err := l.db.Query(`SELECT source, ts, miss, cache_read, cache_create, output FROM facts WHERE id NOT IN (SELECT id FROM omissions)`)
+	rows, err := l.db.Query(`SELECT source, ts, miss, cache_read, cache_create, output FROM facts WHERE derivation<>? AND id NOT IN (SELECT id FROM omissions)`, event.CodexReplay)
 	if err != nil {
 		return Breakdown{}, err
 	}
@@ -839,7 +861,7 @@ func reduce(events []event.UsageEvent) (map[string]fact, int) {
 	out := map[string]fact{}
 	unkeyed := 0
 	for _, e := range events {
-		if e.Miss == 0 && e.CacheRead == 0 && e.CacheCreate == 0 && e.Output == 0 && e.Reasoning == 0 {
+		if e.Miss == 0 && e.CacheRead == 0 && e.CacheCreate == 0 && e.Output == 0 && e.Reasoning == 0 && !codexReplay(e) {
 			continue
 		}
 		id, ok := Key(e)
@@ -861,13 +883,15 @@ func factFrom(e event.UsageEvent, id string) fact {
 	f := fact{
 		ID: id, Source: source, SessionID: session, RequestKey: req,
 		grokCalls:      e.GrokCalls,
+		pendingCodex:   source == "codex" && e.Codex != nil && e.Codex.Unresolved,
+		mixedCodex:     source == "codex" && e.Codex != nil && e.Codex.Mixed > 0,
 		inclusiveCodex: source == "codex" && e.Codex != nil && e.Codex.Inclusive && e.Output == e.Codex.Delta.OutputTokens,
 		Model:          e.Model, Vendor: e.Vendor,
 		TS:   e.Timestamp.UnixNano(),
 		Miss: e.Miss, CacheRead: e.CacheRead, CacheCreate: e.CacheCreate,
 		Output: e.Output, Reasoning: e.Reasoning,
 		Quality: string(e.Quality), Derivation: e.Derivation,
-		Skip: e.SkipRequest,
+		Skip: e.SkipRequest && !codexReplay(e),
 	}
 	f.Hash = hashFact(f)
 	return f
@@ -949,8 +973,15 @@ func upsertFact(tx *sql.Tx, f fact, origin string) error {
 			return err
 		}
 	}
+	if f.pendingCodex {
+		if err := holdCodex(tx, f.SessionID); err != nil {
+			return err
+		}
+	}
 	version := ParserVersion
-	if f.inclusiveCodex {
+	if f.mixedCodex {
+		version = event.CodexFormat
+	} else if f.inclusiveCodex {
 		version = 2
 	}
 	res, err := tx.Exec(`INSERT OR IGNORE INTO facts(
@@ -975,7 +1006,13 @@ func upsertFact(tx *sql.Tx, f fact, origin string) error {
 	if err != nil || !ok {
 		return err
 	}
-	if cur.Derivation == grokReplay || !superset(f, cur) {
+	// The index may commit and the process may stop before ReconcileCodex.
+	// Leave the previous amount in place and retain the warning even if
+	// both the rollout and the checkpoint disappear in that interval.
+	if f.mixedCodex && cur.Hash != f.Hash {
+		return holdCodex(tx, f.SessionID)
+	}
+	if f.mixedCodex || cur.Source == "codex" && ver == event.CodexFormat || cur.Derivation == grokReplay || !superset(f, cur) {
 		return nil
 	}
 	merged := maxFact(cur, f)
@@ -1009,13 +1046,13 @@ func loadFact(tx *sql.Tx, id string) (fact, int, bool, error) {
 }
 
 func writeFact(tx *sql.Tx, f fact, parserVersion int) error {
-	_, err := tx.Exec(`UPDATE facts SET model=?, vendor=?, ts=?, miss=?, cache_read=?, cache_create=?, output=?, reasoning=?, quality=?, derivation=?, parser_version=?, payload_hash=? WHERE id=?`,
+	result, err := tx.Exec(`UPDATE facts SET model=?, vendor=?, ts=?, miss=?, cache_read=?, cache_create=?, output=?, reasoning=?, quality=?, derivation=?, parser_version=?, payload_hash=? WHERE id=?`,
 		f.Model, f.Vendor, f.TS, f.Miss, f.CacheRead, f.CacheCreate, f.Output, f.Reasoning, f.Quality, f.Derivation, parserVersion, f.Hash, f.ID)
-	return err
+	return checkRevisionWrite(result, err)
 }
 
 func insertRevision(tx *sql.Tx, prev, next fact, prevVer, nextVer int, reason string) error {
-	_, err := tx.Exec(`INSERT INTO revisions(
+	result, err := tx.Exec(`INSERT INTO revisions(
 		fact_id, reason, prev_parser_version, next_parser_version, prev_hash, next_hash,
 		prev_model, next_model, prev_vendor, next_vendor, prev_ts, next_ts,
 		prev_miss, prev_cache_read, prev_cache_create, prev_output, prev_reasoning,
@@ -1028,7 +1065,23 @@ func insertRevision(tx *sql.Tx, prev, next fact, prevVer, nextVer int, reason st
 		next.Miss, next.CacheRead, next.CacheCreate, next.Output, next.Reasoning,
 		prev.Quality, next.Quality, prev.Derivation, next.Derivation,
 		time.Now().UTC().Format(time.RFC3339Nano))
-	return err
+	return checkRevisionWrite(result, err)
+}
+
+// SQLite RAISE(IGNORE) can suppress a write without an SQL error. Never
+// commit a revision, replacement and permit unless all writes took effect.
+func checkRevisionWrite(result sql.Result, err error) error {
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return ErrCorrectionRejected
+	}
+	return nil
 }
 
 func factTokens(f fact) int64 {

@@ -1,3 +1,4 @@
+import { dashboardMode } from '../mode'
 import { t, type Lang } from '../i18n'
 
 export const PUBLIC_PALETTES = ['cobalt', 'magenta', 'newsprint'] as const
@@ -165,14 +166,19 @@ export function publishRunning(phase: string | undefined): boolean {
   return phase === 'updating_bundle' || phase === 'pushing_product' || phase === 'waiting_pages' || phase === 'live_verified' || phase === 'updating_readme'
 }
 
+function localRequest(url: string, options: RequestInit): Promise<Response> {
+  if (dashboardMode() !== 'local') throw new Error('Local profile actions are unavailable')
+  return fetch(url, options)
+}
+
 export async function loadPreflight(palette: PublicPaletteId): Promise<PublishPreflight> {
-  const res = await fetch('/api/public-profile/publish?palette=' + encodeURIComponent(palette), { cache: 'no-store' })
+  const res = await localRequest('/api/public-profile/publish?palette=' + encodeURIComponent(palette), { cache: 'no-store' })
   if (!res.ok) throw new Error('could not prepare publish')
   return res.json() as Promise<PublishPreflight>
 }
 
 export async function postPublish(preflight: PublishPreflight, action: 'approve' | 'retry_readme'): Promise<PublishJob> {
-  const res = await fetch('/api/public-profile/publish', {
+  const res = await localRequest('/api/public-profile/publish', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -190,7 +196,7 @@ export async function postPublish(preflight: PublishPreflight, action: 'approve'
 }
 
 export async function loadPublishJob(): Promise<PublishJob | null> {
-  const res = await fetch('/api/public-profile/publish/job', { cache: 'no-store' })
+  const res = await localRequest('/api/public-profile/publish/job', { cache: 'no-store' })
   if (res.status === 404) return null
   if (!res.ok) throw new Error('could not read publish job')
   return res.json() as Promise<PublishJob>
@@ -261,20 +267,20 @@ function oklchHex(l: number, c: number, h: number): string {
   return '#' + rgb.map(channel).join('')
 }
 
-export async function loadPublication(hosted: boolean): Promise<PublicationView> {
-  if (hosted) {
+export async function loadPublication(): Promise<PublicationView> {
+  if (dashboardMode() !== 'local') {
     return {
       ...emptyPublication(),
       status: 'hosted',
     }
   }
-  const res = await fetch('/api/public-profile', { cache: 'no-store' })
+  const res = await localRequest('/api/public-profile', { cache: 'no-store' })
   if (!res.ok) throw new Error('could not read public profile appearance')
   return normalizePublication(await res.json())
 }
 
 export async function applyPublication(palette: PublicPaletteId): Promise<PublicationView> {
-  const res = await fetch('/api/public-profile', {
+  const res = await localRequest('/api/public-profile', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ public_palette: palette }),

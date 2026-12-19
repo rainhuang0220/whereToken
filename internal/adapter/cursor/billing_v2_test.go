@@ -339,3 +339,14 @@ func TestBillingMissingTeamIDAmbiguousNeverGuesses(t *testing.T) {
 		})
 	}
 }
+
+func TestBillingFullPageIncludesNonMeteredRows(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"data":[%s{}],"pagination":{"nextCursor":null}}`, strings.Repeat("{},", billingV2PageSize-1))
+	}))
+	defer srv.Close()
+	_, err := (Adapter{APIBase: srv.URL, HTTP: srv.Client()}).fetchBillingWindow(billingTestJWT(), billingTestSpan())
+	if err == nil || !strings.Contains(err.Error(), "billing_cursor_missing") {
+		t.Fatalf("err=%v", err)
+	}
+}

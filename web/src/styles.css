@@ -548,6 +548,7 @@ h1 {
 
 .legend {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
   gap: 4px;
@@ -585,6 +586,22 @@ h1 {
   border-radius: var(--brick-radius, 2px);
   background: var(--clay);
   border: 1px solid var(--mortar);
+}
+
+.brick[data-kind='unknown'],
+.legend i[data-kind='unknown'] {
+  background: repeating-linear-gradient(135deg, var(--clay) 0 3px, var(--ash) 3px 4px);
+}
+
+.brick[data-kind='excluded'],
+.legend i[data-kind='excluded'] {
+  background: var(--mortar);
+  border-color: transparent;
+}
+
+.wall-scope {
+  font-variant-numeric: tabular-nums;
+  line-height: 1.55;
 }
 
 .legend i[data-kind='lit'][data-level='1'] { background: var(--ember-1); }

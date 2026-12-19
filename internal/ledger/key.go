@@ -21,7 +21,7 @@ import (
 // An empty request id is not invented. The event still flows through the
 // scan; it is simply not durable.
 func Key(e event.UsageEvent) (string, bool) {
-	if e.Derivation == event.DeriveProviderAPI || e.Derivation == event.DeriveRetained || e.SkipRequest {
+	if e.Derivation == event.DeriveProviderAPI || e.Derivation == event.DeriveRetained || e.SkipRequest && !codexReplay(e) {
 		return "", false
 	}
 	if e.Source == "" || e.RequestID == "" {
@@ -68,4 +68,10 @@ func pathTail(requestID string) (string, bool) {
 		return "", false
 	}
 	return tail, true
+}
+
+// A hidden cumulative checkpoint retains its old key for CAS and revert.
+// SkipRequest is a display property on this row, not evidence of an API row.
+func codexReplay(e event.UsageEvent) bool {
+	return e.Source == "codex" && e.Derivation == event.CodexReplay
 }

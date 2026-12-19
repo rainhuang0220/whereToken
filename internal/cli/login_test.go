@@ -4,17 +4,24 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
+	"maps"
 	"net/http"
+	"net/http/httptest"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/rainhuang0220/whereToken/internal/adapter"
 	"github.com/rainhuang0220/whereToken/internal/adapter/testhome"
+	"github.com/rainhuang0220/whereToken/internal/community"
 	"github.com/rainhuang0220/whereToken/internal/credstore"
 	"github.com/rainhuang0220/whereToken/internal/event"
 	"github.com/rainhuang0220/whereToken/internal/metric"
+	"github.com/rainhuang0220/whereToken/internal/proclock"
 	"github.com/rainhuang0220/whereToken/internal/scan"
 )
 
@@ -48,6 +55,7 @@ func TestLoginStoresDeviceTokenAndDoesNotPrintSecret(t *testing.T) {
 	creds := &memCreds{m: map[string]string{}}
 	n := 0
 	app, out, errb := testApp([]string{"login"})
+	app.Home = testhome.New(t.TempDir())
 	app.Creds = creds
 	app.GOOS, app.GOARCH = "darwin", "arm64"
 	app.Version = "0.7.0"
@@ -110,6 +118,7 @@ func TestLoginNoSyncSkipsUpload(t *testing.T) {
 	creds := &memCreds{m: map[string]string{}}
 	var put bool
 	app, out, errb := testApp([]string{"login", "--no-sync"})
+	app.Home = testhome.New(t.TempDir())
 	app.Creds = creds
 	app.OpenURL = func(string) error { return nil }
 	app.Sleep = func(time.Duration) {}
@@ -156,6 +165,7 @@ func TestLoginNoSyncSkipsUpload(t *testing.T) {
 func TestLoginKeepsCredsIfInitialSyncFails(t *testing.T) {
 	creds := &memCreds{m: map[string]string{}}
 	app, _, errb := testApp([]string{"login"})
+	app.Home = testhome.New(t.TempDir())
 	app.Creds = creds
 	app.OpenURL = func(string) error { return nil }
 	app.Sleep = func(time.Duration) {}
@@ -198,8 +208,15 @@ func TestLoginKeepsCredsIfInitialSyncFails(t *testing.T) {
 func TestLogoutRequiresRemoteRevokeBeforeDeleting(t *testing.T) {
 	creds := &memCreds{m: map[string]string{credstore.KeyDeviceToken: "wtd_1.tok"}}
 	app, _, errb := testApp([]string{"logout"})
+	app.Home = testhome.New(t.TempDir())
 	app.Creds = creds
-	app.LookupEnv = func(string) string { return "https://example.test" }
+	creds.m[credstore.KeyService] = serviceID("https://example.test")
+	app.LookupEnv = func(k string) string {
+		if k == "WHERETOKEN_HOSTED_URL" {
+			return "https://example.test"
+		}
+		return ""
+	}
 	app.HTTPDo = func(req *http.Request) (*http.Response, error) {
 		return nil, io.EOF
 	}
@@ -302,5 +319,342 @@ func TestDoHTTPRefusesProductionFromATest(t *testing.T) {
 	_, err = app.doHTTP(req)
 	if err != nil && strings.Contains(err.Error(), "refusing to dial") {
 		t.Fatal("loopback was treated as production")
+	}
+}
+
+// A failed Set can partially replace a file, and an OS-backed store may
+// acknowledge an operation while reads still return the old value.
+type faultPairing struct {
+	memCreds
+	failSet, failDelete, stale, failRead string
+	mixed                                bool
+}
+
+func (s *faultPairing) Get(k string) (string, error) {
+	if s.failRead == k {
+		return "", errors.New("private-fixture")
+	}
+	return s.memCreds.Get(k)
+}
+
+func (s *faultPairing) Set(k, v string) error {
+	if s.stale == k {
+		return nil
+	}
+	if (k == credstore.KeyLogin || k == credstore.KeyDeviceID || k == credstore.KeyHMAC) && s.m[credstore.KeyDeviceToken] != "" && s.m[k] != v {
+		s.mixed = true
+	}
+	if s.failSet == k {
+		s.failSet = ""
+		s.m[k] = "partial"
+		return errors.New("private-fixture")
+	}
+	return s.memCreds.Set(k, v)
+}
+
+func (s *faultPairing) Delete(k string) error {
+	if s.failDelete == k {
+		s.failDelete = ""
+		return errors.New("private-fixture")
+	}
+	if s.stale == k {
+		return nil
+	}
+	return s.memCreds.Delete(k)
+}
+
+func priorPairing() map[string]string {
+	return map[string]string{
+		credstore.KeyLogin:       "prior",
+		credstore.KeyDeviceID:    "prior-id",
+		credstore.KeyHMAC:        base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{5}, 32)),
+		credstore.KeyDeviceToken: "prior-token",
+	}
+}
+
+func TestLoginPairingFailuresDoNotSync(t *testing.T) {
+	keys := []string{credstore.KeyLogin, credstore.KeyDeviceID, credstore.KeyHMAC, credstore.KeyDeviceToken}
+	for _, key := range keys {
+		for _, fault := range []string{"initial", "replace", "read", "stale", "missing"} {
+			t.Run(fault+"/"+key, func(t *testing.T) {
+				cs := &faultPairing{memCreds: memCreds{m: priorPairing()}}
+				approved := map[string]string{"status": "approved", "user_login": "new", "device_id": "new-id", "source_hmac_key": base64.RawURLEncoding.EncodeToString(make([]byte, 32)), "device_token": "new-token"}
+				switch fault {
+				case "initial":
+					clear(cs.m)
+					cs.failSet = key
+				case "replace":
+					cs.failSet = key
+				case "stale":
+					cs.stale = key
+				case "read":
+					cs.failRead = key
+				case "missing":
+					delete(approved, strings.ReplaceAll(key, "-", "_"))
+				}
+				before := maps.Clone(cs.m)
+				app, out, errb := testApp([]string{"login"})
+				app.Home = testhome.New(t.TempDir())
+				app.Creds = cs
+				app.Sleep = func(time.Duration) {}
+				app.OpenURL = func(string) error { return nil }
+				scanned, uploaded := false, false
+				app.Scan = func(adapter.Home) scan.Result { scanned = true; return scan.Result{} }
+				app.HTTPDo = func(req *http.Request) (*http.Response, error) {
+					switch req.URL.Path {
+					case "/api/v1/pair/start":
+						return jsonRes(200, map[string]string{"display_code": "TEST", "device_secret": "private-fixture", "verification_url": "https://example.test/pair/TEST"})
+					case "/api/v1/pair/status":
+						return jsonRes(200, approved)
+					default:
+						uploaded = true
+						return jsonRes(200, nil)
+					}
+				}
+				if app.Run() != ExitFail || scanned || uploaded || strings.Contains(out.String(), "Signed in") {
+					t.Error("pairing failure reported success or started sync")
+				}
+				if cs.mixed || !maps.Equal(cs.m, before) {
+					t.Error("mixed device contexts or failed to restore prior credentials")
+				}
+				if errb.Len() == 0 || strings.Contains(out.String()+errb.String(), "private-fixture") || strings.Contains(errb.String(), "new-token") {
+					t.Error("missing or unsafe pairing diagnostic")
+				}
+			})
+		}
+	}
+}
+
+func TestLogoutCleanupCanRetry(t *testing.T) {
+	for _, key := range []string{credstore.KeyLogin, credstore.KeyDeviceID, credstore.KeyHMAC, credstore.KeyDeviceToken} {
+		for _, fault := range []string{"error", "silent"} {
+			t.Run(fault+"/"+key, func(t *testing.T) {
+				cs := &faultPairing{memCreds: memCreds{m: priorPairing()}}
+				if fault == "error" {
+					cs.failDelete = key
+				} else {
+					cs.stale = key
+				}
+				app, out, errb := testApp([]string{"logout"})
+				app.Creds = cs
+				app.Home = testhome.New(t.TempDir())
+				revoked := false
+				app.HTTPDo = func(req *http.Request) (*http.Response, error) {
+					if req.URL.Path != "/api/v1/devices/self/revoke" || req.Header.Get("Authorization") != "Bearer prior-token" {
+						t.Fatal("revoked wrong pairing")
+					}
+					if revoked {
+						return jsonRes(401, nil)
+					}
+					revoked = true
+					return jsonRes(204, nil)
+				}
+				if app.Run() != ExitFail || !revoked || !strings.Contains(errb.String(), "wheretoken logout") || strings.Contains(out.String(), "logged out") || strings.Contains(errb.String(), "private-fixture") {
+					t.Fatal("local deletion failure must be visible, redacted and retryable")
+				}
+				cs.stale = ""
+				if app.Run() != ExitOK || len(cs.m) != 0 || !strings.Contains(out.String(), "logged out") {
+					t.Fatal("second logout did not complete cleanup")
+				}
+			})
+		}
+	}
+}
+
+func TestLoginDoesNotUploadIfPairingChangesDuringScan(t *testing.T) {
+	cs := &faultPairing{memCreds: memCreds{m: priorPairing()}}
+	app, _, errb := testApp([]string{"login"})
+	app.Creds = cs
+	app.Home = testhome.New(t.TempDir())
+	app.Sleep = func(time.Duration) {}
+	app.OpenURL = func(string) error { return nil }
+	scanned := false
+	app.Scan = func(adapter.Home) scan.Result {
+		if cs.mixed || cs.m[credstore.KeyDeviceToken] != "new-token" || cs.m[credstore.KeyDeviceID] != "new-id" {
+			t.Fatal("new pairing was not committed safely")
+		}
+		scanned = true
+		cs.m = priorPairing()
+		return scan.Result{}
+	}
+	app.HTTPDo = func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case "/api/v1/pair/start":
+			return jsonRes(200, map[string]string{"display_code": "TEST", "device_secret": "private-fixture", "verification_url": "https://example.test/pair/TEST"})
+		case "/api/v1/pair/status":
+			return jsonRes(200, map[string]string{
+				"status": "approved", "user_login": "new", "device_id": "new-id", "device_token": "new-token",
+				"source_hmac_key": base64.RawURLEncoding.EncodeToString(make([]byte, 32)),
+			})
+		default:
+			t.Fatal("uploaded after the active account changed")
+			return nil, io.EOF
+		}
+	}
+	if app.Run() != ExitFail || !scanned || !maps.Equal(cs.m, priorPairing()) || errb.Len() == 0 {
+		t.Fatal("account change was not handled safely")
+	}
+}
+
+func TestLogoutPreservesPairingChangedDuringRevoke(t *testing.T) {
+	cs := &memCreds{m: priorPairing()}
+	app, out, errb := testApp([]string{"logout"})
+	app.Creds = cs
+	app.Home = testhome.New(t.TempDir())
+	replacement := priorPairing()
+	replacement[credstore.KeyDeviceToken] = "new-token"
+	replacement[credstore.KeyDeviceID] = "new-id"
+	app.HTTPDo = func(req *http.Request) (*http.Response, error) {
+		cs.m = maps.Clone(replacement)
+		return jsonRes(204, nil)
+	}
+	if app.Run() != ExitFail || !maps.Equal(cs.m, replacement) || errb.Len() == 0 || strings.Contains(out.String(), "logged out") {
+		t.Fatal("logout cleared a different pairing")
+	}
+}
+
+func TestSyncRejectsPairingChangeWhileScanning(t *testing.T) {
+	app, _, _ := testApp([]string{"sync"})
+	cs := &memCreds{m: priorPairing()}
+	app.Home = testhome.New(t.TempDir())
+	app.Creds = cs
+	app.Scan = func(adapter.Home) scan.Result { cs.m[credstore.KeyDeviceToken] = "other"; return fixtureResult() }
+	calls := 0
+	app.HTTPDo = func(*http.Request) (*http.Response, error) { calls++; return jsonRes(200, nil) }
+	if code := app.Run(); code != ExitFail || calls != 0 {
+		t.Fatalf("changed account exit=%d calls=%d", code, calls)
+	}
+}
+
+func TestNoUploadAcrossPairingOrCountingChanges(t *testing.T) {
+	for _, cmd := range []string{"sync", "scan", "profile refresh --quiet"} {
+		for _, key := range []string{credstore.KeyDeviceID, credstore.KeyHMAC, credstore.KeyLogin, "unresolved"} {
+			t.Run(cmd+"/"+key, func(t *testing.T) {
+				app, _, _ := testApp(strings.Fields(cmd))
+				cs := &memCreds{m: priorPairing()}
+				app.Home = testhome.New(t.TempDir())
+				app.Creds = cs
+				scanned, uploads := false, 0
+				app.Scan = func(adapter.Home) scan.Result {
+					scanned = true
+					res := fixtureResult()
+					if key == "unresolved" {
+						res.Errors = append(res.Errors, "codex: MIXED_COUNTERS_UNRESOLVED")
+					} else {
+						cs.m[key] = "replacement"
+					}
+					return res
+				}
+				app.HTTPDo = func(req *http.Request) (*http.Response, error) {
+					if req.Method != http.MethodGet {
+						uploads++
+					}
+					return jsonRes(404, nil)
+				}
+				code := app.Run()
+				if !scanned || uploads != 0 || cmd == "sync" && code == ExitOK {
+					t.Fatalf("scanned=%t uploads=%d exit=%d", scanned, uploads, code)
+				}
+			})
+		}
+	}
+}
+
+func TestPairingIsBoundToService(t *testing.T) {
+	for _, command := range []string{"sync", "sync reconcile --dry-run", "profile refresh --quiet", "logout"} {
+		t.Run(command, func(t *testing.T) {
+			a, _, _ := testApp(strings.Fields(command))
+			a.Home = testhome.New(t.TempDir())
+			a.Creds = &memCreds{m: priorPairing()}
+			a.LookupEnv = func(k string) string {
+				if k == "WHERETOKEN_HOSTED_URL" {
+					return "https://changed.invalid"
+				}
+				return ""
+			}
+			a.HTTPDo = func(*http.Request) (*http.Response, error) {
+				t.Fatal("sent data to a different service")
+				return nil, io.EOF
+			}
+			a.Run()
+		})
+	}
+}
+
+func TestHostedRedirectDoesNotReplayRequest(t *testing.T) {
+	var leaked atomic.Bool
+	dst := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { leaked.Store(true) }))
+	defer dst.Close()
+	src := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, dst.URL, 307) }))
+	defer src.Close()
+	a, _, _ := testApp(nil)
+	for _, do := range []func(*http.Request) (*http.Response, error){a.doHTTP, a.refreshDo} {
+		req, _ := http.NewRequest(http.MethodPut, src.URL, strings.NewReader("private-usage"))
+		req.Header.Set("Authorization", "Bearer fake-test-token")
+		resp, _ := do(req)
+		if resp != nil {
+			resp.Body.Close()
+		}
+		if leaked.Load() {
+			t.Fatal("followed hosted redirect")
+		}
+	}
+}
+
+func TestLateApprovalCannotReplaceMoreRecentLogin(t *testing.T) {
+	a, _, _ := testApp([]string{"login", "--no-sync"})
+	a.Home = testhome.New(t.TempDir())
+	cs := &memCreds{m: priorPairing()}
+	a.Creds = cs
+	a.Sleep = func(time.Duration) {}
+	a.OpenURL = func(string) error { return nil }
+	winner := priorPairing()
+	winner[credstore.KeyDeviceToken] = "already-committed"
+	a.HTTPDo = func(r *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(r.URL.Path, "/start") {
+			return jsonRes(200, map[string]string{"display_code": "A", "device_secret": "local", "verification_url": "https://example.test/"})
+		}
+		cs.m = maps.Clone(winner)
+		return jsonRes(200, map[string]string{"status": "approved", "device_token": "stale", "user_login": "other", "device_id": "device", "source_hmac_key": winner[credstore.KeyHMAC]})
+	}
+	if a.Run() != ExitFail || !maps.Equal(cs.m, winner) {
+		t.Fatal("late approval overwrote a newer pairing")
+	}
+}
+
+func TestCustomServiceRequiresMatchingBinding(t *testing.T) {
+	for _, base := range []string{"http://outside.invalid", "https://name@example.test", "https://example.test/?q=1", "https://example.test/#fragment"} {
+		if validHostedBase(base) {
+			t.Fatal("unsafe endpoint")
+		}
+	}
+	for _, base := range []string{"https://example.test", "https://example.test/custom", "http://127.0.0.1:5323", "http://[::1]:5323"} {
+		pair := credstore.Pairing{Service: serviceID(base)}
+		if checkPairingService(pair, base) != nil || checkPairingService(pair, HostedWebURL) == nil {
+			t.Fatal("service binding mismatch")
+		}
+	}
+}
+
+func TestOpportunisticScanSkipsBusyPairing(t *testing.T) {
+	home := testhome.New(t.TempDir())
+	a, out, _ := testApp([]string{"scan"})
+	a.Home = home
+	a.Creds = &memCreds{m: priorPairing()}
+	a.HTTPDo = func(*http.Request) (*http.Response, error) { t.Fatal("sync ran on busy pairing"); return nil, io.EOF }
+	path := filepath.Join(filepath.Dir(community.ConfigPath(home)), "hosted", "pairing.lock")
+	unlock, err := proclock.Lock(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	timer := time.AfterFunc(3*time.Second, unlock)
+	defer func() {
+		if timer.Stop() {
+			unlock()
+		}
+	}()
+	started := time.Now()
+	if a.Run() != ExitOK || out.Len() == 0 || time.Since(started) > time.Second {
+		t.Fatal("optional upload blocked the local scan")
 	}
 }

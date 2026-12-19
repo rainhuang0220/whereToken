@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -51,7 +54,10 @@ func (ExecRunner) Run(ctx context.Context, name string, args []string, stdin str
 	cmd.Stderr = &stderr
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GH_PROMPT_DISABLED=1")
 	err := cmd.Run()
-	out := strings.TrimSpace(stdout.String())
+	out := stdout.String()
+	if name != "git" || !slices.Contains(args, "-z") {
+		out = strings.TrimSpace(out)
+	}
 	if err != nil {
 		msg := strings.TrimSpace(stderr.String())
 		if msg == "" {
@@ -340,12 +346,18 @@ func (p *Publisher) gitView(ctx context.Context, cfg PublishConfig) GitView {
 	view := GitView{}
 	view.Toplevel, _ = p.run(ctx, "git", "-C", dir, "rev-parse", "--show-toplevel")
 	view.RemoteURL, _ = p.run(ctx, "git", "-C", dir, "remote", "get-url", "origin")
-	_, _ = p.run(ctx, "git", "-C", dir, "fetch", "origin", cfg.ProductBranch)
+	if _, err := p.run(ctx, "git", "-C", dir, "fetch", "origin", cfg.ProductBranch); err != nil || view.Toplevel == "" {
+		return view
+	}
 	view.Head, _ = p.run(ctx, "git", "-C", dir, "rev-parse", "HEAD")
 	view.Origin, _ = p.run(ctx, "git", "-C", dir, "rev-parse", "origin/"+cfg.ProductBranch)
-	view.Porcelain, _ = p.run(ctx, "git", "-C", dir, "status", "--porcelain")
-	view.Staged, _ = p.run(ctx, "git", "-C", dir, "diff", "--cached", "--name-only")
-	if view.Head == "" || view.Origin == "" {
+	var err error
+	view.Porcelain, err = p.run(ctx, "git", "-C", dir, "status", "--porcelain=v1", "-z", "--untracked-files=all")
+	if err != nil {
+		return view
+	}
+	view.Staged, err = p.run(ctx, "git", "-C", dir, "diff", "--cached", "--name-only")
+	if err != nil || view.Head == "" || view.Origin == "" {
 		view.Relation = "unknown"
 		return view
 	}
@@ -353,14 +365,16 @@ func (p *Publisher) gitView(ctx context.Context, cfg PublishConfig) GitView {
 		view.Relation = "equal"
 		return view
 	}
-	ahead, _ := p.run(ctx, "git", "-C", dir, "merge-base", "--is-ancestor", view.Origin, view.Head)
-	_ = ahead
 	originIsAncestor := p.ancestor(ctx, dir, view.Origin, view.Head)
 	headIsAncestor := p.ancestor(ctx, dir, view.Head, view.Origin)
 	switch {
 	case originIsAncestor && !headIsAncestor:
 		view.Relation = "ahead"
-		log, _ := p.run(ctx, "git", "-C", dir, "log", "--format=%h %s", view.Origin+".."+view.Head)
+		log, err := p.run(ctx, "git", "-C", dir, "log", "--format=%h %s", view.Origin+".."+view.Head)
+		if err != nil {
+			view.Relation = "unknown"
+			return view
+		}
 		if log != "" {
 			view.Ahead = strings.Split(log, "\n")
 		}
@@ -377,10 +391,27 @@ func (p *Publisher) ancestor(ctx context.Context, dir, older, newer string) bool
 	return err == nil
 }
 
+// Rebuild the proposed changes at the original rendering time. Only
+// the random ticket identifier may change between inspection and approval.
+func (p *Publisher) recheck(ctx context.Context, approved Preflight) (Preflight, error) {
+	checker := *p
+	checker.Now = func() time.Time { return approved.plannedAt }
+	current, err := checker.Preflight(ctx, approved.Palette)
+	if err != nil {
+		return Preflight{}, err
+	}
+	current.ID = approved.ID
+	if approved.ID == "" || !reflect.DeepEqual(current, approved) {
+		return Preflight{}, errors.New("发布计划已变更，请重新预检并确认。")
+	}
+	return current, nil
+}
+
 // Approve recomputes the plan and performs the remote writes. Callers must
 // already have shown the same palette's preflight to the owner.
-func (p *Publisher) Approve(ctx context.Context, palette string, report func(Job)) (Job, error) {
-	pf, err := p.Preflight(ctx, palette)
+func (p *Publisher) Approve(ctx context.Context, approved Preflight, report func(Job)) (Job, error) {
+	palette := approved.Palette
+	pf, err := p.recheck(ctx, approved)
 	if err != nil {
 		return failJob(palette, err.Error()), err
 	}
@@ -426,14 +457,11 @@ func (p *Publisher) Approve(ctx context.Context, palette string, report func(Job
 		job.Phase = PhasePushingProduct
 		job.PhaseLabel = PhaseLabel(job.Phase)
 		reportJob(report, job)
-		if err := p.push(ctx, pf); err != nil {
+		if err := p.push(ctx, pf, job.ProductSHA); err != nil {
 			job.Phase = PhaseFailed
 			job.PhaseLabel = PhaseLabel(PhaseFailed)
 			job.Error = "推送 whereToken 被拒绝。没有 force push。" + Redact(err.Error())
 			return job, err
-		}
-		if job.ProductSHA == "" {
-			job.ProductSHA, _ = p.run(ctx, "git", "-C", pf.Checkout, "rev-parse", "HEAD")
 		}
 		job.ProductURL = "https://github.com/" + pf.ProductRepo + "/commit/" + job.ProductSHA
 		job.Phase = PhaseWaitingPages
@@ -502,16 +530,17 @@ func (p *Publisher) Approve(ctx context.Context, palette string, report func(Job
 }
 
 // RetryReadme repeats only the personal README stage after a verified product deploy.
-func (p *Publisher) RetryReadme(ctx context.Context, palette string, report func(Job)) (Job, error) {
-	pf, err := p.Preflight(ctx, palette)
+func (p *Publisher) RetryReadme(ctx context.Context, approved Preflight, report func(Job)) (Job, error) {
+	palette := approved.Palette
+	pf, err := p.recheck(ctx, approved)
 	if err != nil {
 		return failJob(palette, err.Error()), err
 	}
-	if pf.ProductCommit || pf.ProductPush {
+	if !pf.Ready || pf.ProductCommit || pf.ProductPush {
 		return failJob(palette, "产品仓库还有未推送的改动。先完成那一步，再重试 README。"), errors.New("product not settled")
 	}
 	live, err := p.live(ctx, pf.PagesURL)
-	if err != nil || live.Palette != palette || live.Asset != pf.AssetRevision {
+	if err != nil || live.Palette != palette || live.SnapshotID != pf.SnapshotID || live.Asset != pf.AssetRevision {
 		return failJob(palette, "线上页面还没有这次的资源，不能更新个人主页。"), errors.New("live mismatch")
 	}
 	job := jobFrom(pf, PhaseUpdatingReadme)
@@ -585,7 +614,10 @@ func (p *Publisher) writeBundle(pf Preflight) error {
 }
 
 func (p *Publisher) commitBundle(ctx context.Context, pf Preflight) (string, error) {
-	staged, _ := p.run(ctx, "git", "-C", pf.Checkout, "diff", "--cached", "--name-only")
+	staged, err := p.run(ctx, "git", "-C", pf.Checkout, "diff", "--cached", "--name-only")
+	if err != nil {
+		return "", err
+	}
 	if strings.TrimSpace(staged) != "" {
 		return "", errors.New("index already has staged files")
 	}
@@ -628,8 +660,12 @@ func allowedPublishPath(p string) bool {
 	return p == "public-profile" || strings.HasPrefix(p, "public-profile/")
 }
 
-func (p *Publisher) push(ctx context.Context, pf Preflight) error {
-	_, err := p.run(ctx, "git", "-C", pf.Checkout, "push", "origin", "HEAD:refs/heads/"+pf.ProductBranch)
+func (p *Publisher) push(ctx context.Context, pf Preflight, commit string) error {
+	// An empty source in a Git refspec means deletion.
+	if _, err := hex.DecodeString(commit); err != nil || (len(commit) != 40 && len(commit) != 64) {
+		return errors.New("missing or invalid publish commit")
+	}
+	_, err := p.run(ctx, "git", "-C", pf.Checkout, "push", "origin", commit+":refs/heads/"+pf.ProductBranch)
 	return err
 }
 

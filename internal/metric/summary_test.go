@@ -233,3 +233,14 @@ func TestSourceVendorQualityKeepsUnavailableApartFromMeasuredZero(t *testing.T) 
 		t.Fatalf("zero=%+v", zero.BySourceVendor)
 	}
 }
+
+func TestUnmeasuredSliceDisplay(t *testing.T) {
+	for _, q := range []event.Quality{event.QualityAbsent, event.QualityDegraded, event.QualityEstimated} {
+		if v := View(Slice{Quality: q}); v.TotalM != "不可用" {
+			t.Fatalf("%s yielded %s", q, v.TotalM)
+		}
+	}
+	if v := View(Slice{Quality: event.QualityAuthoritative}); v.TotalM != "0.00 M" {
+		t.Fatal("lost measured zero")
+	}
+}
