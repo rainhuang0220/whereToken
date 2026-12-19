@@ -102,6 +102,15 @@ func DecideRefresh(in RefreshInput) Decision {
 		Offline:    false,
 		Correction: in.Correction,
 	})
+	// The hosted projection may be ahead of the verified wall. Guard the
+	// upload against either high-water mark, but keep visible increments
+	// relative to the wall and retain more specific collection failures.
+	if in.Remote != nil && in.Remote.SnapshotID != "" && pub.Reason != ReasonUnavailable && pub.Reason != ReasonCoverage {
+		local, accepted := tokenValue(in.Local), tokenValue(*in.Remote)
+		if local != nil && accepted != nil && *local < *accepted {
+			pub = PublicationDecision{Action: ActionBlocked, Reason: ReasonNegative, Code: CodeBlockedRegression}
+		}
+	}
 	return refreshFromPublication(pub, in)
 }
 
