@@ -1,0 +1,117 @@
+package credstore
+
+import (
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sync"
+	"testing"
+)
+
+var first = Pairing{Login: "first", DeviceID: "D1", HMAC: "K1", Token: "T1"}
+var second = Pairing{Login: "second", DeviceID: "D2", HMAC: "K2", Token: "T2"}
+
+func TestPairingInterruptedCommit(t *testing.T) {
+	dir := os.Getenv("WT_PAIR_TEST_DIR")
+	if dir != "" {
+		s := DirStore(dir)
+		p := NewPairings(&interrupted{s}, dir)
+		_ = p.Replace(first, second)
+		os.Exit(2)
+	}
+	dir = t.TempDir()
+	p := NewPairings(DirStore(dir), dir)
+	if err := p.Replace(Pairing{}, first); err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(exe, "-test.run=^TestPairingInterruptedCommit$")
+	cmd.Env = append(os.Environ(), "WT_PAIR_TEST_DIR="+dir)
+	if err := cmd.Run(); err == nil || cmd.ProcessState.ExitCode() != 27 {
+		t.Fatalf("helper didn't exit at interrupted write: %v", err)
+	}
+	if got, err := p.Snapshot(); err != nil || got != first {
+		t.Fatal("did not recover prior pairing")
+	}
+	if err := p.Replace(first, second); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Replace(first, first); !errors.Is(err, ErrChanged) {
+		t.Fatal("stale approval overwrote pairing")
+	}
+	if err := p.Clear(first); !errors.Is(err, ErrChanged) {
+		t.Fatal("stale sign-out cleared replacement")
+	}
+	if got, err := p.Snapshot(); err != nil || got != second {
+		t.Fatal("replacement not preserved")
+	}
+}
+
+type interrupted struct{ Store }
+
+func (s *interrupted) Set(k, v string) error {
+	err := s.Store.Set(k, v)
+	if err == nil && k == KeyDeviceID {
+		os.Exit(27)
+	}
+	return err
+}
+
+func TestCompetingApprovals(t *testing.T) {
+	dir := t.TempDir()
+	var wg sync.WaitGroup
+	results := make(chan error, 12)
+	for range cap(results) {
+		wg.Add(1)
+		go func() { defer wg.Done(); results <- NewPairings(DirStore(dir), dir).Replace(Pairing{}, first) }()
+	}
+	wg.Wait()
+	close(results)
+	wins := 0
+	for err := range results {
+		if err == nil {
+			wins++
+		} else if !errors.Is(err, ErrChanged) {
+			t.Fatal(err)
+		}
+	}
+	if wins != 1 {
+		t.Fatalf("%d commits", wins)
+	}
+}
+
+func TestUnreadableRecoveryBlocksAllUse(t *testing.T) {
+	dir := t.TempDir()
+	s := DirStore(dir)
+	p := NewPairings(s, dir)
+	if err := p.Replace(Pairing{}, first); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, pendingKey), []byte("broken"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Snapshot(); err == nil {
+		t.Fatal("corrupt transaction accepted")
+	}
+	if err := p.WithCurrent(first, func() error { t.Fatal("unverified credentials used"); return nil }); err == nil {
+		t.Fatal("expected failure")
+	}
+}
+
+func TestPairingNeverSplicesStorageBackends(t *testing.T) {
+	a, b := DirStore(t.TempDir()), DirStore(t.TempDir())
+	if err := a.Set(KeyDeviceToken, "one"); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Set(KeyHMAC, "other"); err != nil {
+		t.Fatal(err)
+	}
+	p := NewPairings(&chain{a, b}, t.TempDir())
+	if got, err := p.Snapshot(); err == nil && got.HMAC != "" && got.Token != "" {
+		t.Fatal("spliced credentials")
+	}
+}

@@ -23,7 +23,7 @@ func (k *cmdStore) account(key string) string {
 func (k *cmdStore) Get(key string) (string, error) {
 	out, err := k.run([]string{"find-generic-password", "-s", k.service, "-a", k.account(key), "-w"})
 	if err != nil {
-		return "", ErrNotFound
+		return "", err
 	}
 	v := strings.TrimSpace(out)
 	if v == "" {
@@ -39,28 +39,23 @@ func (k *cmdStore) Set(key, value string) error {
 
 func (k *cmdStore) Delete(key string) error {
 	_, err := k.run([]string{"delete-generic-password", "-s", k.service, "-a", k.account(key)})
-	if err != nil {
+	if errors.Is(err, ErrNotFound) {
 		return nil
 	}
-	return nil
+	return err
 }
 
 func runSecurity(args []string) (string, error) {
-	ctx := context.Background()
-	var cancel context.CancelFunc
-	if len(args) > 0 && args[0] == "find-generic-password" {
-		// Only the hosted credential store uses this command. A locked
-		// login keychain must not outlive the scheduled refresh child.
-		ctx, cancel = context.WithTimeout(ctx, 15*time.Second)
-		defer cancel()
-	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
 	cmd := exec.CommandContext(ctx, "security", args...)
 	cmd.WaitDelay = time.Second
 	out, err := cmd.Output()
 	if err != nil {
 		var ee *exec.ExitError
-		if errors.As(err, &ee) {
-			return "", err
+		// security reports errSecItemNotFound (-25300) as exit status 44.
+		if errors.As(err, &ee) && ee.ExitCode() == 44 {
+			return "", ErrNotFound
 		}
 		return "", err
 	}
@@ -83,8 +78,8 @@ type chain struct {
 
 func (c *chain) Get(key string) (string, error) {
 	if c.os != nil {
-		if v, err := c.os.Get(key); err == nil {
-			return v, nil
+		if v, err := c.os.Get(key); !errors.Is(err, ErrNotFound) {
+			return v, err
 		}
 	}
 	return c.file.Get(key)
@@ -92,17 +87,19 @@ func (c *chain) Get(key string) (string, error) {
 
 func (c *chain) Set(key, value string) error {
 	if c.os != nil {
-		if err := c.os.Set(key, value); err == nil {
-			_ = c.file.Delete(key)
-			return nil
+		if err := c.os.Set(key, value); err != nil {
+			return err
 		}
+		return c.file.Delete(key)
 	}
 	return c.file.Set(key, value)
 }
 
 func (c *chain) Delete(key string) error {
 	if c.os != nil {
-		_ = c.os.Delete(key)
+		if err := c.os.Delete(key); err != nil && !errors.Is(err, ErrNotFound) {
+			return err
+		}
 	}
 	return c.file.Delete(key)
 }

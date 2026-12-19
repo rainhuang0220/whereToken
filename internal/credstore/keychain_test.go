@@ -2,8 +2,6 @@ package credstore
 
 import (
 	"errors"
-	"os"
-	"path/filepath"
 	"testing"
 )
 
@@ -21,7 +19,7 @@ func TestKeychainRoundTrip(t *testing.T) {
 				if v, ok := mem[acc]; ok {
 					return v + "\n", nil
 				}
-				return "", errors.New("not found")
+				return "", ErrNotFound
 			case "delete-generic-password":
 				delete(mem, flagVal(args, "-a"))
 				return "", nil
@@ -69,19 +67,20 @@ func TestChainPrefersOSStoreAndFallsBackToFile(t *testing.T) {
 	}
 }
 
-func TestChainSetFallsBackWhenOSStoreFails(t *testing.T) {
-	dir := t.TempDir()
-	file := DirStore(dir)
+func TestLockedBackendNeverUsesStaleFile(t *testing.T) {
+	file := DirStore(t.TempDir())
+	if err := file.Set(KeyHMAC, "old"); err != nil {
+		t.Fatal(err)
+	}
 	s := &chain{os: failStore{}, file: file}
-	if err := s.Set(KeyHMAC, "hmac-value"); err != nil {
-		t.Fatal(err)
+	if _, err := s.Get(KeyHMAC); err == nil || errors.Is(err, ErrNotFound) {
+		t.Fatal("read stale file")
 	}
-	st, err := os.Stat(filepath.Join(dir, KeyHMAC))
-	if err != nil {
-		t.Fatal(err)
+	if s.Set(KeyHMAC, "new") == nil || s.Delete(KeyHMAC) == nil {
+		t.Fatal("failed primary mutation was hidden")
 	}
-	if IsUnix() && st.Mode().Perm() != 0o600 {
-		t.Fatalf("mode %o", st.Mode().Perm())
+	if v, _ := file.Get(KeyHMAC); v != "old" {
+		t.Fatal("changed fallback during outage")
 	}
 }
 
