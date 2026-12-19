@@ -461,6 +461,9 @@ func (s *Store) lookupDevice(ctx context.Context, raw string, touch bool) (Devic
 	if raw == "" {
 		return Device{}, User{}, ErrUnauthorized
 	}
+	if s == nil || s.db == nil {
+		return Device{}, User{}, errors.New("device store unavailable")
+	}
 	hash := hashBytes([]byte(raw))
 	var d Device
 	var revoked sql.NullTime
@@ -477,8 +480,11 @@ func (s *Store) lookupDevice(ctx context.Context, raw string, touch bool) (Devic
 		return Device{}, User{}, ErrUnauthorized
 	}
 	u, err := s.UserByID(ctx, d.UserID)
-	if err != nil {
+	if errors.Is(err, ErrNotFound) {
 		return Device{}, User{}, ErrUnauthorized
+	}
+	if err != nil {
+		return Device{}, User{}, err
 	}
 	if touch {
 		_, _ = s.db.ExecContext(ctx, `UPDATE devices SET last_seen_at=? WHERE id=?`, s.clock(), d.ID)
@@ -491,11 +497,18 @@ func (s *Store) RevokeDevice(ctx context.Context, userID int64, publicID string)
 	if err != nil {
 		return err
 	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
+	n, err := res.RowsAffected()
+	if err != nil || n != 0 {
+		return err
+	}
+	// Another request can revoke the device after both authenticate.
+	// Confirm the same owner and preserve the first revocation timestamp.
+	var revoked int
+	err = s.db.QueryRowContext(ctx, `SELECT 1 FROM devices WHERE user_id=? AND public_id=? AND revoked_at IS NOT NULL`, userID, publicID).Scan(&revoked)
+	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
-	return nil
+	return err
 }
 
 func (s *Store) UserByID(ctx context.Context, id int64) (User, error) {
