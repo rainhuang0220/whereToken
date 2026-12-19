@@ -6,14 +6,17 @@ import (
 	"encoding/json"
 	"slices"
 	"strings"
+	"time"
 )
 
 // ReconcileRequest uses the same sanitized batch as normal sync. Apply
 // replays the exact dry-run input, not another scan. Undo needs only PlanID.
 type ReconcileRequest struct {
-	Action string `json:"action"`
-	Batch  Batch  `json:"batch"`
-	PlanID string `json:"plan_id,omitempty"`
+	Withdraw []CodexWithdrawal `json:"withdraw,omitempty"`
+	Codex    []CodexProof      `json:"codex,omitempty"`
+	Action   string            `json:"action"`
+	Batch    Batch             `json:"batch"`
+	PlanID   string            `json:"plan_id,omitempty"`
 }
 
 type ReconcileResult struct {
@@ -26,6 +29,7 @@ type ReconcileResult struct {
 // Before and After name just the aggregate keys involved. Never send an
 // account subject, device credential, transcript or filesystem path here.
 type ReconcileChange struct {
+	Codex  []CodexProof `json:"codex,omitempty"`
 	Tool   string       `json:"tool"`
 	Date   string       `json:"date"`
 	Reason string       `json:"reason"`
@@ -39,6 +43,47 @@ func reviewHash(v any) string {
 	body, _ := json.Marshal(v)
 	hash := sha256.Sum256(body)
 	return hex.EncodeToString(hash[:])
+}
+
+func (req ReconcileRequest) ReviewHash() string {
+	if len(req.Codex) == 0 && len(req.Withdraw) == 0 {
+		return req.Batch.ReviewHash()
+	}
+	return reviewHash([]any{"codex-reviewed-v1", req.Batch, req.Codex, req.Withdraw})
+}
+
+// CorrectionMap also validates the link between each submitted proof and the
+// active revisions that accompanied the same batch.
+func (req ReconcileRequest) CorrectionMap() (map[string]CodexProof, bool) {
+	missing := map[CodexWithdrawal]bool{}
+	for _, w := range req.Withdraw {
+		if _, err := time.Parse(time.DateOnly, w.Date); err != nil || missing[w] || w.Revision < 1 || len(w.Vendor) > 32 || len(w.Model) > 128 {
+			return nil, false
+		}
+		missing[w] = true
+	}
+	seen := map[string]bool{}
+	m := make(map[string]CodexProof, len(req.Codex))
+	for _, p := range req.Codex {
+		if _, ok := slices.BinarySearch(req.Batch.CodexReceipts, p.ID); !ok || !p.consistent() || !ValidReviewID(p.Binding) {
+			return nil, false
+		}
+		if p.WithdrawRevision != 0 && !missing[p.Withdrawal()] {
+			return nil, false
+		}
+		if p.UsePrior || seen[p.ID] {
+			return nil, false
+		}
+		seen[p.ID] = true
+		if p.PriorID != "" {
+			if _, ok := slices.BinarySearch(req.Batch.CodexReceipts, p.PriorID); !ok || seen[p.PriorID] {
+				return nil, false
+			}
+			seen[p.PriorID] = true
+		}
+		m[p.ID] = p
+	}
+	return m, len(m) == len(req.Codex)
 }
 
 func (b Batch) ReviewHash() string            { return reviewHash(b) }
@@ -92,7 +137,7 @@ func (r ReconcileResult) Verify(req ReconcileRequest, deviceID string, userKey [
 		return false
 	}
 	if req.Action != "undo" {
-		if req.Batch.DeviceID != deviceID || req.Batch.Validate() != nil || req.Batch.ReviewHash() != r.BatchHash {
+		if req.Batch.DeviceID != deviceID || req.Batch.Validate() != nil || req.ReviewHash() != r.BatchHash {
 			return false
 		}
 	}
@@ -131,6 +176,10 @@ func (r ReconcileResult) Verify(req ReconcileRequest, deviceID string, userKey [
 		k := day{row.Tool, row.Date}
 		groups[k] = append(groups[k], row)
 	}
+	proofs, ok := req.CorrectionMap()
+	if !ok {
+		return false
+	}
 	blocked := false
 	for i, c := range r.Changes {
 		if i > 0 {
@@ -139,7 +188,10 @@ func (r ReconcileResult) Verify(req ReconcileRequest, deviceID string, userKey [
 				return false
 			}
 		}
-		if len(c.After) == 0 || (len(c.Before) == 0 && c.Reason != "insufficient_evidence") {
+		if len(c.After) == 0 && !(c.Tool == "codex" && (c.Reason == "codex_ledger_correction" || c.Reason == "insufficient_evidence" && slices.ContainsFunc(req.Withdraw, func(w CodexWithdrawal) bool { return w.Date == c.Date }))) {
+			return false
+		}
+		if len(c.Before) == 0 && c.Reason != "insufficient_evidence" {
 			return false
 		}
 		for _, rows := range [][]DailyModel{c.Before, c.After} {
@@ -154,7 +206,25 @@ func (r ReconcileResult) Verify(req ReconcileRequest, deviceID string, userKey [
 			}
 		}
 		submitted := groups[day{c.Tool, c.Date}]
+		if len(c.Codex) > 0 && c.Reason != "codex_ledger_correction" {
+			return false
+		}
 		switch c.Reason {
+		case "codex_ledger_correction":
+			if !ReviewCodex(c.Before, c.After, c.Codex, userKey) {
+				return false
+			}
+			if req.Action != "undo" {
+				if !slices.Equal(c.After, submitted) {
+					return false
+				}
+				for _, p := range c.Codex {
+					if proofs[p.ID] != p.submitted() {
+						return false
+					}
+					delete(proofs, p.ID)
+				}
+			}
 		case "insufficient_evidence":
 			if r.Status != "blocked" || !slices.Equal(c.After, submitted) {
 				return false

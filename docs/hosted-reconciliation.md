@@ -11,8 +11,9 @@ verified public total, publish a README, or change another device's local rows.
    during the rollout. Upgrade the Hosted service **before** clients. Start one
    updated instance first so its startup migration can finish. MySQL DDL may
    commit independently of data transactions.
-2. Verify that `usage_daily_model.writer_device_id`, `usage_reconciliations`
-   and `usage_retired_keys` exist. Startup can repeat the migration. It preserves
+2. Verify that `usage_daily_model.writer_device_id`, `usage_reconciliations`,
+   `usage_retired_keys`, `usage_source_devices` and `usage_codex_proofs` exist.
+   Startup can repeat the migration. It preserves
    existing amounts and leaves unknown writers unset. A legacy local row with
    an absent or zero writer still needs its original device ID and the expected
    device source hash. A shared row with an unknown writer cannot be withdrawn.
@@ -39,8 +40,10 @@ service. The preview does not update Hosted history or create a server-side
 plan. It can update local scan state and save a review file. Check each
 tool, date, scope, vendor, model, token component, request count and turn
 count in the before/after rows. A repeated device-day turn count across models
-counts once. An omitted day is left untouched. The preview only covers submitted
-days, so an empty result does not verify an entire account.
+counts once. An omitted day is left untouched unless a verified, fully
+duplicated Codex model is explicitly named for withdrawal. The preview only
+covers submitted days and named withdrawals. An empty result does not
+verify an entire account.
 
 | Status | Next step |
 | --- | --- |
@@ -58,8 +61,8 @@ affected history or revisions invalidate approval. HTTP 409 requires a new
 preview. Review only covers the listed changes. Once satisfied with the
 result, run `wheretoken sync` to submit unrelated new usage and source state.
 
-To undo **before further changes to the reviewed rows**, use the original
-pairing and the same plan ID.
+To undo **before further changes to the reviewed rows**, use the same
+ledger and plan ID with an active pairing for the original usage source.
 
 ```sh
 wheretoken sync reconcile --undo PLAN_ID
@@ -68,8 +71,9 @@ wheretoken sync reconcile --undo PLAN_ID
 Undo restores the previous aggregate keys, amounts and revisions in one
 transaction. It refuses changes if any reviewed day has since gained, lost
 or changed an in-scope row, including a change of revision alone. A normal
-sync may advance revisions. Revoking the pairing or deleting usage also
-prevents undo. Lost responses can be retried with the same command and input.
+sync may advance revisions. A revoked credential cannot undo a change. An active pairing
+linked to that same user's original ledger can. Deleting usage removes
+the audit needed for undo. Lost responses can be retried with the same command and input.
 Undo is idempotent and a reverted approval cannot be applied again.
 
 ## What the service can establish
@@ -109,15 +113,56 @@ the upgraded service before applying.
   a balanced replacement, unexplained reductions, other devices' rows, and
   unproven scope changes cannot be forced through with `--apply`.
 
-A local Codex correction illustrates the boundary. If cumulative input 100
-is followed by standalone 20 and cumulative 120, an older parser may have
-reported 140. Local request evidence can establish 120 and record a versioned
-ledger correction. Hosted receives daily aggregates without that evidence.
-It retains 140 and blocks the reduction. An asserted correction header,
-higher revision, or a larger amount on another retained model cannot authorize
-this drop. Keep the local correction and the Hosted discrepancy visible
-until an independently verifiable correction is available. Deleting usage
-or rebuilding the scan index is not a reconciliation procedure.
+## Codex corrections
+
+Run `wheretoken corrections` to check local overlap revisions. Then use the
+preview command above. Check the affected model's token components and
+request count before applying a `codex_ledger_correction`.
+
+| Sequence in one day and model | Old Hosted amount | Corrected amount | Requests |
+| --- | ---: | ---: | ---: |
+| Cumulative 100, standalone 20, cumulative 120 | 140 | 120 | 3 → 2 |
+| Cumulative 100, standalone 20, cumulative 145 | 165 | 145 | 3 → 3 |
+| First sequence plus a new call of 5 after the original upload | 140 | 125 | 3 → 3 |
+
+The initial preview sends the batch, opaque active revision identifiers and
+explicitly missing model keys. For a reported conflict the CLI can send a
+second preview with the relevant counter evidence. This includes the old and
+new contributions, baseline, standalone and closing counters, normalization
+versions and an integrity check bound to both aggregate rows. It excludes
+session and request IDs, transcripts, paths, event timestamps and local undo
+IDs. The CLI checks the active ledger revision and current per-model amounts
+again under the scan lock before applying the saved review.
+
+Hosted independently validates the active credential, logical source, local
+source hash and original writer. Enrolled devices must supply the matching
+ledger binding. Review cannot create or change that binding. The service
+checks the cumulative difference and standalone overlap, including the output
+convention for a supported earlier inclusive-output or inherited-prefix
+revision. A confirmed two-step chain can account for an older output correction
+once. Reasoning is never added again to the corrected product total.
+
+The service subtracts the verified contributions from their respective
+before and after rows. Every remaining counter must be unchanged or grow.
+Additional tokens on that model require new requests. An absent model can
+only be withdrawn when complete overlap evidence accounts for every prior
+component and request, there are no remaining local facts or omissions for
+that group, and the row has no user turns. The CLI explicitly lists the
+withdrawal and Hosted removes that key without inserting a zero row.
+
+A higher revision, a correction header or a claimed delta cannot authorize
+a reduction. An active mixed correction with missing evidence blocks review.
+Restore the original ledger and source data before retrying. The evidence
+supports consistency checks on a paired client's report. It cannot establish
+provider authenticity against a deliberately dishonest client with the
+pairing secrets. No part of this flow authorizes a public profile reduction.
+
+A normal sync carries only active revision identifiers alongside aggregates.
+An old client missing the required receipt cannot overwrite the corrected row
+with a larger amount. `usage_codex_proofs` records consumed identifiers in the
+approval transaction. They remain consumed after Hosted undo, so a new plan
+cannot spend the same correction again. Local `corrections undo` and Hosted
+`sync reconcile --undo` are separate operations.
 
 ## Audit and recovery
 

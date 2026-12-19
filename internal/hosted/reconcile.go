@@ -44,8 +44,17 @@ func (s *server) reconcileUsage(w http.ResponseWriter, r *http.Request) {
 	}
 	// Even device last_seen_at must remain unchanged during a dry run.
 	dev, user, err := s.opts.Store.lookupDevice(r.Context(), token, false)
-	if err != nil {
+	if errors.Is(err, ErrUnauthorized) {
 		http.Error(w, "unauthorized", 401)
+		return
+	}
+	if err != nil {
+		http.Error(w, "server error", 500)
+		return
+	}
+	dev, err = s.opts.Store.usageDevice(r.Context(), dev)
+	if err != nil {
+		http.Error(w, "server error", 500)
 		return
 	}
 	var req syncagg.ReconcileRequest
@@ -55,11 +64,15 @@ func (s *server) reconcileUsage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid reconciliation request", 400)
 		return
 	}
-	result, err := s.opts.Store.reconcile(r.Context(), user, dev, req)
+	result, err := s.opts.Store.reconcile(r.Context(), user, dev, req, r.Header.Get("X-WhereToken-Usage-Source"))
 	switch err {
 	case nil:
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(result)
+	case ErrUnauthorized:
+		http.Error(w, "unauthorized", 401)
+	case errSourceConflict:
+		http.Error(w, "original ledger required", 403)
 	case errInvalidReconciliation:
 		http.Error(w, "invalid reconciliation request", 400)
 	case errReconciliationChanged, ErrRevisionClash, ErrStaleRevision, ErrIdempotency:
@@ -80,31 +93,40 @@ func validReconcileRequest(req syncagg.ReconcileRequest, dev Device, user User) 
 			return false
 		}
 		if req.Action == "undo" {
-			return req.Batch.DeviceID == "" && len(req.Batch.DailyModelUsage) == 0 && len(req.Batch.Sources) == 0
+			return len(req.Withdraw) == 0 && len(req.Codex) == 0 && req.Batch.ReviewHash() == (syncagg.Batch{}).ReviewHash()
 		}
 	default:
 		return false
 	}
 	b := req.Batch
-	return b.Validate() == nil && validBatchOwner(b, dev, user) && len(b.DailyModelUsage) <= 20000 && len(b.Sources) <= 32
+	_, proofsOK := req.CorrectionMap()
+	return proofsOK && b.Validate() == nil && validBatchOwner(b, dev, user) && len(b.DailyModelUsage) <= 20000 && len(b.Sources) <= 32
 }
 
 // The plan binds the submitting device, the exact batch and all reviewed
 // before/after rows (including revisions). It is a concurrency check, not
 // a credential. The bearer and database ownership checks are independent.
-func (s *Store) reconcile(ctx context.Context, user User, dev Device, req syncagg.ReconcileRequest) (syncagg.ReconcileResult, error) {
+func (s *Store) reconcile(ctx context.Context, user User, dev Device, req syncagg.ReconcileRequest, binding string) (syncagg.ReconcileResult, error) {
 	userID := user.ID
 	var result syncagg.ReconcileResult
-	batchHash, err := hex.DecodeString(req.Batch.ReviewHash())
+	batchHash, err := hex.DecodeString(req.ReviewHash())
 	if err != nil {
 		return result, err
 	}
 	err = s.withUserTx(ctx, userID, func(tx *sql.Tx) error {
-		var active int64
-		if err := tx.QueryRowContext(ctx, `SELECT id FROM devices WHERE id=? AND user_id=? AND public_id=? AND revoked_at IS NULL FOR UPDATE`, dev.ID, userID, dev.PublicID).Scan(&active); err != nil {
-			if err == sql.ErrNoRows {
-				return errReconciliationChanged
+		if err := checkUsageWriter(ctx, tx, userID, dev); err != nil {
+			return err
+		}
+		// Preview must not enroll a source. An enrolled writer has to
+		// demonstrate the same local ledger, even after a successful login.
+		var expected []byte
+		err := tx.QueryRowContext(ctx, "SELECT binding_hash FROM usage_source_devices WHERE user_id=? AND device_id=? FOR UPDATE", userID, dev.writer()).Scan(&expected)
+		if err == nil {
+			raw, decodeErr := hex.DecodeString(binding)
+			if decodeErr != nil || len(raw) != 32 || !bytes.Equal(expected, hashBytes(raw)) {
+				return errSourceConflict
 			}
+		} else if err != sql.ErrNoRows {
 			return err
 		}
 		if req.PlanID != "" {
@@ -152,8 +174,26 @@ func (s *Store) reconcile(ctx context.Context, user User, dev Device, req syncag
 		if used != 0 {
 			return ErrIdempotency
 		}
-		days, err := compareDays(ctx, tx, userID, dev.ID, req.Batch.DailyModelUsage)
+		var extra []usageDay
+		for _, w := range req.Withdraw {
+			extra = append(extra, usageDay{"codex", w.Date})
+		}
+		days, err := compareDays(ctx, tx, userID, dev.ID, req.Batch.DailyModelUsage, extra...)
 		if err != nil {
+			return err
+		}
+		// An explicitly missing model cannot be accidentally approved
+		// as a balanced rename into another model on the same day.
+		for _, w := range req.Withdraw {
+			d := days[usageDay{"codex", w.Date}]
+			for _, old := range d.before {
+				if old.Vendor == w.Vendor && old.Model == w.Model {
+					d.withdraw = true
+					break
+				}
+			}
+		}
+		if err := checkCodexHistory(ctx, tx, userID, dev.ID, days, req.Batch.CodexReceipts, req.Codex); err != nil {
 			return err
 		}
 		result, err = changesFor(days, dev, user)
@@ -175,6 +215,17 @@ func (s *Store) reconcile(ctx context.Context, user User, dev Device, req syncag
 			return errReconciliationChanged
 		}
 		for _, change := range result.Changes {
+			for _, p := range change.Codex {
+				ids := []string{p.ID}
+				if p.UsePrior {
+					ids = append(ids, p.PriorID)
+				}
+				for _, proofID := range ids {
+					if _, err := tx.ExecContext(ctx, `INSERT INTO usage_codex_proofs (user_id,device_id,proof_id,plan_id,date,vendor,model) VALUES (?,?,?,?,?,?,?)`, userID, dev.ID, proofID, result.PlanID, p.Date, p.Vendor, p.Model); err != nil {
+						return err
+					}
+				}
+			}
 			if err := s.replaceReviewed(ctx, tx, userID, dev.ID, result.PlanID, change.Before, change.After, false); err != nil {
 				return err
 			}
@@ -188,10 +239,14 @@ func (s *Store) reconcile(ctx context.Context, user User, dev Device, req syncag
 
 func (s *Store) revertUsage(ctx context.Context, tx *sql.Tx, userID, deviceID int64, result syncagg.ReconcileResult) error {
 	var rows []syncagg.DailyModel
+	var extra []usageDay
 	for _, c := range result.Changes {
+		if len(c.After) == 0 {
+			extra = append(extra, usageDay{c.Tool, c.Date})
+		}
 		rows = append(rows, c.After...)
 	}
-	days, err := compareDays(ctx, tx, userID, deviceID, rows)
+	days, err := compareDays(ctx, tx, userID, deviceID, rows, extra...)
 	if err != nil {
 		return err
 	}

@@ -22,21 +22,26 @@ func keyOf(r syncagg.DailyModel) usageKey {
 }
 
 type dayComparison struct {
-	before, after                    []syncagg.DailyModel
-	writers                          map[usageKey]int64
-	global                           string
-	retired, otherAccount, ambiguous bool
+	codex                                      []syncagg.CodexProof
+	before, after                              []syncagg.DailyModel
+	writers                                    map[usageKey]int64
+	global                                     string
+	retired, otherAccount, ambiguous, withdraw bool
 }
 
 // Only the submitting device and explicitly named account can participate.
 // A missing day is not evidence of zero activity. Locking the user in
 // withUserTx serializes even the first write to a previously unseen key.
-func compareDays(ctx context.Context, tx *sql.Tx, userID, deviceID int64, rows []syncagg.DailyModel) (map[usageDay]*dayComparison, error) {
+func compareDays(ctx context.Context, tx *sql.Tx, userID, deviceID int64, rows []syncagg.DailyModel, extra ...usageDay) (map[usageDay]*dayComparison, error) {
 	days := map[usageDay]*dayComparison{}
-	if len(rows) == 0 {
+	if len(rows) == 0 && len(extra) == 0 {
 		return days, nil
 	}
-	from, to := rows[0].Date, rows[0].Date
+	from, to := "9999-12-31", "1000-01-01"
+	for _, day := range extra {
+		days[day] = &dayComparison{writers: map[usageKey]int64{}}
+		from, to = min(from, day.date), max(to, day.date)
+	}
 	for _, r := range rows {
 		from, to = min(from, r.Date), max(to, r.Date)
 		day := dayOf(r)
@@ -141,7 +146,7 @@ func decreased(before, after syncagg.DailyModel) bool {
 // aggregate in a represented day cannot silently become a new baseline.
 func (d *dayComparison) needsReview() (bool, error) {
 	after := indexUsage(d.after)
-	review := d.retired
+	review := d.retired || d.ambiguous || d.withdraw
 	// A legacy client must not put retained tokens back on an existing
 	// local request-only row alongside a global copy.
 	if d.global != "" || d.otherAccount {
@@ -189,13 +194,21 @@ func changesFor(days map[usageDay]*dayComparison, dev Device, user User) (syncag
 			d.ambiguous = true
 		}
 		reason := d.prove(dev.ID)
+		var proofs []syncagg.CodexProof
+		if len(d.codex) > 0 || d.withdraw {
+			reason = ""
+			if d.authorizedCorrection(dev.ID, user.SourceHMACKey) {
+				proofs = d.codex
+				reason = "codex_ledger_correction"
+			}
+		}
 		if reason == "" {
 			reason = "insufficient_evidence"
 			result.Status = "blocked"
 		} else if result.Status != "blocked" {
 			result.Status = "ready"
 		}
-		result.Changes = append(result.Changes, syncagg.ReconcileChange{Tool: day.tool, Date: day.date, Reason: reason, Before: d.before, After: d.after})
+		result.Changes = append(result.Changes, syncagg.ReconcileChange{Tool: day.tool, Date: day.date, Reason: reason, Before: d.before, After: d.after, Codex: proofs})
 	}
 	sort.Slice(result.Changes, func(i, j int) bool {
 		a, b := result.Changes[i], result.Changes[j]

@@ -17,12 +17,13 @@ import (
 )
 
 type reconcileFixture struct {
-	t     *testing.T
-	st    *Store
-	user  User
-	dev   Device
-	token string
-	h     http.Handler
+	binding string
+	t       *testing.T
+	st      *Store
+	user    User
+	dev     Device
+	token   string
+	h       http.Handler
 }
 
 func reconciliationDevice(t *testing.T, u User) reconcileFixture {
@@ -39,7 +40,7 @@ func reconciliationDevice(t *testing.T, u User) reconcileFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return reconcileFixture{t, st, u, dev, token, publishMux(t, newMemGit(publishReadme))}
+	return reconcileFixture{"", t, st, u, dev, token, publishMux(t, newMemGit(publishReadme))}
 }
 
 func (f reconcileFixture) row(tool, model string, amount, revision int64, scope syncagg.SourceScope) syncagg.DailyModel {
@@ -66,6 +67,9 @@ func (f reconcileFixture) send(method, path string, body any, want int) *httptes
 	}
 	r := httptest.NewRequest(method, "/api/v1/sync/"+path, bytes.NewReader(raw))
 	r.Header.Set("Authorization", "Bearer "+f.token)
+	if f.binding != "" {
+		r.Header.Set("X-WhereToken-Usage-Source", f.binding)
+	}
 	w := httptest.NewRecorder()
 	f.h.ServeHTTP(w, r)
 	if w.Code != want {
@@ -449,7 +453,7 @@ func TestReconcileConcurrentRetryAndRetiredKeyAlias(t *testing.T) {
 	done := make(chan error, 4)
 	for range 4 {
 		go func() {
-			_, err := f.st.reconcile(t.Context(), f.user, f.dev, req)
+			_, err := f.st.reconcile(t.Context(), f.user, f.dev, req, "")
 			done <- err
 		}()
 	}
@@ -479,4 +483,176 @@ func TestReconcileRejectsDamagedAudit(t *testing.T) {
 	f.send("POST", "reconcile", syncagg.ReconcileRequest{Action: "apply", PlanID: p.PlanID, Batch: b}, 409)
 	f.send("POST", "reconcile", syncagg.ReconcileRequest{Action: "undo", PlanID: p.PlanID}, 409)
 	f.total("codex", 100)
+}
+
+func TestReconcileCodexApprovedCorrectionAndRecovery(t *testing.T) {
+	for _, tc := range []struct{ old, next, requests, extra int64 }{
+		{140, 120, 2, 0}, {165, 145, 3, 0}, {140, 120, 2, 5}, {165, 145, 3, 5},
+	} {
+		f := reconciliationDevice(t, User{})
+		other := reconciliationDevice(t, f.user)
+		old := f.row("codex", "gpt", tc.old, 1, syncagg.ScopeDeviceLocal)
+		old.Requests = 3
+		next := old
+		next.Miss, next.Requests, next.Revision = tc.next+tc.extra, tc.requests, 2
+		if tc.extra > 0 {
+			next.Requests++
+		}
+		f.send("PUT", "batch", f.batch(old), 200)
+		foreign := other.row("codex", "gpt", tc.old, 1, syncagg.ScopeDeviceLocal)
+		foreign.Requests = 3
+		other.send("PUT", "batch", other.batch(foreign), 200)
+		b := f.batch(next)
+		proof := syncagg.CodexProof{ID: strings.Repeat("a", 64), Date: old.Date, Vendor: old.Vendor, Model: old.Model, Reason: "codex-mixed-overlap", FromVersion: 1, ToVersion: 4,
+			Anchor: syncagg.CodexAmounts{Miss: 100}, NextTotal: syncagg.CodexAmounts{Miss: tc.next}, Standalone: syncagg.CodexAmounts{Miss: 20, Requests: 1},
+			Before: syncagg.CodexAmounts{Miss: tc.old - 120, Requests: 1}, After: syncagg.CodexAmounts{Miss: tc.next - 120, Requests: tc.requests - 2}}
+		proof.Bind(f.user.SourceHMACKey, old, next)
+		b.CodexReceipts = []string{proof.ID}
+		f.send("PUT", "batch", b, 409)
+		f.reconcile("plan", "", b, "blocked")
+		req := syncagg.ReconcileRequest{Action: "plan", Batch: b, Codex: []syncagg.CodexProof{proof}}
+		check := func(want string) syncagg.ReconcileResult {
+			w := f.send("POST", "reconcile", req, 200)
+			var r syncagg.ReconcileResult
+			if json.Unmarshal(w.Body.Bytes(), &r) != nil || !r.Verify(req, f.dev.PublicID, f.user.SourceHMACKey) || r.Status != want {
+				t.Fatalf("unexpected %s response %s (want %s)", req.Action, r.Status, want)
+			}
+			return r
+		}
+		p := check("ready")
+		f.total("codex", tc.old*2)
+		altered := proof
+		altered.NextTotal.Miss++
+		req.Codex = []syncagg.CodexProof{altered}
+		f.send("POST", "reconcile", req, 400)
+		req.Codex = []syncagg.CodexProof{proof}
+		req.Action, req.PlanID = "apply", p.PlanID
+		check("applied")
+		check("applied")
+		f.total("codex", tc.old+next.Miss)
+		// An older writer cannot resurrect the duplicate or claim a
+		// second withdrawal by moving the same proof to a new revision.
+		old.Revision = 3
+		old.Requests = max(old.Requests, next.Requests)
+		f.send("PUT", "batch", f.batch(old), 409)
+		if tc.extra == 0 {
+			f.reconcile("undo", p.PlanID, syncagg.Batch{}, "reverted")
+			f.total("codex", tc.old*2)
+			req.Action, req.PlanID, req.Batch.IdempotencyKey = "plan", "", uniqueID(t)
+			check("blocked")
+		} else {
+			next.Miss += 3
+			next.Requests++
+			next.Revision++
+			growth := f.batch(next)
+			growth.CodexReceipts = b.CodexReceipts
+			f.send("PUT", "batch", growth, 200)
+			f.total("codex", tc.old+next.Miss)
+			f.send("POST", "reconcile", syncagg.ReconcileRequest{Action: "undo", PlanID: p.PlanID}, 409)
+		}
+	}
+}
+
+func TestReconcileCodexExactFullWithdrawal(t *testing.T) {
+	f := reconciliationDevice(t, User{})
+	old := f.row("codex", "only", 20, 1, syncagg.ScopeDeviceLocal)
+	old.Requests = 1
+	f.send("PUT", "batch", f.batch(old), 200)
+	p := syncagg.CodexProof{ID: strings.Repeat("e", 64), Reason: "codex-mixed-overlap", FromVersion: 1, ToVersion: 4, Date: old.Date, Vendor: old.Vendor, Model: old.Model, Before: syncagg.CodexAmounts{Miss: 20, Requests: 1}, Anchor: syncagg.CodexAmounts{Miss: 100}, NextTotal: syncagg.CodexAmounts{Miss: 120}, Standalone: syncagg.CodexAmounts{Miss: 20, Requests: 1}, WithdrawRevision: 2}
+	p.Bind(f.user.SourceHMACKey, old, syncagg.DailyModel{})
+	req := syncagg.ReconcileRequest{Action: "plan", Batch: f.batch(), Withdraw: []syncagg.CodexWithdrawal{p.Withdrawal()}}
+	req.Batch.CodexReceipts = []string{p.ID}
+	send := func(status string) syncagg.ReconcileResult {
+		w := f.send("POST", "reconcile", req, 200)
+		var r syncagg.ReconcileResult
+		if json.Unmarshal(w.Body.Bytes(), &r) != nil || !r.Verify(req, f.dev.PublicID, f.user.SourceHMACKey) || r.Status != status {
+			t.Fatalf("invalid %q result for %s, want %s", r.Status, req.Action, status)
+		}
+		return r
+	}
+	send("blocked")
+	req.Codex = []syncagg.CodexProof{p}
+	plan := send("ready")
+	if len(plan.Changes[0].After) > 0 {
+		t.Fatal("invented a zero row")
+	}
+	req.Action, req.PlanID = "apply", plan.PlanID
+	send("applied")
+	rows, err := f.st.ListUsage(t.Context(), f.user.ID, old.Date, old.Date)
+	if err != nil || len(rows) > 0 {
+		t.Fatal("whole duplicate not withdrawn")
+	}
+	old.Revision++
+	f.send("PUT", "batch", f.batch(old), 409)
+	f.reconcile("undo", plan.PlanID, syncagg.Batch{}, "reverted")
+	f.total("codex", 20)
+}
+
+func TestReconcileCodexRevisionChainAfterRePair(t *testing.T) {
+	for _, priorApplied := range []bool{false, true} {
+		f := reconciliationDevice(t, User{})
+		binding := strings.Repeat("8", 64)
+		f.binding = binding
+		if _, err := f.st.bindSource(t.Context(), f.dev, binding, ""); err != nil {
+			t.Fatal(err)
+		}
+		old := f.row("codex", "gpt", 165, 1, syncagg.ScopeDeviceLocal)
+		old.Output, old.Requests = 12, 3
+		f.send("PUT", "batch", f.batch(old), 200)
+		prior := syncagg.CodexProof{ID: strings.Repeat("1", 64), Date: old.Date, Vendor: old.Vendor, Model: old.Model, FromVersion: 1, ToVersion: 2, Reason: "codex-inclusive-output", Inclusive: true, Anchor: syncagg.CodexAmounts{Miss: 100}, NextTotal: syncagg.CodexAmounts{Miss: 145, Output: 10, Reasoning: 2}, Before: syncagg.CodexAmounts{Miss: 45, Output: 12, Reasoning: 2, Requests: 1}, After: syncagg.CodexAmounts{Miss: 45, Output: 10, Reasoning: 2, Requests: 1}}
+		apply := func(proof syncagg.CodexProof, next syncagg.DailyModel, receipts []string) {
+			proof.Bind(f.user.SourceHMACKey, old, next)
+			b := f.batch(next)
+			b.CodexReceipts = receipts
+			req := syncagg.ReconcileRequest{Action: "plan", Batch: b, Codex: []syncagg.CodexProof{proof}}
+			var result syncagg.ReconcileResult
+			w := f.send("POST", "reconcile", req, 200)
+			if json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Status != "ready" || !result.Verify(req, f.dev.PublicID, f.user.SourceHMACKey) {
+				t.Fatal("invalid ledger chain plan")
+			}
+			req.Action, req.PlanID = "apply", result.PlanID
+			f.send("POST", "reconcile", req, 200)
+			old = next
+		}
+		next := old
+		next.Output, next.Revision = 10, 2
+		if priorApplied {
+			apply(prior, next, []string{prior.ID})
+		}
+		g := reconciliationDevice(t, f.user)
+		if err := f.st.RevokeDevice(t.Context(), f.user.ID, f.dev.PublicID); err != nil {
+			t.Fatal(err)
+		}
+		if id, err := f.st.bindSource(t.Context(), g.dev, binding, ""); err != nil || id != f.dev.PublicID {
+			t.Fatal("logical source not recovered")
+		}
+		f.token = g.token
+		next.Miss, next.Revision = 145, 3
+		final := syncagg.CodexProof{ID: strings.Repeat("2", 64), Date: old.Date, Vendor: old.Vendor, Model: old.Model, FromVersion: 2, ToVersion: 4, Reason: "codex-mixed-overlap", Inclusive: true, Anchor: prior.Anchor, NextTotal: prior.NextTotal, Before: prior.After, After: syncagg.CodexAmounts{Miss: 25, Output: 10, Reasoning: 2, Requests: 1}, Standalone: syncagg.CodexAmounts{Miss: 20, Requests: 1}, PriorID: prior.ID, PriorBefore: prior.Before}
+		apply(final, next, []string{prior.ID, final.ID})
+		f.total("codex", 155)
+		var n int
+		if err := f.st.db.QueryRow("SELECT COUNT(*) FROM usage_codex_proofs WHERE user_id=?", f.user.ID).Scan(&n); err != nil || n != 2 {
+			t.Fatal("missing or duplicated receipts")
+		}
+	}
+}
+
+func TestReconcileRequiresEnrolledLedgerBinding(t *testing.T) {
+	f := reconciliationDevice(t, User{})
+	old := f.row("codex", "previous", 100, 1, syncagg.ScopeDeviceLocal)
+	next := f.row("codex", "current", 100, 2, syncagg.ScopeDeviceLocal)
+	f.send("PUT", "batch", f.batch(old), 200)
+	b := f.batch(next)
+	p := f.reconcile("plan", "", b, "ready")
+	id := strings.Repeat("3", 64)
+	if _, err := f.st.bindSource(t.Context(), f.dev, id, ""); err != nil {
+		t.Fatal(err)
+	}
+	req := syncagg.ReconcileRequest{Action: "apply", Batch: b, PlanID: p.PlanID}
+	f.send("POST", "reconcile", req, 403)
+	f.binding = strings.Repeat("9", 64)
+	f.send("POST", "reconcile", req, 403)
+	f.binding = id
+	f.reconcile("apply", p.PlanID, b, "applied")
 }

@@ -39,6 +39,7 @@ type BuildInput struct {
 }
 
 type Batch struct {
+	CodexReceipts       []string     `json:"codex_receipts,omitempty"`
 	SchemaVersion       int          `json:"schema_version"`
 	IdempotencyKey      string       `json:"idempotency_key,omitempty"`
 	DeviceID            string       `json:"device_id"`
@@ -275,6 +276,11 @@ func DecodeBatch(raw []byte) (Batch, error) {
 func (b Batch) Validate() error {
 	if b.SchemaVersion != SchemaVersion || b.DeviceID == "" || len(b.IdempotencyKey) > 64 {
 		return fmt.Errorf("invalid sync envelope")
+	}
+	for i, id := range b.CodexReceipts {
+		if !ValidReviewID(id) || (i > 0 && b.CodexReceipts[i-1] >= id) {
+			return fmt.Errorf("invalid correction receipts")
+		}
 	}
 	seen := map[rowKey]bool{}
 	for _, r := range b.DailyModelUsage {
