@@ -4,12 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -387,19 +388,30 @@ func TestProfileRefreshAuthAndRateLimitDoNotDeleteTokenOrLoop(t *testing.T) {
 }
 
 func TestProfileRefreshHTTPClientTimesOut(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ln.Close()
-	go func() {
-		conn, err := ln.Accept()
-		if err != nil {
+	// A timed-out GET is retried once. Observe each cancellation at the
+	// server, independently of the local scan and refresh state writes.
+	var gets atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			t.Errorf("unexpected refresh method %s", r.Method)
+			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-		time.Sleep(2 * time.Second)
-		_ = conn.Close()
-	}()
+		gets.Add(1)
+		select {
+		case <-r.Context().Done():
+		case <-time.After(2 * time.Second):
+			t.Error("refresh client did not cancel the stalled GET")
+			w.WriteHeader(http.StatusGatewayTimeout)
+		}
+	}))
+	defer server.Close()
+	// Keep the fallback proxy local too, even on hosts with a system proxy.
+	proxy := filepath.Join(t.TempDir(), "proxy")
+	if err := os.WriteFile(proxy, []byte(server.URL), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("WHERETOKEN_PROXY_FILE", proxy)
 	old := profileRefreshTimeout
 	profileRefreshTimeout = 200 * time.Millisecond
 	defer func() { profileRefreshTimeout = old }()
@@ -410,24 +422,27 @@ func TestProfileRefreshHTTPClientTimesOut(t *testing.T) {
 		credstore.KeyDeviceToken: "wtd_1.tok",
 		credstore.KeyLogin:       "rainhuang0220",
 	}}
-	app.Creds.(*memCreds).m[credstore.KeyService] = serviceID("http://" + ln.Addr().String())
+	app.Creds.(*memCreds).m[credstore.KeyService] = serviceID(server.URL)
 	app.LookupEnv = func(k string) string {
 		if k == "WHERETOKEN_HOSTED_URL" {
-			return "http://" + ln.Addr().String()
+			return server.URL
 		}
 		return ""
 	}
 	app.Scan = func(adapter.Home) scan.Result {
-		ev := event.UsageEvent{Source: "claude", Vendor: "anthropic", Timestamp: time.Date(2026, 9, 25, 14, 0, 0, 0, time.UTC), Miss: 12_000, Quality: event.QualityAuthoritative}
+		ev := event.UsageEvent{Source: "claude", Vendor: "anthropic", Timestamp: app.Now(), Miss: 12_000, Quality: event.QualityAuthoritative}
 		return scan.Result{Events: []event.UsageEvent{ev}}
 	}
-	start := time.Now()
 	code := app.Run()
 	if code != ExitFail {
 		t.Fatalf("exit %d %s", code, errb.String())
 	}
-	if time.Since(start) > 2*time.Second {
-		t.Fatalf("refresh waited %s without a client timeout", time.Since(start))
+	if got := gets.Load(); got != 2 {
+		t.Fatalf("stalled GETs = %d, want initial request and one retry", got)
+	}
+	state, err := publicprofile.LoadRefreshState(publicprofile.RefreshStatePath(home))
+	if err != nil || state.Publication.Category != "FETCH_TIMEOUT" {
+		t.Fatalf("refresh category = %q, err = %v", state.Publication.Category, err)
 	}
 	if strings.Contains(errb.String(), "wtd_1") || strings.Contains(errb.String(), "Bearer") {
 		t.Fatalf("timeout log leaked a credential: %s", errb.String())
