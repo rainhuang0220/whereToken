@@ -1,0 +1,280 @@
+name: Published v0.7.28 on native Windows
+on:
+  push:
+    branches: [codex/verify-v0728-windows-arm64]
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    name: Windows ARM64 / ${{ matrix.shell }} / ${{ matrix.scenario }}
+    runs-on: windows-11-arm
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        shell: [cmd, powershell]
+        scenario: [clean, upgrade]
+    env:
+      WHERETOKEN_OFFLINE: '1'
+      WHERETOKEN_COMMUNITY: 'off'
+      WHERETOKEN_HOSTED_URL: 'http://127.0.0.1:1'
+      WT_SCENARIO: ${{ matrix.scenario }}
+      WT_EXE_27: '3ee1d8ce6af7a428c28c7163a44a5892499481eac68152b35e1d550cb14dde7b'
+      WT_EXE_28: 'bc8e59658433aec73ae69071139fa64cf31ab19b491f2c6d2c20ae712e8982c9'
+      WT_ZIP_28: '29c6e55ba8e47aba6ed56ca24c77defa7d273e9d2eced035185e245ebcc383d7'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 8cdda90a807b8ab5e2606f5a131f8ae733276c9d # v0.7.28
+          persist-credentials: false
+
+      - name: Confirm native runner, release archive and isolated fixtures
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $os = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture
+          $cpu = (Get-CimInstance Win32_Processor | Select-Object -First 1).Architecture
+          Write-Host "runner=$env:RUNNER_ARCH OS=$os Win32_Processor.Architecture=$cpu"
+          if ($env:RUNNER_ARCH -ne 'ARM64' -or $os -ne 'Arm64' -or $cpu -ne 12) { throw 'native Windows ARM64 required' }
+          if ($env:WHERETOKEN_RELEASE_URL -or $env:WHERETOKEN_REPO -or $env:PREFIX -or $env:BIN_DIR) { throw 'unexpected installer override' }
+          if (Get-Command wheretoken -ErrorAction SilentlyContinue) { throw 'not a clean machine' }
+          $zip = Join-Path $env:RUNNER_TEMP 'arm64.zip'
+          Invoke-WebRequest 'https://github.com/rainhuang0220/whereToken/releases/download/v0.7.28/wheretoken_windows_arm64.zip' -OutFile $zip
+          if ((Get-FileHash $zip).Hash -ne $env:WT_ZIP_28) { throw 'archive hash' }
+          $unpack = Join-Path $env:RUNNER_TEMP 'unpacked'
+          Expand-Archive -LiteralPath $zip -DestinationPath $unpack
+          if ((Get-FileHash (Join-Path $unpack 'wheretoken.exe')).Hash -ne $env:WT_EXE_28) { throw 'archive contents' }
+          Write-Host "release ZIP SHA256=$env:WT_ZIP_28"
+          $dst = Join-Path $env:RUNNER_TEMP 'fixture\.kimi-code\sessions\x\s\agents\main'
+          New-Item -Path $dst -ItemType Directory -Force | Out-Null
+          Copy-Item testdata\adapters\kimi\session\agents\main\wire.jsonl $dst
+
+          # Keep opaque PATH entries on this disposable runner. Compare raw registry values.
+          $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
+          try {
+            $prior = $key.GetValue('Path', '', 'DoNotExpandEnvironmentNames') + ';C:\wt !& entry\%SystemRoot%'
+            $prior | Set-Content -LiteralPath "$env:RUNNER_TEMP\prior.txt" -Encoding utf8BOM -NoNewline
+            $key.SetValue('Path', $prior, 'ExpandString')
+          } finally { $key.Dispose() }
+
+          # Both shells perform real installs and invoke the CLI by name. This helper
+          # only validates captured output, hashes, PE headers, and inherited PATH.
+          @'
+          $ErrorActionPreference = 'Stop'
+          $bin = Join-Path $env:LOCALAPPDATA 'whereToken\bin'
+          $exe = Join-Path $bin 'wheretoken.exe'
+          $resolved = Get-Content -LiteralPath "$env:RUNNER_TEMP\resolved.txt" -TotalCount 1
+          if ($resolved -ne $exe) { throw 'command did not resolve to default user bin' }
+          if ($env:Path -cne "$bin;$env:WT_PRIOR_PATH") { throw 'process PATH changed or duplicated' }
+          $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment')
+          try {
+            $raw = $key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+            $prior = Get-Content -LiteralPath "$env:RUNNER_TEMP\prior.txt" -Raw
+            if ($raw -cne "$bin;$prior") { throw 'user PATH changed or duplicated' }
+          } finally { $key.Dispose() }
+          $expected = if ($env:WHERETOKEN_VERSION -eq '0.7.27') { $env:WT_EXE_27 } else { $env:WT_EXE_28 }
+          $hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+          if ($hash -ne $expected) { throw 'installed executable hash' }
+          $bytes = [IO.File]::ReadAllBytes($exe)
+          $pe = [BitConverter]::ToInt32($bytes, 0x3c)
+          if ([BitConverter]::ToUInt16($bytes,0) -ne 0x5a4d -or [BitConverter]::ToUInt32($bytes,$pe) -ne 0x4550 -or [BitConverter]::ToUInt16($bytes,$pe+4) -ne 0xaa64) { throw 'not an ARM64 PE' }
+          $version = (Get-Content -LiteralPath "$env:RUNNER_TEMP\version.txt" -Raw).Trim()
+          if ($version -cne "wheretoken $env:WHERETOKEN_VERSION") { throw 'version' }
+          $record = Get-Content -LiteralPath "$env:RUNNER_TEMP\usage.json" -Raw | ConvertFrom-Json
+          if ($record.total -ne 1185) { throw 'Kimi fixture total' }
+          Write-Host "OK $version PE=0xAA64 SHA256=$hash command=resolved PATH=exact total=$($record.total)"
+          '@ | Set-Content -LiteralPath "$env:RUNNER_TEMP\verify.ps1" -Encoding utf8BOM
+
+      - name: Install, resolve, run and reinstall in one cmd.exe
+        if: matrix.shell == 'cmd'
+        shell: cmd
+        run: |
+          @echo off
+          setlocal EnableExtensions DisableDelayedExpansion
+          set "WHERETOKEN_HOME=%RUNNER_TEMP%\fixture"
+          set "PATH=%PATH%;C:\wt !& entry\%%SystemRoot%%"
+          set "WT_PRIOR_PATH=%PATH%"
+          if "%WT_SCENARIO%"=="upgrade" (
+            call :install 0.7.27
+            if errorlevel 1 exit /b 1
+          )
+          call :install 0.7.28
+          if errorlevel 1 exit /b 1
+          call :install 0.7.28
+          if errorlevel 1 exit /b 1
+          exit /b 0
+
+          :install
+          set "WHERETOKEN_VERSION=%~1"
+          call scripts\install.cmd
+          if errorlevel 1 exit /b 1
+          where.exe wheretoken > "%RUNNER_TEMP%\resolved.txt" || exit /b 1
+          wheretoken --version > "%RUNNER_TEMP%\version.txt" || exit /b 1
+          wheretoken > nul || exit /b 1
+          wheretoken --explain --json --quiet > "%RUNNER_TEMP%\usage.json" || exit /b 1
+          powershell.exe -NoProfile -NonInteractive -File "%RUNNER_TEMP%\verify.ps1"
+          if errorlevel 1 exit /b 1
+          exit /b 0
+
+      - name: Install, resolve, run and reinstall in one Windows PowerShell
+        if: matrix.shell == 'powershell'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:WHERETOKEN_HOME = Join-Path $env:RUNNER_TEMP 'fixture'
+          $env:Path += ';C:\wt !& entry\%SystemRoot%'
+          $env:WT_PRIOR_PATH = $env:Path
+          $versions = @('0.7.28', '0.7.28')
+          if ($env:WT_SCENARIO -eq 'upgrade') { $versions = @('0.7.27') + $versions }
+          foreach ($v in $versions) {
+            $env:WHERETOKEN_VERSION = $v
+            & .\scripts\install.ps1
+            if ($LASTEXITCODE) { throw 'install' }
+            (Get-Command wheretoken -CommandType Application).Source | Set-Content "$env:RUNNER_TEMP\resolved.txt" -Encoding UTF8
+            wheretoken --version | Set-Content "$env:RUNNER_TEMP\version.txt" -Encoding UTF8
+            if ($LASTEXITCODE) { throw 'version command' }
+            wheretoken | Out-Null
+            if ($LASTEXITCODE) { throw 'report' }
+            wheretoken --explain --json --quiet | Set-Content "$env:RUNNER_TEMP\usage.json" -Encoding UTF8
+            if ($LASTEXITCODE) { throw 'JSON report' }
+            & "$env:RUNNER_TEMP\verify.ps1"
+          }
+
+  install_x64:
+    name: Windows X64 / ${{ matrix.shell }} / ${{ matrix.scenario }}
+    runs-on: windows-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        shell: [cmd, powershell]
+        scenario: [clean, upgrade]
+    env:
+      WHERETOKEN_OFFLINE: '1'
+      WHERETOKEN_COMMUNITY: 'off'
+      WHERETOKEN_HOSTED_URL: 'http://127.0.0.1:1'
+      WT_SCENARIO: ${{ matrix.scenario }}
+      WT_EXE_27: '8ae48f5f9aa9128305b6a2e18accf991715e6af7c7cb8ebac26c64d2d20246ed'
+      WT_EXE_28: '19b9d59ce9659bad30ccd8757f563df948a9256d348c3be7675936ca870e652c'
+      WT_ZIP_28: '200504044af4ac44916241d87a89fe24969dd80259b3fab1fcbfdc345ee90b9a'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 8cdda90a807b8ab5e2606f5a131f8ae733276c9d # v0.7.28
+          persist-credentials: false
+
+      - name: Confirm native runner, release archive and isolated fixtures
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $os = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture
+          $cpu = (Get-CimInstance Win32_Processor | Select-Object -First 1).Architecture
+          Write-Host "runner=$env:RUNNER_ARCH OS=$os Win32_Processor.Architecture=$cpu"
+          if ($env:RUNNER_ARCH -ne 'X64' -or $os -ne 'X64' -or $cpu -ne 9) { throw 'native Windows X64 required' }
+          if ($env:WHERETOKEN_RELEASE_URL -or $env:WHERETOKEN_REPO -or $env:PREFIX -or $env:BIN_DIR) { throw 'unexpected installer override' }
+          if (Get-Command wheretoken -ErrorAction SilentlyContinue) { throw 'not a clean machine' }
+          $zip = Join-Path $env:RUNNER_TEMP 'amd64.zip'
+          Invoke-WebRequest 'https://github.com/rainhuang0220/whereToken/releases/download/v0.7.28/wheretoken_windows_amd64.zip' -OutFile $zip
+          if ((Get-FileHash $zip).Hash -ne $env:WT_ZIP_28) { throw 'archive hash' }
+          $unpack = Join-Path $env:RUNNER_TEMP 'unpacked'
+          Expand-Archive -LiteralPath $zip -DestinationPath $unpack
+          if ((Get-FileHash (Join-Path $unpack 'wheretoken.exe')).Hash -ne $env:WT_EXE_28) { throw 'archive contents' }
+          Write-Host "release ZIP SHA256=$env:WT_ZIP_28"
+          $dst = Join-Path $env:RUNNER_TEMP 'fixture\.kimi-code\sessions\x\s\agents\main'
+          New-Item -Path $dst -ItemType Directory -Force | Out-Null
+          Copy-Item testdata\adapters\kimi\session\agents\main\wire.jsonl $dst
+
+          # Keep opaque PATH entries on this disposable runner. Compare raw registry values.
+          $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
+          try {
+            $prior = $key.GetValue('Path', '', 'DoNotExpandEnvironmentNames') + ';C:\wt !& entry\%SystemRoot%'
+            $prior | Set-Content -LiteralPath "$env:RUNNER_TEMP\prior.txt" -Encoding utf8BOM -NoNewline
+            $key.SetValue('Path', $prior, 'ExpandString')
+          } finally { $key.Dispose() }
+
+          # Both shells perform real installs and invoke the CLI by name. This helper
+          # only validates captured output, hashes, PE headers, and inherited PATH.
+          @'
+          $ErrorActionPreference = 'Stop'
+          $bin = Join-Path $env:LOCALAPPDATA 'whereToken\bin'
+          $exe = Join-Path $bin 'wheretoken.exe'
+          $resolved = Get-Content -LiteralPath "$env:RUNNER_TEMP\resolved.txt" -TotalCount 1
+          if ($resolved -ne $exe) { throw 'command did not resolve to default user bin' }
+          if ($env:Path -cne "$bin;$env:WT_PRIOR_PATH") { throw 'process PATH changed or duplicated' }
+          $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment')
+          try {
+            $raw = $key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+            $prior = Get-Content -LiteralPath "$env:RUNNER_TEMP\prior.txt" -Raw
+            if ($raw -cne "$bin;$prior") { throw 'user PATH changed or duplicated' }
+          } finally { $key.Dispose() }
+          $expected = if ($env:WHERETOKEN_VERSION -eq '0.7.27') { $env:WT_EXE_27 } else { $env:WT_EXE_28 }
+          $hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+          if ($hash -ne $expected) { throw 'installed executable hash' }
+          $bytes = [IO.File]::ReadAllBytes($exe)
+          $pe = [BitConverter]::ToInt32($bytes, 0x3c)
+          if ([BitConverter]::ToUInt16($bytes,0) -ne 0x5a4d -or [BitConverter]::ToUInt32($bytes,$pe) -ne 0x4550 -or [BitConverter]::ToUInt16($bytes,$pe+4) -ne 0x8664) { throw 'not an X64 PE' }
+          $version = (Get-Content -LiteralPath "$env:RUNNER_TEMP\version.txt" -Raw).Trim()
+          if ($version -cne "wheretoken $env:WHERETOKEN_VERSION") { throw 'version' }
+          $record = Get-Content -LiteralPath "$env:RUNNER_TEMP\usage.json" -Raw | ConvertFrom-Json
+          if ($record.total -ne 1185) { throw 'Kimi fixture total' }
+          Write-Host "OK $version PE=0x8664 SHA256=$hash command=resolved PATH=exact total=$($record.total)"
+          '@ | Set-Content -LiteralPath "$env:RUNNER_TEMP\verify.ps1" -Encoding utf8BOM
+
+      - name: Install, resolve, run and reinstall in one cmd.exe
+        if: matrix.shell == 'cmd'
+        shell: cmd
+        run: |
+          @echo off
+          setlocal EnableExtensions DisableDelayedExpansion
+          set "WHERETOKEN_HOME=%RUNNER_TEMP%\fixture"
+          set "PATH=%PATH%;C:\wt !& entry\%%SystemRoot%%"
+          set "WT_PRIOR_PATH=%PATH%"
+          if "%WT_SCENARIO%"=="upgrade" (
+            call :install 0.7.27
+            if errorlevel 1 exit /b 1
+          )
+          call :install 0.7.28
+          if errorlevel 1 exit /b 1
+          call :install 0.7.28
+          if errorlevel 1 exit /b 1
+          exit /b 0
+
+          :install
+          set "WHERETOKEN_VERSION=%~1"
+          call scripts\install.cmd
+          if errorlevel 1 exit /b 1
+          where.exe wheretoken > "%RUNNER_TEMP%\resolved.txt" || exit /b 1
+          wheretoken --version > "%RUNNER_TEMP%\version.txt" || exit /b 1
+          wheretoken > nul || exit /b 1
+          wheretoken --explain --json --quiet > "%RUNNER_TEMP%\usage.json" || exit /b 1
+          powershell.exe -NoProfile -NonInteractive -File "%RUNNER_TEMP%\verify.ps1"
+          if errorlevel 1 exit /b 1
+          exit /b 0
+
+      - name: Install, resolve, run and reinstall in one Windows PowerShell
+        if: matrix.shell == 'powershell'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:WHERETOKEN_HOME = Join-Path $env:RUNNER_TEMP 'fixture'
+          $env:Path += ';C:\wt !& entry\%SystemRoot%'
+          $env:WT_PRIOR_PATH = $env:Path
+          $versions = @('0.7.28', '0.7.28')
+          if ($env:WT_SCENARIO -eq 'upgrade') { $versions = @('0.7.27') + $versions }
+          foreach ($v in $versions) {
+            $env:WHERETOKEN_VERSION = $v
+            & .\scripts\install.ps1
+            if ($LASTEXITCODE) { throw 'install' }
+            (Get-Command wheretoken -CommandType Application).Source | Set-Content "$env:RUNNER_TEMP\resolved.txt" -Encoding UTF8
+            wheretoken --version | Set-Content "$env:RUNNER_TEMP\version.txt" -Encoding UTF8
+            if ($LASTEXITCODE) { throw 'version command' }
+            wheretoken | Out-Null
+            if ($LASTEXITCODE) { throw 'report' }
+            wheretoken --explain --json --quiet | Set-Content "$env:RUNNER_TEMP\usage.json" -Encoding UTF8
+            if ($LASTEXITCODE) { throw 'JSON report' }
+            & "$env:RUNNER_TEMP\verify.ps1"
+          }
