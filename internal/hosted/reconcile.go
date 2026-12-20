@@ -150,6 +150,11 @@ func (s *Store) reconcile(ctx context.Context, user User, dev Device, req syncag
 					if reverted.Valid || !bytes.Equal(stored, batchHash) {
 						return errReconciliationChanged
 					}
+					if req.CursorHistory {
+						if err := checkCursorReplay(ctx, tx, userID, dev.ID, req, result.Changes); err != nil {
+							return err
+						}
+					}
 					result.Status = "applied"
 					return nil
 				}
@@ -200,7 +205,7 @@ func (s *Store) reconcile(ctx context.Context, user User, dev Device, req syncag
 			return err
 		}
 		if req.CursorHistory {
-			result, err = cursorHistoryChanges(ctx, tx, userID, dev.ID, req.CursorSource(), days)
+			result, err = cursorHistoryChanges(ctx, tx, userID, dev.ID, req, days)
 		} else {
 			result, err = changesFor(days, dev, user)
 		}

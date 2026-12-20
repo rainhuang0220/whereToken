@@ -2,9 +2,10 @@ package hosted
 
 import (
 	"encoding/json"
+	"testing"
+
 	"github.com/rainhuang0220/whereToken/internal/event"
 	"github.com/rainhuang0220/whereToken/internal/syncagg"
-	"testing"
 )
 
 func TestCursorHistoryExchange(t *testing.T) {
@@ -68,4 +69,46 @@ func TestCursorHistoryExchange(t *testing.T) {
 	req = syncagg.ReconcileRequest{Action: "undo", PlanID: plan.PlanID}
 	call("reverted")
 	total(200)
+}
+
+func TestCursorHistoryRetryRequiresCurrentPrefix(t *testing.T) {
+	for _, change := range []string{"amount", "extra model", "writer", "extra day"} {
+		t.Run(change, func(t *testing.T) {
+			f := reconciliationDevice(t, User{})
+			row := f.row("cursor", "v1", 100, 1, syncagg.ScopeAccountGlobal)
+			row.Derivation = event.DeriveProviderAPI
+			prior := row
+			prior.Date = "2026-10-01"
+			f.send("PUT", "batch", f.batch(prior, row), 200)
+			row.Revision++
+			req := syncagg.ReconcileRequest{Action: "plan", CursorHistory: true, Batch: f.batch(row)}
+			var plan syncagg.ReconcileResult
+			w := f.send("POST", "reconcile", req, 200)
+			if err := json.Unmarshal(w.Body.Bytes(), &plan); err != nil || len(plan.Changes) != 1 || plan.Changes[0].Reason != "cursor_prefix" {
+				t.Fatalf("missing prefix: %v", err)
+			}
+			req.Action, req.PlanID = "apply", plan.PlanID
+			f.send("POST", "reconcile", req, 200)
+			f.send("POST", "reconcile", req, 200)
+			prior.Revision++
+			switch change {
+			case "amount":
+				prior.Miss++
+				f.send("PUT", "batch", f.batch(prior), 200)
+			case "extra model":
+				another := prior
+				another.Model = "v2"
+				f.send("PUT", "batch", f.batch(prior, another), 200)
+			case "writer":
+				other := independentDevice(t, f.user)
+				if _, err := f.st.db.ExecContext(t.Context(), "UPDATE usage_daily_model SET writer_device_id=? WHERE user_id=? AND date=?", other.dev.ID, f.user.ID, prior.Date); err != nil {
+					t.Fatal(err)
+				}
+			case "extra day":
+				prior.Date = "2026-09-30"
+				f.send("PUT", "batch", f.batch(prior), 200)
+			}
+			f.send("POST", "reconcile", req, 409)
+		})
+	}
 }
