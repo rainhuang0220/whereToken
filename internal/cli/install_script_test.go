@@ -431,10 +431,55 @@ func TestReleaseWorkflowInstallsNodeBeforeGoreleaser(t *testing.T) {
 			t.Errorf("release workflow must not include %q", bad)
 		}
 	}
-	sections := strings.Split(s, "\n  windows:\n")
-	if len(sections) != 2 || strings.Count(s, "id-token: write") != 1 ||
-		!strings.Contains(strings.Split(sections[1], "\n  publish:\n")[0], "id-token: write") {
+	if !oidcOnlyInWindowsJob(s) {
 		t.Fatal("only the Windows signing job may request OIDC tokens")
+	}
+}
+
+// Check the workflow's block-style job permissions. End the scope at the
+// next sibling, regardless of which job follows Windows or the checkout EOL.
+func oidcOnlyInWindowsJob(workflow string) bool {
+	var windows, permissions bool
+	grants := 0
+	for raw := range strings.Lines(workflow) {
+		line := strings.TrimRight(raw, "\r\n \t")
+		if line == "" || strings.HasPrefix(strings.TrimSpace(line), "#") {
+			continue
+		}
+		if !strings.HasPrefix(line, "    ") {
+			windows = line == "  windows:"
+		}
+		if !strings.HasPrefix(line, "      ") {
+			permissions = line == "    permissions:"
+		}
+		if strings.Contains(line, "id-token:") {
+			if !windows || !permissions || line != "      id-token: write" {
+				return false
+			}
+			grants++
+		}
+	}
+	return grants == 1
+}
+
+func TestReleaseOIDCScopeAcrossCheckouts(t *testing.T) {
+	const jobs = "jobs:\n  windows:\n    runs-on: windows-2025\n"
+	const permission = "    permissions:\n      id-token: write\n"
+	for _, tc := range []struct {
+		name, workflow string
+		want           bool
+	}{
+		{"windows", jobs + permission, true},
+		{"absent", jobs, false},
+		{"other job", jobs + "  other:\n" + permission, false},
+		{"duplicate", jobs + permission + "  publish:\n" + permission, false},
+		{"outside permissions", jobs + "    env:\n      id-token: write\n", false},
+	} {
+		for _, eol := range []string{"\n", "\r\n"} {
+			if oidcOnlyInWindowsJob(strings.ReplaceAll(tc.workflow, "\n", eol)) != tc.want {
+				t.Errorf("%s with line ending %q: expected %t", tc.name, eol, tc.want)
+			}
+		}
 	}
 }
 
