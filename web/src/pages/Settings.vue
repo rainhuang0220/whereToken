@@ -111,7 +111,7 @@ async function revoke(id: string) {
 async function del(kind: 'usage' | 'account') {
   if (pending.value !== kind) {
     pending.value = kind
-    msg.value = kind === 'usage' ? '再点一次以删除云端用量。设备仍保留。' : '再点一次将删除账号和全部云端数据。已连接的 CLI 会失效。'
+    msg.value = kind === 'usage' ? '再点一次以删除云端用量。设备仍连接，各设备的自动同步将暂停。本机记录会保留。' : '再点一次将删除账号和全部云端数据。已连接的 CLI 会失效。'
     return
   }
   busy.value = true
@@ -131,7 +131,7 @@ async function del(kind: 'usage' | 'account') {
     window.location.assign('/login')
     return
   }
-  msg.value = '已删除云端用量，账号仍保留'
+  msg.value = '已删除云端用量，保留账号和设备。各设备需手动同步成功或重新登录后，才能恢复自动同步。'
 }
 </script>
 
@@ -245,7 +245,9 @@ async function del(kind: 'usage' | 'account') {
     <section v-else class="why">
       <p class="cold-kicker">同步与隐私</p>
       <p class="status-line">最近同步 {{ when(lastSync) }}</p>
-      <p class="note">首次连接会自动同步。之后可运行 <code>wheretoken sync</code> 更新。浏览器不能替你扫描本机。</p>
+      <p class="note">支持自动同步的客户端会在新配对获准且首次同步成功后，每 30 分钟检查是否需要核对私有用量。旧配对和使用 <code>--no-sync</code> 的配对不会自动启用。后台任务不会更新公开主页。</p>
+      <p class="note">在设备上运行 <code>wheretoken sync auto status</code> 查看上次结果，用 <code>wheretoken sync auto on</code> 启用或用 <code>wheretoken sync auto off</code> 停用。浏览器不能替你扫描本机。</p>
+      <p class="note">手动同步会同时尝试更新脱敏的公开主页快照。</p>
       <CopyCommand command="wheretoken sync" />
       <p class="cold-kicker">会同步</p>
       <ul>
@@ -256,6 +258,7 @@ async function del(kind: 'usage' | 'account') {
         <li v-for="item in neverSyncedItems" :key="item">{{ item }}</li>
       </ul>
       <p class="cold-kicker">危险操作</p>
+      <p class="note">删除云端用量后，各设备会暂停自动同步。之后在某台设备上手动运行 <code>wheretoken sync</code> 成功或重新登录，可恢复该设备的同步，并可能重新上传本机历史记录。</p>
       <div class="period">
         <button type="button" class="lever danger" :disabled="busy" @click="del('usage')">
           {{ pending === 'usage' ? '确认删除用量' : '删除已同步数据' }}
