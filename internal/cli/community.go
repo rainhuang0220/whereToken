@@ -20,7 +20,7 @@ func (a *App) attachCommunity(snap *report.Snapshot, flags Flags, home adapter.H
 		Home:    home,
 		Getenv:  a.LookupEnv,
 		Offline: a.wantOffline(flags),
-		OptOut:  flags.NoCommunity,
+		OptOut:  flags.NoCommunity || a.alternateUsage(flags),
 		Version: a.Version,
 		Now:     a.Now(),
 		Loc:     a.Loc,

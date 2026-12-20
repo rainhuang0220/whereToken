@@ -64,16 +64,17 @@ var (
 )
 
 // A fully withdrawn day can have no aggregate left. Its audit trail
-// must still prevent a fresh pairing from bypassing the retired key.
+// must still prevent a fresh pairing from bypassing the withdrawal.
 const sourceHistory = `(
  SELECT device_id,date FROM usage_daily_model WHERE user_id=? AND device_id>0
  UNION ALL SELECT actor_device_id,date FROM usage_retired_keys WHERE user_id=?
  UNION ALL SELECT device_id,date FROM usage_codex_proofs WHERE user_id=?
  UNION ALL SELECT device_id,DATE(applied_at) FROM usage_reconciliations WHERE user_id=?
+ UNION ALL SELECT device_id,date FROM usage_history_repairs WHERE user_id=? AND reverted_at IS NULL
 ) h`
 
 func sourceOwnership(ctx context.Context, tx *sql.Tx, uid, id int64) (own, other bool, err error) {
-	err = tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(h.device_id=?),0),COALESCE(MAX(h.device_id<>?),0) FROM `+sourceHistory, id, id, uid, uid, uid, uid).Scan(&own, &other)
+	err = tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(h.device_id=?),0),COALESCE(MAX(h.device_id<>?),0) FROM `+sourceHistory, id, id, uid, uid, uid, uid, uid).Scan(&own, &other)
 	return
 }
 
@@ -162,7 +163,7 @@ func bindSourceTx(ctx context.Context, tx *sql.Tx, dev Device, binding, choice s
 			err = tx.QueryRowContext(ctx, `SELECT d.id FROM devices d WHERE d.user_id=? AND d.public_id=? AND d.revoked_at IS NOT NULL
     AND EXISTS(SELECT 1 FROM `+sourceHistory+` WHERE h.device_id=d.id)
     AND NOT EXISTS(SELECT 1 FROM usage_source_devices b JOIN devices a ON a.id=b.device_id
-      WHERE b.user_id=d.user_id AND b.source_device_id=d.id AND a.revoked_at IS NULL) FOR UPDATE`, dev.UserID, choice, dev.UserID, dev.UserID, dev.UserID, dev.UserID).Scan(&current)
+      WHERE b.user_id=d.user_id AND b.source_device_id=d.id AND a.revoked_at IS NULL) FOR UPDATE`, dev.UserID, choice, dev.UserID, dev.UserID, dev.UserID, dev.UserID, dev.UserID).Scan(&current)
 			if errors.Is(err, sql.ErrNoRows) {
 				return "", errSourceConflict
 			}
@@ -199,7 +200,7 @@ type usageSourceOption struct {
 
 func (s *Store) usageSourceOptions(ctx context.Context, userID int64) ([]usageSourceOption, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT d.public_id,DATE_FORMAT(MIN(h.date),'%Y-%m-%d'),DATE_FORMAT(MAX(h.date),'%Y-%m-%d')
- FROM `+sourceHistory+` JOIN devices d ON d.id=h.device_id WHERE d.user_id=? GROUP BY d.public_id ORDER BY MAX(h.date) DESC LIMIT 32`, userID, userID, userID, userID, userID)
+ FROM `+sourceHistory+` JOIN devices d ON d.id=h.device_id WHERE d.user_id=? GROUP BY d.public_id ORDER BY MAX(h.date) DESC LIMIT 32`, userID, userID, userID, userID, userID, userID)
 	if err != nil {
 		return nil, err
 	}

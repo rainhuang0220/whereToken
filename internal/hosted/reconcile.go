@@ -252,7 +252,7 @@ func (s *Store) revertUsage(ctx context.Context, tx *sql.Tx, userID, deviceID in
 	}
 	for _, c := range result.Changes {
 		day := days[usageDay{c.Tool, c.Date}]
-		if day == nil || len(day.before) != len(c.After) {
+		if day == nil || day.repaired || len(day.before) != len(c.After) {
 			return errReconciliationChanged
 		}
 		current := indexUsage(day.before)
