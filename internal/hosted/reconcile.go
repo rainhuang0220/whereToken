@@ -255,6 +255,15 @@ func (s *Store) revertUsage(ctx context.Context, tx *sql.Tx, userID, deviceID in
 		if day == nil || day.repaired || len(day.before) != len(c.After) {
 			return errReconciliationChanged
 		}
+		// Restoring local tokens beside an unrelated account added since
+		// the original migration could double count the same usage.
+		if day.otherAccount {
+			for _, old := range c.Before {
+				if old.Tool == "cursor" && old.SourceScope == syncagg.ScopeDeviceLocal && hasTokens(old) {
+					return errReconciliationChanged
+				}
+			}
+		}
 		current := indexUsage(day.before)
 		for _, r := range c.After {
 			if current[keyOf(r)] != r {
