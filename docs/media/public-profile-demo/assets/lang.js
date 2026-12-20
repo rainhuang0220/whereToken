@@ -1,4 +1,15 @@
 (function () {
+  // Start the two uncached reads before the deferred UI scripts execute.
+  // A slow or missing translation bundle must not serialize these requests.
+  function read(path) {
+    return fetch(path, { cache: "no-store" }).then(function (r) {
+      return r.ok ? r.json() : null;
+    }).catch(function () { return null; });
+  }
+  window.__WT_PROFILE_LOAD = {
+    snapshot: read("./profile.json"),
+    presentation: read("./presentation.json")
+  };
   var lang = "en";
   try {
     var q = new URLSearchParams(location.search).get("lang");

@@ -72,8 +72,8 @@
     tab: params.get("tab") || "agents",
     filter: params.get("filter") || "",
     metric: params.get("metric") === "requests" ? "requests" : "tokens",
-    palette: "newsprint",
-    published: "newsprint",
+    palette: null,
+    published: null,
     explicit: false,
     snap: null,
     freshnessSource: "snapshot",
@@ -513,7 +513,7 @@
       b.textContent = item.label;
       b.setAttribute("role", "tab");
       b.setAttribute("aria-selected", selected === item.id ? "true" : "false");
-      b.tabIndex = selected === item.id ? 0 : -1;
+      b.tabIndex = (selected === item.id || (selected == null && index === 0)) ? 0 : -1;
       b.addEventListener("click", () => onPick(item.id));
       b.addEventListener("keydown", (event) => {
         let next = index;
@@ -1004,7 +1004,8 @@
       state.explicit = true;
     }
   }
-  applyWallPalette(state.palette, false);
+  // Do not start a speculative newspaper download for an unknown owner.
+  if (state.explicit) applyWallPalette(state.palette, false);
   try { applyTheme(localStorage.getItem("wt-theme") || "system"); } catch (_) { applyTheme("system"); }
   render();
   window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
@@ -1156,6 +1157,11 @@
     const mode = $("palette-mode");
     const button = $("apply-github");
     if (!mode || !button) return;
+    if (!state.published && !state.explicit) {
+      mode.textContent = "";
+      button.hidden = true;
+      return;
+    }
     const owner = liveOwner(state.snap);
     const session = readSession();
     const label = (WALL_PALETTES[state.published] || WALL_PALETTES.newsprint).label;
@@ -1180,6 +1186,7 @@
   }
 
   function openPublish() {
+    if (!state.snap || !state.palette) return;
     const dialog = $("publish-dialog");
     if (!dialog) return;
     const to = (WALL_PALETTES[state.palette] || WALL_PALETTES.newsprint).label;
@@ -1325,7 +1332,10 @@
     }).then((r) => { if (!r.ok) throw new Error("auth"); return r.json(); }).then((sess) => {
       writeSession(sess);
       updateOwnerChrome();
-      if (sess.login && sess.login === liveOwner(state.snap)) openPublish();
+      if (sess.login && sess.login === liveOwner(state.snap)) {
+        if (!state.palette) return initial.presentation.then(openPublish);
+        openPublish();
+      }
     }).catch(() => {});
   }
 
@@ -1349,15 +1359,28 @@
       });
   }
 
-  Promise.all([
-    fetch("./presentation.json", { cache: "no-store" }).then((r) => r.ok ? r.json() : null).catch(() => null),
-    fetch("./profile.json", { cache: "no-store" }).then((r) => { if (!r.ok) throw new Error("snapshot missing"); return r.json(); }),
-  ])
-    .then(([pres, snap]) => {
-      state.published = publishedPalette(pres);
-      if (!state.explicit) applyWallPalette(state.published, false);
+  // The head may have been served by an older shell, or failed to load.
+  const initial = window.__WT_PROFILE_LOAD || {
+    presentation: fetch("./presentation.json", { cache: "no-store" }).then((r) => r.ok ? r.json() : null).catch(() => null),
+    snapshot: fetch("./profile.json", { cache: "no-store" }).then((r) => r.ok ? r.json() : null),
+  };
+  delete window.__WT_PROFILE_LOAD;
+  // A slow palette must not hold up the report or overwrite a newer
+  // verified presentation. Only a visitor action can change an explicit pick.
+  initial.presentation.then((pres) => {
+    if (state.published) return;
+    state.published = publishedPalette(pres);
+    if (!state.explicit) applyWallPalette(state.published, false);
+    if (!state.snap) return;
+    if (state.explicit) updateOwnerChrome();
+    else render();
+  });
+  initial.snapshot
+    .then((snap) => {
+      if (!snap) throw new Error("snapshot missing");
       validateSnapshot(snap);
       state.snap = snap;
+      $("apply-github").disabled = false;
       state.freshnessSource = "snapshot";
       const origin = liveOrigin();
       const owner = liveOwner(snap);

@@ -15,7 +15,8 @@ const small = matchMedia('(max-width:480px)');
 const darkScheme = matchMedia('(prefers-color-scheme:dark)');
 const controls = 'button,a,input,textarea,select,summary,[role=tab],[role=button],[contenteditable],dialog';
 const MAX_PIXELS = 12_000_000;
-const workerURL = new URL(PAPER_WORKER_FILE, document.currentScript.src);
+const controller = document.currentScript;
+const workerURL = new URL(PAPER_WORKER_FILE, controller.src);
 
 let worker, limit, renderer, observer, degraded, capture, captureAbort, pendingFrame, scheduled = 0;
 let revision = 0, layout, committed, drag, rest, fold, shownScroll, foldShown = false;
@@ -216,6 +217,34 @@ function stop() {
   regionCache.clear();
 }
 
+// The document's image loader can reuse the same decoded scans as the
+// CSS grain and SVG filters, even when a hard reload bypasses HTTP cache.
+async function scanBitmap(image, options) {
+  try {
+    await image.decode();
+    return await createImageBitmap(image, options);
+  } catch {
+    return null; // Let the worker decode the file directly on older engines.
+  }
+}
+
+async function shareScans(instance, images) {
+  const [scan, plate] = await Promise.all([
+    scanBitmap(images[0]),
+    scanBitmap(images[1], { imageOrientation: 'flipY', premultiplyAlpha: 'premultiply' }),
+  ]);
+  const transfers = [scan, plate].filter(Boolean);
+  if (worker === instance) {
+    try {
+      instance.postMessage({ type: 'scans', scan, plate }, transfers);
+      return;
+    } catch {
+      instance.postMessage({ type: 'scans' });
+    }
+  }
+  for (const bitmap of transfers) bitmap.close();
+}
+
 function sync() {
   if (!enabled()) {
     if (worker) stop();
@@ -228,7 +257,8 @@ function sync() {
     return;
   }
   try {
-    const instance = new Worker(workerURL);
+    const instance = controller.paperWorker ?? new Worker(workerURL);
+    delete controller.paperWorker;
     worker = instance;
     instance.onmessage = ({ data }) => {
       if (worker === instance) receive(data);
@@ -241,7 +271,10 @@ function sync() {
       if (worker === instance) fail('Paper worker returned an unreadable frame');
     };
     if (!press) savedCreases = readCreases();
-    instance.postMessage({ type: 'init', creases: savedCreases, creaseRevision, press });
+    const scans = controller.paperScans;
+    delete controller.paperScans;
+    instance.postMessage({ type: 'init', creases: savedCreases, creaseRevision, press, sharedScans: !!scans });
+    if (scans) shareScans(instance, scans);
     if (press) removePressLight = mountPressLight();
     invalidate();
     observer = new ResizeObserver(() => {
