@@ -1,6 +1,7 @@
 package ledger
 
 import (
+	"math"
 	"strings"
 
 	"github.com/rainhuang0220/whereToken/internal/event"
@@ -12,9 +13,6 @@ const grokReplay = "grok_resume_replay_v2"
 // ancestor must still count, and must have identical prompt, model, time,
 // components, quality and derivation. Unrelated sessions never compete.
 func (l *Ledger) ReconcileGrok(links map[string]string) (int, int64, error) {
-	if len(links) == 0 {
-		return 0, 0, nil
-	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	tx, err := l.db.Begin()
@@ -22,6 +20,10 @@ func (l *Ledger) ReconcileGrok(links map[string]string) (int, int64, error) {
 		return 0, 0, err
 	}
 	defer tx.Rollback()
+	archived, err := grokArchiveCopies(tx, links)
+	if err != nil || (len(links) == 0 && len(archived) == 0) {
+		return 0, 0, err
+	}
 	type key struct{ session, prompt, hash string }
 	rows, err := tx.Query(`SELECT session_id,request_key,payload_hash,id FROM facts f
  WHERE source='grok' AND ts>0 AND derivation<>? AND NOT EXISTS(SELECT 1 FROM omissions o WHERE o.id=f.id)`, grokReplay)
@@ -43,15 +45,16 @@ func (l *Ledger) ReconcileGrok(links map[string]string) (int, int64, error) {
 	if err := rows.Err(); err != nil {
 		return 0, 0, err
 	}
-	const reason = "grok_resumed_subagent_replay"
+	const linkedReason = "grok_resumed_subagent_replay"
+	permitReason := linkedReason
 	var count int
 	var tokens int64
 	for k, id := range facts {
-		if links[k.session] == "" {
+		if links[k.session] == "" && !archived[id] {
 			continue
 		}
 		seen := map[string]bool{k.session: true}
-		duplicate := false
+		duplicate := archived[id]
 		for parent := links[k.session]; parent != ""; parent = links[parent] {
 			if seen[parent] {
 				duplicate = false
@@ -84,11 +87,18 @@ func (l *Ledger) ReconcileGrok(links map[string]string) (int, int64, error) {
 		next.Miss, next.CacheRead, next.CacheCreate, next.Output, next.Reasoning = 0, 0, 0, 0, 0
 		next.Derivation = grokReplay
 		next.Hash = hashFact(next)
+		reason := linkedReason
+		if archived[id] {
+			reason, permitReason = grokArchiveReason, grokArchiveReason
+		}
 		if err := insertRevision(tx, f, next, ver, 2, reason); err != nil {
 			return 0, 0, err
 		}
 		if err := writeFact(tx, next, 2); err != nil {
 			return 0, 0, err
+		}
+		if factTokens(f) > math.MaxInt64-tokens {
+			return 0, 0, ErrCorrectionRejected
 		}
 		count++
 		tokens += factTokens(f)
@@ -104,7 +114,7 @@ func (l *Ledger) ReconcileGrok(links map[string]string) (int, int64, error) {
 			BEGIN SELECT RAISE(IGNORE); END`); err != nil {
 			return 0, 0, err
 		}
-		if err := adjustPermit(tx, reason, -tokens); err != nil {
+		if err := adjustPermit(tx, permitReason, -tokens); err != nil {
 			return 0, 0, err
 		}
 	}
