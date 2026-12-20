@@ -183,6 +183,9 @@ func (a *App) Run() int {
 	case CommandCorrections:
 		return a.runCorrections(home, flags.CorrectionID)
 	case CommandSync:
+		if flags.AutoSync != "" {
+			return a.runAutoSync(flags, home)
+		}
 		return a.runSync(flags, home)
 	case CommandCard:
 		return a.runCard(flags, home)
@@ -199,7 +202,9 @@ func (a *App) Run() int {
 // scheduling work. Local commands propagate the same effective offline flag.
 func (f Flags) requiresNetwork() bool {
 	switch f.Command {
-	case CommandUpdate, CommandLogin, CommandLogout, CommandSync:
+	case CommandSync:
+		return f.AutoSync != "off" && f.AutoSync != "status" && f.AutoSync != "tick"
+	case CommandUpdate, CommandLogin, CommandLogout:
 		return true
 	case CommandProfile:
 		return f.ProfileAction == "publish" || f.ProfileAction == "refresh" && (f.ProfileRefreshAction == "attribute-on" || f.ProfileRefreshAction == "attribute-off")
@@ -504,6 +509,11 @@ func (a *App) renderReport(flags Flags, home adapter.Home, res scan.Result, cach
 		}
 		return ExitOK
 	}
+	if !a.alternateUsage(flags) {
+		if msg := autoNote(privateStatus(home), a.Now()); msg != "" {
+			snap.Notes = append(snap.Notes, msg)
+		}
+	}
 	ascii := table.UseASCII(flags.ASCII, a.GOOS, a.LookupEnv)
 	color := table.UseColor(flags.NoColor, a.StdoutTTY, a.LookupEnv)
 	out := report.Render(snap, report.Options{ASCII: ascii, Color: color, Width: resolveWidth(flags.Width, a.LookupEnv, a.termWidth)})
@@ -513,12 +523,6 @@ func (a *App) renderReport(flags Flags, home adapter.Home, res scan.Result, cach
 }
 
 func (a *App) runScanJSON(home adapter.Home, flags Flags) int {
-	var pair credstore.Pairing
-	if !a.wantOffline(flags) && !a.alternateUsage(flags) {
-		if candidate, err := a.pairings(home).TrySnapshot(); err == nil {
-			pair, _ = a.validateSyncPairing(candidate)
-		}
-	}
 	res := a.doScan(home, flags.Quiet, flags.Offline, false)
 	if res.Failure != "" {
 		return a.scanFailure(res)
@@ -526,11 +530,6 @@ func (a *App) runScanJSON(home adapter.Home, flags Flags) int {
 	if err := scan.EncodeSummary(a.Stdout, res); err != nil {
 		fmt.Fprintln(a.Stderr, err.Error())
 		return ExitFail
-	}
-	if pair.Token != "" && !res.Offline {
-		if _, _, err := a.syncResult(flags, home, res, pair); err != nil {
-			fmt.Fprintf(a.Stderr, "hosted sync skipped: %s\n", err)
-		}
 	}
 	return ExitOK
 }
@@ -615,10 +614,6 @@ func (a *App) runServe(flags Flags, home adapter.Home) int {
 	offline := a.wantOffline(flags)
 	if a.alternateUsage(flags) {
 		flags.NoCommunity = true
-	} else if !offline {
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		go a.hostedRefreshLoop(ctx, home)
 	}
 	for p := start; p <= end; p++ {
 		addr := fmt.Sprintf("127.0.0.1:%d", p)

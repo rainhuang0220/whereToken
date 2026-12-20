@@ -19,10 +19,10 @@ var errPrivateRepair = errors.New("private history could not be verified")
 // comparison. Each request rechecks the pairing, and requestReview verifies
 // the exact rows and revisions committed to by the plan. Keep the scan lock
 // across the final checks and bounded exchange, as for manual corrections.
-func (a *App) repairPrivateSource(h adapter.Home, pair credstore.Pairing, b syncagg.Batch, unchanged func() bool) (string, error) {
+func (a *App) repairPrivateSource(h adapter.Home, pair credstore.Pairing, b syncagg.Batch, version string, unchanged func() bool) (string, error) {
 	key, err := base64.RawURLEncoding.DecodeString(pair.HMAC)
 	if err != nil || len(key) != syncagg.HashKeySize || b.DeviceID != pair.DeviceID || a.Loc == nil ||
-		b.Timezone != a.Loc.String() || !validRepairSource(b, key) || unchanged == nil {
+		b.Timezone != a.Loc.String() || !validRepairSource(b, key) || !syncagg.ValidReviewID(version) || unchanged == nil {
 		return "", errPrivateRepair
 	}
 	release, ok, err := proclock.TryLock(a.scanLockPath(h))
@@ -35,7 +35,7 @@ func (a *App) repairPrivateSource(h adapter.Home, pair credstore.Pairing, b sync
 		return "", errPrivateRepair
 	}
 	first := b.DailyModelUsage[0]
-	in := syncagg.ReconcileRequest{Action: "plan", Batch: b, CursorHistory: first.SourceScope == syncagg.ScopeAccountGlobal}
+	in := syncagg.ReconcileRequest{InventoryVersion: version, Action: "plan", Batch: b, CursorHistory: first.SourceScope == syncagg.ScopeAccountGlobal}
 	var active map[string]syncagg.CodexProof
 	var subject, path string
 	if in.CursorHistory {

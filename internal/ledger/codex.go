@@ -287,3 +287,48 @@ func migrateCodexIndex(tx *sql.Tx, events []event.UsageEvent) error {
 	_, err := tx.Exec("INSERT OR REPLACE INTO meta(key,value) VALUES(?, '1')", CodexIndexV4)
 	return err
 }
+
+// ConfirmArchivedCodex allows a pre-v4 checkpoint to participate in private
+// sync only after mixed-counter migration and exact verification against the
+// durable ledger. Call after overlaying revisions. No old row proves a cut.
+func (l *Ledger) ConfirmArchivedCodex(events []event.UsageEvent) bool {
+	var legacy []int
+	for i := range events {
+		e := &events[i]
+		if e.Source == "codex" && (e.Codex == nil || e.Codex.Format < event.CodexFormat) {
+			legacy = append(legacy, i)
+		}
+	}
+	if len(legacy) == 0 {
+		return true
+	}
+	if v, err := l.Meta(CodexIndexV4); err != nil || v != "1" {
+		return false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	tx, err := l.db.Begin()
+	if err != nil {
+		return false
+	}
+	defer tx.Rollback()
+	stmt, err := tx.Prepare("SELECT payload_hash,skip_request FROM facts WHERE id=? AND NOT EXISTS(SELECT 1 FROM omissions WHERE id=facts.id)")
+	if err != nil {
+		return false
+	}
+	defer stmt.Close()
+	for _, i := range legacy {
+		e := events[i]
+		id, ok := Key(e)
+		if !ok {
+			return false
+		}
+		var hash string
+		var skip bool
+		f := factFrom(e, id)
+		if stmt.QueryRow(id).Scan(&hash, &skip) != nil || hash != f.Hash || skip != f.Skip {
+			return false
+		}
+	}
+	return true
+}

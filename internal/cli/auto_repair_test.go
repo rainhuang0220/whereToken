@@ -131,7 +131,7 @@ func TestPrivateRepairRequiresLosslessModelVectorsAndCurrentAuthorization(t *tes
 					b.DailyModelUsage[i].UserTurns = 2
 				}
 			}
-			id, err := a.repairPrivateSource(a.Home, pair, b, func() bool { return kind != "new-scan" || calls == 0 })
+			id, err := a.repairPrivateSource(a.Home, pair, b, syncagg.EmptyVersion, func() bool { return kind != "new-scan" || calls == 0 })
 			if kind == "rename" {
 				if err != nil || !validPlanID(id) || calls != 2 {
 					t.Fatalf("rename %v calls=%d", err, calls)
@@ -201,7 +201,7 @@ func TestPrivateRepairCursorConfirmsPrefixAndPushBeforeImport(t *testing.T) {
 					syncagg.ReconcileChange{Date: older.Date, Tool: "cursor", Reason: "cursor_prefix", Before: []syncagg.DailyModel{older}, After: []syncagg.DailyModel{older}},
 					syncagg.ReconcileChange{Date: in.Batch.DailyModelUsage[1].Date, Tool: "cursor", Reason: "cursor_push", After: in.Batch.DailyModelUsage[1:]})
 			}
-			id, err := a.repairPrivateSource(a.Home, pair, b, func() bool { return kind != "new-scan" || calls < 2 })
+			id, err := a.repairPrivateSource(a.Home, pair, b, syncagg.EmptyVersion, func() bool { return kind != "new-scan" || calls < 2 })
 			want := 2
 			switch kind {
 			case "partial", "unconfirmed":
@@ -220,7 +220,7 @@ func TestPrivateRepairCursorConfirmsPrefixAndPushBeforeImport(t *testing.T) {
 				if len(got) != 3 || got[0].Miss != 20 || got[1].Miss != 50 || got[2].Miss != 90 {
 					t.Fatal("incorrect restored history")
 				}
-				if _, err := a.repairPrivateSource(a.Home, pair, b, func() bool { return true }); err == nil || calls != 2 {
+				if _, err := a.repairPrivateSource(a.Home, pair, b, syncagg.EmptyVersion, func() bool { return true }); err == nil || calls != 2 {
 					t.Fatal("accepted replay against a different ledger")
 				}
 			} else if len(got) != 2 {
@@ -295,7 +295,7 @@ func TestPrivateRepairCodexRequiresActiveDeidentifiedWitness(t *testing.T) {
 				c.Codex, c.Reason = in.Codex, "codex_ledger_correction"
 				return repairReply(t, in, c)
 			}
-			id, err := a.repairPrivateSource(a.Home, pair, b, func() bool { return true })
+			id, err := a.repairPrivateSource(a.Home, pair, b, syncagg.EmptyVersion, func() bool { return true })
 			want := map[string]int{"exact": 3, "withdraw": 3, "unknown-remainder": 1, "reverted": 2}[kind]
 			if calls != want || validPlanID(id) != (want == 3) || (err == nil) != (want == 3) {
 				t.Fatalf("unexpected result calls=%d receipt=%t err=%v", calls, id != "", err)

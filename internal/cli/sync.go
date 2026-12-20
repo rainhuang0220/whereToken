@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/rainhuang0220/whereToken/internal/adapter"
 	"github.com/rainhuang0220/whereToken/internal/credstore"
@@ -135,6 +134,9 @@ func (a *App) syncResult(flags Flags, home adapter.Home, res scan.Result, pair c
 		return 0, 0, err
 	}
 	req.Header.Set("X-WhereToken-Usage-Source", binding)
+	if flags.Command == CommandSync && flags.AutoSync == "" && flags.Reconcile == "" {
+		req.Header.Set("X-WhereToken-Sync", "manual")
+	}
 	resp, err := a.pairedDo(home, pair, a.doHTTP)(req)
 	if err != nil {
 		return 0, 0, err
@@ -166,24 +168,6 @@ func (a *App) syncResult(flags Flags, home adapter.Home, res scan.Result, pair c
 		fmt.Fprintf(a.Stderr, "public profile not updated: %s\n", err.Error())
 	}
 	return len(batch.DailyModelUsage), n, nil
-}
-
-func (a *App) hostedRefreshLoop(ctx context.Context, home adapter.Home) {
-	ticker := time.NewTicker(15 * time.Minute)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			if _, err := a.syncCreds(home); err != nil {
-				continue
-			}
-			if _, _, err := a.syncOnce(Flags{Quiet: true}, home); err != nil {
-				fmt.Fprintf(a.Stderr, "hosted sync skipped: %s\n", err.Error())
-			}
-		}
-	}
 }
 
 func (a *App) uploadPublicProjection(flags Flags, home adapter.Home, res scan.Result, pair credstore.Pairing) error {
