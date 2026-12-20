@@ -102,12 +102,9 @@ func (a *App) cursorSync(home adapter.Home, f Flags) error {
 		}
 		pullDays++
 		down += total(c.Before)
-		for _, r := range c.Before {
-			day, err := time.ParseInLocation(time.DateOnly+" 15:04", r.Date+" 12:00", a.Loc)
-			if err != nil {
-				return errCursorPreview
-			}
-			prefix = append(prefix, event.UsageEvent{Source: "cursor", Timestamp: day, Model: r.Model, Vendor: r.Vendor, SkipRequest: true, Derivation: event.DeriveRetained, Quality: event.QualityDegraded, Provenance: "hosted_history", Miss: r.Miss, CacheRead: r.CacheRead, CacheCreate: r.CacheCreate, Output: r.Output})
+		prefix, err = appendCursorPrefix(prefix, c.Before, a.Loc)
+		if err != nil {
+			return err
 		}
 	}
 	fmt.Fprintf(a.Stdout, "Cursor confirmed tokens=%d upload_days=%d upload_tokens=%d restore_days=%d restore_tokens=%d\n", total(b.DailyModelUsage), pushDays, up, pullDays, down)
@@ -161,4 +158,15 @@ func confirmedCursorRows(lg *ledger.Ledger) (string, []event.UsageEvent, error) 
 		return "", nil, errCursorPreview
 	}
 	return sub, events, nil
+}
+
+func appendCursorPrefix(prefix []event.UsageEvent, rows []syncagg.DailyModel, loc *time.Location) ([]event.UsageEvent, error) {
+	for _, r := range rows {
+		day, err := time.ParseInLocation(time.DateOnly+" 15:04", r.Date+" 12:00", loc)
+		if err != nil {
+			return nil, errCursorPreview
+		}
+		prefix = append(prefix, event.UsageEvent{Source: "cursor", Timestamp: day, Model: r.Model, Vendor: r.Vendor, SkipRequest: true, Derivation: event.DeriveRetained, Quality: event.QualityDegraded, Provenance: "hosted_history", Miss: r.Miss, CacheRead: r.CacheRead, CacheCreate: r.CacheCreate, Output: r.Output})
+	}
+	return prefix, nil
 }
