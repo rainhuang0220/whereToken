@@ -28,7 +28,7 @@ func Key(e event.UsageEvent) (string, bool) {
 		return "", false
 	}
 	req := e.RequestID
-	// A fact merged back into a scan uses sessionID + "\x1f" + request key as
+	// A session-scoped fact replayed into a scan uses sessionID + "\x1f" + request key as
 	// its RequestID so two sessions that share a numeric suffix do not collapse
 	// in Aggregate. Recognize that shape so the key round-trips.
 	if e.SessionID != "" {
