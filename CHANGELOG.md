@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.30 — 2026-12-20 (Alpha)
+
+- Count a Claude Code response copied into multiple sessions once, even after a source file disappears or the scan index is rebuilt. Reports and private daily totals use the same request identity. Existing session facts remain available for recovery.
+- Check both timed-out profile reads directly in the Windows regression test. The test now waits for the client to cancel each stalled request and verifies the saved failure category.
+
 ## 0.7.29 — 2026-12-20 (Alpha)
 
 - Pair once to keep private usage in sync across tools. The new user-level task checks saved usage every 30 minutes, compares daily digests, uploads changed days and verifies the result. Existing pairings require one-time consent via `wheretoken sync auto on`. [Upgrade Hosted first](docs/hosted-reconciliation.md).
