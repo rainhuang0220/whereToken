@@ -1040,19 +1040,29 @@ test("Press turns half the sheet, stays registered on scroll, and can be pulled 
   const paper = await waitForPhysicalPaper(page);
   const width = paper.sheetCssWidth;
   const y = Math.round(Math.min(740, paper.sheetCssHeight / 2));
-  const state = () => page.evaluate(() => window.__WT_PAPER3D__.getDiagnostics());
+  const state = () => paperState(page);
+  // Exercise both rims across engines. Keep Firefox clear of the native
+  // overlay scrollbar, which can intercept a press in the rightmost 5px.
+  const fromLeft = browserName === "firefox";
+  const fromRim = distance => fromLeft ? distance : width - distance;
+  const start = { x: fromRim(8), y };
+  const middle = { x: width / 2, y };
+  // Pace large pulls like the corner tests. A coalesced jump across the
+  // page can be rejected by the controller's fast-jump guard.
+  async function pullTo(x, steps) {
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    await gradualMouseMove(page, start, { x, y }, steps);
+  }
   // Even a substantial bend leaves the rim unmarked when dragged back
   // before release. Wait for the actual bend so this cannot pass at rest.
-  await page.mouse.move(width - 5, y);
-  await page.mouse.down();
-  await page.mouse.move(width / 2, y, { steps: 16 });
+  await pullTo(middle.x, 16);
   await expect.poll(async () => (await state()).angleDegrees, { timeout: 8000 }).toBeGreaterThan(90);
-  await page.mouse.move(width - 50, y, { steps: 12 });
+  await gradualMouseMove(page, middle, { x: fromRim(50), y }, 12);
   await page.mouse.up();
   expect(await waitForFoldPhase(page, "resting")).toMatchObject({ plasticCreases: 0, creaseLighting: false });
-  await page.mouse.move(width - 5, y);
-  await page.mouse.down();
-  await page.mouse.move(4, y, { steps: 24 });
+  // Release and wheel inside the document, clear of either scrollbar.
+  await pullTo(fromRim(width - 16), 24);
   await page.mouse.up();
   await expect.poll(async () => (await state()).phase, { timeout: 15000 }).toBe("latched");
   expect(await state()).toMatchObject({
@@ -1069,7 +1079,8 @@ test("Press turns half the sheet, stays registered on scroll, and can be pulled 
   const scrolled = await page.locator("#wt-paper-fold").boundingBox();
   expect(scrolled.y).toBeCloseTo(frame.y - after.cameraScrollY, 1);
   // Start the return pull directly on a heat cell hidden behind the flap.
-  const cell = page.locator("#wall .cell.active").first();
+  const cells = page.locator("#wall .cell.active");
+  const cell = fromLeft ? cells.last() : cells.first();
   const point = await cell.evaluate(node => {
     const r = node.getBoundingClientRect();
     const x = r.x + r.width / 2, y = r.y + r.height / 2;
@@ -1078,7 +1089,7 @@ test("Press turns half the sheet, stays registered on scroll, and can be pulled 
   expect(point.hit).toBe("wt-press-grip");
   await page.mouse.move(point.x, point.y);
   await page.mouse.down();
-  await page.mouse.move(width - 40, point.y, { steps: 24 });
+  await gradualMouseMove(page, point, { x: fromRim(40), y: point.y }, 24);
   await page.mouse.up();
   const opened = await waitForFoldPhase(page, "resting");
   expect(opened).toMatchObject({ plasticCreases: 1, creaseLighting: true });
