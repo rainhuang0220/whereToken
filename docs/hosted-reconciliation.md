@@ -7,20 +7,24 @@ verified public total, publish a README, or change another device's local rows.
 
 ## Deployment order
 
-1. [Back up the Hosted database](hosted-backup.md) and verify the restore procedure. Pause writes
-   during the rollout. Upgrade the Hosted service **before** clients. Start one
+1. [Back up the Hosted database](https://github.com/rainhuang0220/whereToken/blob/main/docs/hosted-backup.md)
+   and verify the restore procedure. Pause writes during the rollout.
+   Upgrade the Hosted service **before** clients. Start one
    updated instance first so its startup migration can finish. MySQL DDL may
    commit independently of data transactions.
 2. Verify that `usage_daily_model.writer_device_id`, `usage_reconciliations`,
-   `usage_retired_keys`, `usage_source_devices` and `usage_codex_proofs` exist.
+   `usage_retired_keys`, `usage_source_devices`, `usage_codex_proofs` and
+   `usage_history_repairs` exist.
    Startup can repeat the migration. It preserves
    existing amounts and leaves unknown writers unset. A legacy local row with
    an absent or zero writer still needs its original device ID and the expected
    device source hash. A shared row with an unknown writer cannot be withdrawn.
 3. Update all remaining writers before resuming sync. Older v1 clients can
    still submit ordinary batches. They may see HTTP 409 when a change requires
-   review. Older servers do not enforce retired keys. Keep them out of the
-   write path even after a rollback of the client. If the new endpoint is
+   review. Older servers do not enforce retired keys or
+   [reviewed history repairs](https://github.com/rainhuang0220/whereToken/blob/main/docs/hosted-history-recovery.md).
+   Keep them out of the write path even after a rollback of the client.
+   If the new endpoint is
    unavailable, stop and check the service version and routing.
 4. Upgrade the CLI on the **original paired device**. Review before applying
    and check the affected dates before allowing further writes. Keep a

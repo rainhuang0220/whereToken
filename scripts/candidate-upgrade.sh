@@ -1,11 +1,11 @@
 #!/bin/bash
-# Exercise wheretoken update from the published v0.7.26 binary to a
+# Exercise wheretoken update from the published v0.7.27 binary to a
 # locally built candidate. Does not tag, publish, or touch a Homebrew Cellar.
 # WHERETOKEN_HOME is an empty temp directory so macOS refresh rebootstrap
 # does not rewrite the owner's LaunchAgent.
 set -euo pipefail
 
-root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+root=$(CDPATH='' cd -- "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
@@ -14,12 +14,16 @@ arch=$(uname -m)
 case "$os" in
   Darwin) goos=darwin ;;
   Linux) goos=linux ;;
-  MINGW*|MSYS*|CYGWIN*) goos=windows ;;
+  MINGW*|MSYS*|CYGWIN*)
+    goos=windows
+    # Git Bash may report x64 on an ARM64 host. Test the native release.
+    arch=${RUNNER_ARCH:-${PROCESSOR_ARCHITEW6432:-${PROCESSOR_ARCHITECTURE:-$arch}}}
+    ;;
   *) echo "unsupported OS $os" >&2; exit 2 ;;
 esac
 case "$arch" in
-  arm64|aarch64) goarch=arm64 ;;
-  x86_64|amd64) goarch=amd64 ;;
+  ARM64|arm64|aarch64) goarch=arm64 ;;
+  X64|AMD64|x86_64|amd64) goarch=amd64 ;;
   *) echo "unsupported arch $arch" >&2; exit 2 ;;
 esac
 
@@ -30,12 +34,28 @@ else
   asset="wheretoken_${goos}_${goarch}.tar.gz"
   binname=wheretoken
 fi
-old_ver=0.7.26
-ver=0.7.27-rc.1
+old_ver=0.7.27
+ver=0.7.28-rc.1
 old_base="https://github.com/rainhuang0220/whereToken/releases/download/v${old_ver}"
 
 py() {
   if command -v python3 >/dev/null 2>&1; then python3 "$@"; else python "$@"; fi
+}
+
+check_windows_machine() {
+  if [[ "$goos" != windows ]]; then return; fi
+  py -c '
+import struct, sys
+with open(sys.argv[1], "rb") as f:
+    if f.read(2) != b"MZ":
+        sys.exit("missing DOS header")
+    f.seek(0x3c)
+    f.seek(struct.unpack("<I", f.read(4))[0])
+    magic, machine = struct.unpack("<4sH", f.read(6))
+if magic != b"PE\0\0" or machine != {"amd64": 0x8664, "arm64": 0xaa64}[sys.argv[2]]:
+    sys.exit("unexpected Windows executable architecture")
+print("verified Windows machine %#06x" % machine)
+' "$1" "$goarch"
 }
 
 echo "candidate upgrade: ${goos}/${goarch} from v${old_ver} to ${ver}"
@@ -61,10 +81,11 @@ else
 fi
 old="$work/$binname"
 chmod +x "$old"
+check_windows_machine "$old"
 "$old" --version | grep -Fqx "wheretoken ${old_ver}"
 
 mkdir -p "$work/dist"
-( cd "$root" && go build -o "$work/dist/$binname" -ldflags "-X main.version=${ver}" ./cmd/wheretoken )
+( cd "$root" && CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -o "$work/dist/$binname" -ldflags "-X main.version=${ver}" ./cmd/wheretoken )
 if [[ "$goos" == windows ]]; then
   py -c 'import sys,zipfile; zipfile.ZipFile(sys.argv[1],"w").write(sys.argv[2],"wheretoken.exe")' "$work/dist/${asset}" "$work/dist/$binname"
 else
@@ -128,6 +149,7 @@ if [[ "$code" -ne 0 ]]; then
   echo "update failed: $code" >&2
   exit 1
 fi
+check_windows_machine "$old"
 "$old" --version | grep -Fqx "wheretoken ${ver}"
 "$old" --json --quiet >"$work/report.json"
 grep -q '"schema"' "$work/report.json"
