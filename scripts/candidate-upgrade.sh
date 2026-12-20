@@ -1,5 +1,5 @@
 #!/bin/bash
-# Exercise wheretoken update from the published v0.7.27 binary to a
+# Exercise wheretoken update from the published v0.7.28 binary to a
 # locally built candidate. Does not tag, publish, or touch a Homebrew Cellar.
 # WHERETOKEN_HOME is an empty temp directory so macOS refresh rebootstrap
 # does not rewrite the owner's LaunchAgent.
@@ -34,8 +34,8 @@ else
   asset="wheretoken_${goos}_${goarch}.tar.gz"
   binname=wheretoken
 fi
-old_ver=0.7.27
-ver=0.7.28-rc.1
+old_ver=0.7.28
+ver=0.7.29-rc.1
 old_base="https://github.com/rainhuang0220/whereToken/releases/download/v${old_ver}"
 
 py() {

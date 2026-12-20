@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.29 — 2026-12-20 (Alpha)
+
+- Pair once to keep private usage in sync across tools. The new user-level task checks saved usage every 30 minutes, compares daily digests, uploads changed days and verifies the result. Existing pairings require one-time consent via `wheretoken sync auto on`. [Upgrade Hosted first](docs/hosted-reconciliation.md).
+- Keep confirmed Cursor account usage separate from device requests. Automatically repair proven history gaps, exact model renames and supported Codex corrections. Preserve uncertain history and report unresolved differences.
+- Stop implicit uploads from `scan` and `serve`. Private sync does not publish a profile. Deleting cloud usage pauses writes from existing devices until explicit sync or a new login.
+- Show the actual latest retained Cursor date, distinguish failed browser attempts from saved usage and keep missing token shares unavailable.
+
 ## 0.7.28 — 2026-12-20 (Alpha)
 
 - Review confirmed Cursor history with `wheretoken cursor sync --dry-run`. The private exchange can recover older account days and upload missing measurements without changing the public profile. Review the proposed rows before using `--apply PLAN_ID`. [Upgrade Hosted first](docs/hosted-reconciliation.md).
