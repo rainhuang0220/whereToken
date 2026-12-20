@@ -205,6 +205,11 @@ func groupDays(events []event.UsageEvent) []dayComp {
 }
 
 func insertObservation(tx *sql.Tx, source, hash string, tokens int64, n int, meta observationMeta, days []dayComp) error {
+	if source == "cursor" {
+		if err := guardCursorPrefix(tx, meta, days); err != nil {
+			return err
+		}
+	}
 	res, err := tx.Exec(`INSERT OR IGNORE INTO api_observations(
 		source,payload_hash,tokens,events,parser_version,observed_at,window_from,window_to,coverage,origin
 	) VALUES(?,?,?,?,?,?,?,?,?,?)`,
@@ -273,7 +278,7 @@ func reconfirmObservation(tx *sql.Tx, source, hash string, meta observationMeta)
 // turned into a zero event. observedAt is the time the observation was
 // confirmed, not the time it is reused.
 func (l *Ledger) SaveObservation(source, origin, coverage string, observedAt time.Time, events []event.UsageEvent) error {
-	if source == "" || origin == "" || coverage == "" || observedAt.IsZero() {
+	if source == "" || origin == "" || origin == cursorHostedOrigin || coverage == "" || observedAt.IsZero() {
 		return errors.New("ledger observation rejected")
 	}
 	days := groupDays(events)
