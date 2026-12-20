@@ -262,6 +262,7 @@
       }
       return;
     }
+    node.classList.remove("newsprint");
     let color = ramp.empty;
     if (stateName === "future") color = ramp.future;
     else if (stateName === "unknown") color = ramp.unknown;
@@ -399,6 +400,10 @@
     renderSeg($("ranges"), ["today", "7d", "30d", "53w", "all"].map((id) => ({ id, label: rangeLabels[id] })), state.range, (id) => {
       state.range = id; writeURL(); render({ rangeOnly: true });
     });
+    renderPaletteControl();
+  }
+
+  function renderPaletteControl() {
     renderSeg($("palettes"), Object.entries(WALL_PALETTES).map(([id, palette]) => ({ id, label: palette.label })), state.palette, (id) => {
       applyWallPalette(id, true);
       writeURL();
@@ -482,15 +487,7 @@
     const ser = seriesFor(snap);
     const row = selectedRow(snap);
     $("series-heading").textContent = row ? row.label : t("series.all");
-    const paletteNow = wallPalette();
-    const rampNow = activeRamp(paletteNow);
-    if (!paletteNow.texture) {
-      document.documentElement.style.setProperty("--empty", rampNow.empty);
-      document.documentElement.style.setProperty("--surface-2", rampNow.future);
-    } else {
-      document.documentElement.style.removeProperty("--empty");
-      document.documentElement.style.removeProperty("--surface-2");
-    }
+    applyWallColors();
     // Date ranges change the trend and breakdown. The full-year buttons
     // keep their series, labels and listeners. Empty-state text can depend
     // on a row specific to the selected period.
@@ -529,6 +526,39 @@
       root.append(b);
     });
     if (restoreFocus) root.querySelector('[aria-selected="true"]')?.focus({ preventScroll: true });
+  }
+
+  function applyWallColors() {
+    const palette = wallPalette();
+    const style = document.documentElement.style;
+    if (palette.texture) {
+      style.removeProperty("--empty");
+      style.removeProperty("--surface-2");
+    } else {
+      const ramp = activeRamp(palette);
+      style.setProperty("--empty", ramp.empty);
+      style.setProperty("--surface-2", ramp.future);
+    }
+  }
+
+  // The fallback wall already uses the Newsprint ramp. When an owner
+  // palette arrives late, keep the user's hovered/focused cell and legend.
+  function finishOwnerPalette() {
+    renderPaletteControl();
+    applyWallColors();
+    const ser = seriesFor(state.snap);
+    const palette = wallPalette();
+    if (ser && !palette.texture) {
+      const cells = $("wall").children;
+      let next = 0;
+      state.snap.activity.dates.forEach((date, i) => {
+        if (date > state.snap.activity.to) return;
+        paintCell(cells[next++], palette, ser.states[i], presentationIntensity(ser.values[i] || 0, ser.levels[i] || 0));
+      });
+      paintLegend($("legend").querySelector(".legend-ramp"), palette);
+    }
+    if (tipTarget) placeTip(tipTarget, $("tip"));
+    window.dispatchEvent(new Event("wt:profile-render"));
   }
 
   function renderWall(snap, ser, row) {
@@ -641,23 +671,27 @@
     const ramp = document.createElement("span");
     ramp.className = "legend-ramp";
     ramp.setAttribute("aria-hidden", "true");
+    paintLegend(ramp, palette);
+    const more = document.createElement("span");
+    more.className = "legend-label";
+    more.id = "legend-more";
+    more.textContent = t("legend.more");
+    legend.append(less, ramp, more);
+  }
+
+  function paintLegend(ramp, palette) {
     const legendRamp = palette.texture ? palette.light : activeRamp(palette);
     const legendSteps = [null, 0, HEAT_MID_POSITION, HEAT_HIGH_POSITION, 1];
-    legendSteps.forEach((intensity) => {
-      const i = document.createElement("i");
+    legendSteps.forEach((intensity, index) => {
+      const i = ramp.children[index] || document.createElement("i");
       i.className = palette.texture ? "newsprint" : "";
       if (intensity == null) {
         if (!palette.texture) i.style.background = legendRamp.empty;
       } else {
         i.style.background = heatColor(legendRamp, intensity);
       }
-      ramp.append(i);
+      if (!i.parentNode) ramp.append(i);
     });
-    const more = document.createElement("span");
-    more.className = "legend-label";
-    more.id = "legend-more";
-    more.textContent = t("legend.more");
-    legend.append(less, ramp, more);
   }
 
   function updateMonthLabelVisibility() {
@@ -1372,8 +1406,8 @@
     state.published = publishedPalette(pres);
     if (!state.explicit) applyWallPalette(state.published, false);
     if (!state.snap) return;
-    if (state.explicit) updateOwnerChrome();
-    else render();
+    updateOwnerChrome();
+    if (!state.explicit) finishOwnerPalette();
   });
   initial.snapshot
     .then((snap) => {
