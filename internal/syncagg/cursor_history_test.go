@@ -1,9 +1,10 @@
 package syncagg
 
 import (
-	"github.com/rainhuang0220/whereToken/internal/event"
 	"strings"
 	"testing"
+
+	"github.com/rainhuang0220/whereToken/internal/event"
 )
 
 func TestCursorHistoryProof(t *testing.T) {
@@ -35,5 +36,13 @@ func TestCursorHistoryProof(t *testing.T) {
 	newer.Output++
 	if _, ok := CursorDay([]DailyModel{a}, []DailyModel{newer}); !ok {
 		t.Error("growth rejected")
+	}
+}
+
+func TestCursorPrefixTimezoneBoundary(t *testing.T) {
+	for date, want := range map[string]bool{"2026-03-01": false, "2026-02-28": false, "2026-02-27": false, "2026-02-26": true, "invalid": false} {
+		if CursorPrefixSeparated(date, "2026-03-01") != want {
+			t.Errorf("unsafe date comparison for %s", date)
+		}
 	}
 }

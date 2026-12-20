@@ -248,6 +248,8 @@ It does not open other adapters or upload the public profile.
 An explicitly confirmed subject and a matching, single Hosted account source
 with overlapping dates are required. The exchange stops on account changes,
 unresolved local token rows, interior gaps, decreases or ambiguous rekeys.
+Older Hosted days without a timezone must be at least three calendar dates
+before the first local day. Closer dates can overlap after timezone changes.
 A rename requires an exact multiset of all four token
 components. Device request and turn rows stay in place. Use the original
 paired device. Never start a new usage source to bypass these checks.

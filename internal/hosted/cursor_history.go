@@ -52,7 +52,7 @@ func cursorHistoryPrefix(ctx context.Context, tx *sql.Tx, userID, deviceID int64
 		}
 		// Only a disjoint prefix can be restored without guessing whether
 		// missing dates inside a window are a timezone or attribution change.
-		if r.Date >= first || writer != deviceID {
+		if !syncagg.CursorPrefixSeparated(r.Date, first) || writer != deviceID {
 			return nil, errReconciliationChanged
 		}
 		older[r.Date] = append(older[r.Date], r)

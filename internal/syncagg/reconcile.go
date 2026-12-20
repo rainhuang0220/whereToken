@@ -231,7 +231,7 @@ func (r ReconcileResult) Verify(req ReconcileRequest, deviceID string, userKey [
 			}
 			if req.Action != "undo" {
 				if c.Reason == "cursor_prefix" {
-					if c.Date >= first || !CursorRows(c.Before, source) || !slices.Equal(c.Before, c.After) {
+					if !CursorPrefixSeparated(c.Date, first) || !CursorRows(c.Before, source) || !slices.Equal(c.Before, c.After) {
 						return false
 					}
 				} else if after, ok := CursorDay(c.Before, submitted); !ok || !slices.Equal(after, c.After) {

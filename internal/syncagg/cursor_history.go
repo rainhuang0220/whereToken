@@ -3,6 +3,7 @@ package syncagg
 import (
 	"math"
 	"slices"
+	"time"
 
 	"github.com/rainhuang0220/whereToken/internal/event"
 )
@@ -105,4 +106,13 @@ func (req ReconcileRequest) CursorSource() string {
 		return ""
 	}
 	return hash
+}
+
+// CursorPrefixSeparated rejects days that could represent the same instant
+// when legacy aggregates have no per-row timezone. At UTC-12 and UTC+14
+// a request can have calendar labels two days apart.
+func CursorPrefixSeparated(prior, first string) bool {
+	p, err := time.Parse(time.DateOnly, prior)
+	f, err2 := time.Parse(time.DateOnly, first)
+	return err == nil && err2 == nil && p.AddDate(0, 0, 2).Before(f)
 }
