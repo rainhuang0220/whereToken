@@ -110,13 +110,32 @@ func Build(in BuildInput) (Batch, error) {
 		DailyModelUsage:     []DailyModel{},
 	}
 
+	// A build uses one user key, device and set of account identities.
+	// Keep the cache here so a later pairing cannot inherit a source hash.
+	type identity struct {
+		tool  string
+		scope SourceScope
+	}
+	hashes := make(map[identity]string)
+	sourceHash := func(tool string, scope SourceScope) (string, error) {
+		key := identity{tool, scope}
+		if hash, ok := hashes[key]; ok {
+			return hash, nil
+		}
+		hash, err := hashFor(in, tool, scope)
+		if err == nil {
+			hashes[key] = hash
+		}
+		return hash, err
+	}
+
 	merged := metric.CanonicalEvents(in.Events)
 	rows := map[rowKey]*DailyModel{}
 	turnCount := map[string]int64{}
 
 	for _, e := range merged {
 		scope := ScopeOf(e)
-		hash, err := hashFor(in, e.Source, scope)
+		hash, err := sourceHash(e.Source, scope)
 		if err != nil {
 			if scope == ScopeAccountGlobal {
 				continue
@@ -164,7 +183,7 @@ func Build(in BuildInput) (Batch, error) {
 			continue
 		}
 		date := turn.Timestamp.In(loc).Format("2006-01-02")
-		hash, err := hashFor(in, turn.Source, ScopeDeviceLocal)
+		hash, err := sourceHash(turn.Source, ScopeDeviceLocal)
 		if err != nil {
 			return Batch{}, err
 		}
@@ -206,7 +225,7 @@ func Build(in BuildInput) (Batch, error) {
 			scopes = []SourceScope{ScopeDeviceLocal}
 		}
 		for _, scope := range scopes {
-			hash, err := hashFor(in, src.Tool, scope)
+			hash, err := sourceHash(src.Tool, scope)
 			if err != nil {
 				if scope == ScopeAccountGlobal {
 					continue

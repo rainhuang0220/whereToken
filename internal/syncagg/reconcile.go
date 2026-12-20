@@ -12,12 +12,13 @@ import (
 // ReconcileRequest uses the same sanitized batch as normal sync. Apply
 // replays the exact dry-run input, not another scan. Undo needs only PlanID.
 type ReconcileRequest struct {
-	CursorHistory bool              `json:"cursor_history,omitempty"`
-	Withdraw      []CodexWithdrawal `json:"withdraw,omitempty"`
-	Codex         []CodexProof      `json:"codex,omitempty"`
-	Action        string            `json:"action"`
-	Batch         Batch             `json:"batch"`
-	PlanID        string            `json:"plan_id,omitempty"`
+	InventoryVersion string            `json:"inventory_version,omitempty"`
+	CursorHistory    bool              `json:"cursor_history,omitempty"`
+	Withdraw         []CodexWithdrawal `json:"withdraw,omitempty"`
+	Codex            []CodexProof      `json:"codex,omitempty"`
+	Action           string            `json:"action"`
+	Batch            Batch             `json:"batch"`
+	PlanID           string            `json:"plan_id,omitempty"`
 }
 
 type ReconcileResult struct {
@@ -47,6 +48,12 @@ func reviewHash(v any) string {
 }
 
 func (req ReconcileRequest) ReviewHash() string {
+	if req.InventoryVersion != "" {
+		// Plan and apply share a digest. Keep the wire's omitempty rules
+		// for optional proof lists, including an empty withdrawal list.
+		req.Action, req.PlanID = "", ""
+		return reviewHash([]any{"inventory-review-v1", req})
+	}
 	if req.CursorHistory {
 		return reviewHash([]any{"cursor-history-v1", req.Batch})
 	}

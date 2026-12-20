@@ -53,6 +53,21 @@ func (d *dayComparison) preserveCursorMetadata() {
 	})
 }
 
+const usageRowsSQL = `SELECT device_id,source_scope,tool,source_key_hash,date,vendor,model,miss,cache_read,cache_create,output,requests,user_turns,quality,derivation,revision,COALESCE(NULLIF(writer_device_id,0),device_id)
+ FROM usage_daily_model WHERE user_id=? AND (device_id IN (0,?)
+    OR (tool='cursor' AND source_scope='device_local' AND (miss<>0 OR cache_read<>0 OR cache_create<>0 OR output<>0)))`
+
+func scanUsageRow(q *sql.Rows) (syncagg.DailyModel, int64, int64, error) {
+	var r syncagg.DailyModel
+	var owner, writer int64
+	var dateTime sql.NullTime
+	if err := q.Scan(&owner, &r.SourceScope, &r.Tool, &r.SourceKeyHash, &dateTime, &r.Vendor, &r.Model, &r.Miss, &r.CacheRead, &r.CacheCreate, &r.Output, &r.Requests, &r.UserTurns, &r.Quality, &r.Derivation, &r.Revision, &writer); err != nil {
+		return r, 0, 0, err
+	}
+	r.Date = dateTime.Time.Format("2006-01-02")
+	return r, owner, writer, nil
+}
+
 // Only the submitting device and explicitly named account can participate.
 // A missing day is not evidence of zero activity. Locking the user in
 // withUserTx serializes even the first write to a previously unseen key.
@@ -86,22 +101,17 @@ func compareDays(ctx context.Context, tx *sql.Tx, userID, deviceID int64, rows [
 	// Shared rows always use device_id=0, which cannot authorize a rewrite.
 	// A fallback on a different device can overlap a new account upload.
 	// Only use it to block the day. Never expose its rows to this device.
-	q, err := tx.QueryContext(ctx, `SELECT device_id,source_scope,tool,source_key_hash,date,vendor,model,miss,cache_read,cache_create,output,requests,user_turns,quality,derivation,revision,COALESCE(NULLIF(writer_device_id,0),device_id)
- FROM usage_daily_model WHERE user_id=? AND (device_id IN (0,?)
-    OR (tool='cursor' AND source_scope='device_local' AND (miss<>0 OR cache_read<>0 OR cache_create<>0 OR output<>0)))
+	q, err := tx.QueryContext(ctx, usageRowsSQL+`
     AND date BETWEEN ? AND ? ORDER BY date,tool,source_scope,source_key_hash,vendor,model`, userID, deviceID, from, to)
 	if err != nil {
 		return nil, err
 	}
 	defer q.Close()
 	for q.Next() {
-		var r syncagg.DailyModel
-		var owner, writer int64
-		var dateTime sql.NullTime
-		if err := q.Scan(&owner, &r.SourceScope, &r.Tool, &r.SourceKeyHash, &dateTime, &r.Vendor, &r.Model, &r.Miss, &r.CacheRead, &r.CacheCreate, &r.Output, &r.Requests, &r.UserTurns, &r.Quality, &r.Derivation, &r.Revision, &writer); err != nil {
+		r, owner, writer, err := scanUsageRow(q)
+		if err != nil {
 			return nil, err
 		}
-		r.Date = dateTime.Time.Format("2006-01-02")
 		d := days[dayOf(r)]
 		if d == nil {
 			continue

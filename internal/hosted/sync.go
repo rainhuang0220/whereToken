@@ -51,8 +51,11 @@ func (s *server) putSyncBatch(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "payload too large", http.StatusRequestEntityTooLarge)
 		return
 	}
-	if err := s.opts.Store.syncAuthorized(r.Context(), user.ID, dev, batch, r.Header.Get("X-WhereToken-Usage-Source")); err != nil {
+	manual := r.Header.Get("X-WhereToken-Sync") == "manual"
+	if err := s.opts.Store.syncBatchMode(r.Context(), user.ID, dev, batch, r.Header.Get("X-WhereToken-Usage-Source"), manual); err != nil {
 		switch err {
+		case errSyncPaused:
+			writeSyncPaused(w)
 		case errSourceChoice, errSourceConflict:
 			w.Header().Set("X-WhereToken-Usage-Source", "required")
 			http.Error(w, "upgrade and confirm usage source", 409)
@@ -73,6 +76,11 @@ func (s *server) putSyncBatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusOK)
+}
+
+func writeSyncPaused(w http.ResponseWriter) {
+	w.Header().Set("X-WhereToken-Sync", "paused")
+	http.Error(w, "sync paused after deletion", http.StatusConflict)
 }
 
 func (s *server) deviceRoutes(w http.ResponseWriter, r *http.Request) {

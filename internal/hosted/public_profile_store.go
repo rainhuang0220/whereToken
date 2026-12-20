@@ -60,8 +60,11 @@ type publishJob struct {
 // acceptProjection compares and replaces a projection under the same
 // lock, including the first upload. The pending flag survives a process
 // exit between this commit and the publication decision.
-func (s *Store) acceptProjection(ctx context.Context, userID int64, canonical []byte, snap publicprofile.Snapshot) (previous publicprofile.Snapshot, kept string, err error) {
+func (s *Store) acceptProjection(ctx context.Context, userID int64, dev Device, canonical []byte, snap publicprofile.Snapshot) (previous publicprofile.Snapshot, kept string, err error) {
 	err = s.withUserTx(ctx, userID, func(tx *sql.Tx) error {
+		if err := checkUsageWriter(ctx, tx, userID, dev); err != nil {
+			return err
+		}
 		var raw []byte
 		var id string
 		err := tx.QueryRowContext(ctx, `SELECT snapshot_json,snapshot_id FROM public_projections WHERE user_id=? FOR UPDATE`, userID).Scan(&raw, &id)

@@ -324,7 +324,10 @@ func (s *Store) SyncBatch(ctx context.Context, userID, deviceID int64, batch syn
 }
 
 func (s *Store) syncAuthorized(ctx context.Context, userID int64, dev Device, batch syncagg.Batch, binding string) error {
-	deviceID := dev.ID
+	return s.syncBatchMode(ctx, userID, dev, batch, binding, false)
+}
+
+func (s *Store) syncBatchMode(ctx context.Context, userID int64, dev Device, batch syncagg.Batch, binding string, manual bool) error {
 	body, err := json.Marshal(batch)
 	if err != nil {
 		return err
@@ -332,62 +335,80 @@ func (s *Store) syncAuthorized(ctx context.Context, userID int64, dev Device, ba
 	sum := sha256.Sum256(body)
 	return s.withUserTx(ctx, userID, func(tx *sql.Tx) error {
 		if err := checkUsageWriter(ctx, tx, userID, dev); err != nil {
-			return err
+			if err != errSyncPaused || !manual {
+				return err
+			}
+			// Only this physical credential resumes. A failed binding,
+			// receipt or usage check rolls back the change as well.
+			if _, err := tx.ExecContext(ctx, `UPDATE devices SET sync_paused=0 WHERE user_id=? AND id=?`, userID, dev.writer()); err != nil {
+				return err
+			}
 		}
 		if err := checkBatchBinding(ctx, tx, dev, binding); err != nil {
 			return err
 		}
-		var existing []byte
-		err := tx.QueryRowContext(ctx, `SELECT body_hash FROM sync_revisions WHERE device_id=? AND idempotency_key=?`, deviceID, batch.IdempotencyKey).Scan(&existing)
-		if err == nil {
-			if string(existing) == string(sum[:]) {
-				return nil
-			}
-			// Older successful batches stored a row-only hash. Recognize a
-			// replay without applying any metadata from the new request.
-			rows, err := json.Marshal(batch.DailyModelUsage)
-			if err != nil {
-				return err
-			}
-			legacy := sha256.Sum256(rows)
-			if string(existing) == string(legacy[:]) {
-				return nil
-			}
-			return ErrIdempotency
-		}
-		if err != sql.ErrNoRows {
-			return err
-		}
-		var used int
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM usage_reconciliations WHERE user_id=? AND device_id=? AND idempotency_key=?`, userID, deviceID, batch.IdempotencyKey).Scan(&used); err != nil {
-			return err
-		}
-		if used != 0 {
-			return ErrIdempotency
-		}
-		if err := s.applyChecked(ctx, tx, userID, deviceID, batch.DailyModelUsage, batch.CodexReceipts); err != nil {
-			return err
-		}
-		if tz := strings.TrimSpace(batch.Timezone); tz != "" {
-			if _, err := tx.ExecContext(ctx, `UPDATE users SET timezone=? WHERE id=?`, tz, userID); err != nil {
-				return err
-			}
-		}
-		now := s.clock()
-		for _, src := range batch.Sources {
-			_, err := tx.ExecContext(ctx, `INSERT INTO source_states (user_id, device_id, tool, source_scope, source_key_hash, status, quality, detected, updated_at) VALUES (?,?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE status=VALUES(status), quality=VALUES(quality), detected=VALUES(detected), updated_at=VALUES(updated_at)`,
-				userID, deviceID, src.Tool, string(src.SourceScope), src.SourceKeyHash, src.Status, src.Quality, boolToInt(src.Detected), now)
-			if err != nil {
-				return err
-			}
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE devices SET last_sync_at=?, last_seen_at=? WHERE id=? AND user_id=?`, now, now, dev.writer(), userID); err != nil {
-			return err
-		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO sync_revisions (user_id, device_id, idempotency_key, body_hash, schema_version, created_at) VALUES (?,?,?,?,?,?)`,
-			userID, deviceID, batch.IdempotencyKey, sum[:], batch.SchemaVersion, now)
-		return err
+		return s.commitBatch(ctx, tx, userID, dev, batch, sum, true)
 	})
+}
+
+// Both full uploads and conditional advances use the same revision,
+// receipt, idempotency and source metadata checks under the user lock.
+func (s *Store) commitBatch(ctx context.Context, tx *sql.Tx, userID int64, dev Device, batch syncagg.Batch, sum [sha256.Size]byte, allowReplay bool) error {
+	deviceID := dev.ID
+	var existing []byte
+	err := tx.QueryRowContext(ctx, `SELECT body_hash FROM sync_revisions WHERE device_id=? AND idempotency_key=?`, deviceID, batch.IdempotencyKey).Scan(&existing)
+	if err == nil {
+		if !allowReplay {
+			// A conditional write always needs a fresh inventory version.
+			return ErrIdempotency
+		}
+		if string(existing) == string(sum[:]) {
+			return nil
+		}
+		// Older successful batches stored a row-only hash. Recognize a
+		// replay without applying any metadata from the new request.
+		rows, err := json.Marshal(batch.DailyModelUsage)
+		if err != nil {
+			return err
+		}
+		legacy := sha256.Sum256(rows)
+		if string(existing) == string(legacy[:]) {
+			return nil
+		}
+		return ErrIdempotency
+	}
+	if err != sql.ErrNoRows {
+		return err
+	}
+	var used int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM usage_reconciliations WHERE user_id=? AND device_id=? AND idempotency_key=?`, userID, deviceID, batch.IdempotencyKey).Scan(&used); err != nil {
+		return err
+	}
+	if used != 0 {
+		return ErrIdempotency
+	}
+	if err := s.applyChecked(ctx, tx, userID, deviceID, batch.DailyModelUsage, batch.CodexReceipts); err != nil {
+		return err
+	}
+	if tz := strings.TrimSpace(batch.Timezone); tz != "" {
+		if _, err := tx.ExecContext(ctx, `UPDATE users SET timezone=? WHERE id=?`, tz, userID); err != nil {
+			return err
+		}
+	}
+	now := s.clock()
+	for _, src := range batch.Sources {
+		_, err := tx.ExecContext(ctx, `INSERT INTO source_states (user_id, device_id, tool, source_scope, source_key_hash, status, quality, detected, updated_at) VALUES (?,?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE status=VALUES(status), quality=VALUES(quality), detected=VALUES(detected), updated_at=VALUES(updated_at)`,
+			userID, deviceID, src.Tool, string(src.SourceScope), src.SourceKeyHash, src.Status, src.Quality, boolToInt(src.Detected), now)
+		if err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE devices SET last_sync_at=?, last_seen_at=? WHERE id=? AND user_id=?`, now, now, dev.writer(), userID); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO sync_revisions (user_id, device_id, idempotency_key, body_hash, schema_version, created_at) VALUES (?,?,?,?,?,?)`,
+		userID, deviceID, batch.IdempotencyKey, sum[:], batch.SchemaVersion, now)
+	return err
 }
 
 func boolToInt(v bool) int {
@@ -648,6 +669,11 @@ func hmacEqual(a, b []byte) bool {
 
 func (s *Store) DeleteUsage(ctx context.Context, userID int64) error {
 	return s.withUserTx(ctx, userID, func(tx *sql.Tx) error {
+		// Keep pairings and source aliases, but prevent a background client
+		// (including a legacy full uploader) from immediately undoing deletion.
+		if _, err := tx.ExecContext(ctx, `UPDATE devices SET sync_paused=1 WHERE user_id=? AND revoked_at IS NULL`, userID); err != nil {
+			return err
+		}
 		for _, q := range []string{
 			`DELETE FROM usage_daily_model WHERE user_id=?`,
 			`DELETE FROM usage_reconciliations WHERE user_id=?`,

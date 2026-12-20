@@ -55,6 +55,7 @@ var migrations = []string{
   created_at DATETIME NOT NULL,
   last_seen_at DATETIME NOT NULL,
   last_sync_at DATETIME NULL,
+  sync_paused TINYINT NOT NULL DEFAULT 0,
   revoked_at DATETIME NULL,
   PRIMARY KEY (id),
   UNIQUE KEY uq_devices_public_id (public_id),
@@ -229,6 +230,9 @@ func (s *Store) Migrate(ctx context.Context) error {
 		}
 	}
 	if err := s.ensureColumn(ctx, "usage_daily_model", "writer_device_id", "BIGINT NULL"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn(ctx, "devices", "sync_paused", "TINYINT NOT NULL DEFAULT 0"); err != nil {
 		return err
 	}
 	if err := s.ensureColumns(ctx); err != nil {
