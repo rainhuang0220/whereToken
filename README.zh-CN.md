@@ -100,7 +100,7 @@ whereToken 报告 token 数量。有公开标价时会附带 API 等价估价，
 
 ### 公开画像
 
-把本机用量发布成脱敏快照：GitHub 亮/暗预览 SVG，加上静态交互页。页面在浏览器里是可交互的。数字本身是本机生成的公开快照，不是云端实时同步。不带命令的 `wheretoken` 只打本地报告，不上传。安装脚本也不会打开上传。`wheretoken profile refresh` 是一次明确的 PUT。`wheretoken profile refresh on` 打开开关，并只在 macOS 上安装用户级 launchd agent；`off` 关掉开关并卸掉该 agent。Linux 和 Windows 不安装后台代理，前台循环是 `wheretoken profile refresh watch`。关机的机器不会发布；补上是 watch 下次醒来，或图形界面登录后的 RunAtLoad。没有图形会话的 SSH 不会跑这个 agent，`status` 可以显示 `scheduler=dead`。
+把本机用量发布成脱敏快照：GitHub 亮/暗预览 SVG，加上静态交互页。页面在浏览器里是可交互的。数字本身是本机生成的公开快照，不是云端实时同步。不带命令的 `wheretoken` 只打本地报告，不上传。安装脚本也不会打开上传。`wheretoken profile refresh` 是一次明确的 PUT。`wheretoken profile refresh on` 打开开关，并只在 macOS 上安装用户级 launchd agent；`off` 关掉开关并卸掉该 agent。Linux 和 Windows 的公开主页刷新只在前台运行，命令为 `wheretoken profile refresh watch`。关机的机器不会发布；补上是 watch 下次醒来，或图形界面登录后的 RunAtLoad。没有图形会话的 SSH 不会跑这个 agent，`status` 可以显示 `scheduler=dead`。
 
 用 `wheretoken profile refresh status --json` 分别检查采集与发布。`wheretoken profile refresh doctor` 会列出未核实的 UTC 日期和恢复方式。参见[自动刷新运维指南](docs/profile-refresh-reliability.md)。
 
@@ -191,6 +191,16 @@ wheretoken uninstall
 
 用 `wheretoken corrections` 查看 [Codex 本地重复计数更正](docs/token-accounting.md#mixed-codex-counters-parser-version-4)。如果同步提示历史记录需要核对，运行 `wheretoken sync reconcile --dry-run`，用脱敏后的每日汇总和已配对服务比对。预览不会改写远端数据。确认之前请阅读[迁移与撤销说明](docs/hosted-reconciliation.md)。
 
+## 可选的私有账本同步
+
+查看本机报告、执行 `wheretoken scan` 或打开 `wheretoken serve` 都不会更新 Hosted 用量或公开主页。安装和升级不会新增授权。各工具的采集与社区排行有各自的开关。
+
+批准新的 `wheretoken login` 配对后，客户端会首次同步每日用量汇总，并尝试更新脱敏的公开主页快照。**只想配对**请用 `wheretoken login --no-sync`。手动运行 `wheretoken sync` 也会尝试这两项上传。
+
+首次同步成功后，支持自动同步的客户端会为当前用户添加任务，每 30 分钟检查是否需要核对私有账本。它只读取已经保存在本机的用量，按差异同步汇总，仅在证据充分时纠错。任务不会刷新公开主页，也不会登录各工具。即使两端一致，工具未提供的日期仍可能缺失。提示词、代码、文件路径和原始日志都留在本机。
+
+以前配对的设备可以用 `wheretoken sync auto on` 一次性授权。用 `wheretoken sync auto status` 查看上次结果，用 `wheretoken sync auto off` 停用。删除云端用量后，所有已连接设备的自动写入都会暂停。[自动核对、历史修复与恢复同步](docs/hosted-reconciliation.md#automatic-private-checks)
+
 ## 仪表盘
 
 启动本机仪表盘：
@@ -211,7 +221,7 @@ wheretoken serve
 
 **<https://rainhuang0220.github.io/whereToken/>** —— 项目主页与可直接把玩的[仪表盘演示](https://rainhuang0220.github.io/whereToken/demo/)（内置合成样例账本，无需安装，无后端）。
 
-公网站点是 GitHub Pages 纯静态部署，不读取你的机器。仪表盘演示和 `/profile-demo/` 使用虚构数据；`/profile/` 可以展示维护者主动发布的本机脱敏快照。**本机仪表盘**（`wheretoken serve`）是另一回事：只绑定 `127.0.0.1`，读取本机真实账本，数据不出本机。GitHub Actions 不扫描 HOME，也不会自动上传账本。部署细节见 [`docs/deployment.md`](docs/deployment.md)。
+公网站点是 GitHub Pages 纯静态部署，不读取你的机器。仪表盘演示和 `/profile-demo/` 使用虚构数据；`/profile/` 可以展示维护者主动发布的本机脱敏快照。**本机仪表盘**（`wheretoken serve`）只绑定 `127.0.0.1`，读取本机真实账本。另行授权的私有同步任务可以在仪表盘打开期间独立运行。GitHub Actions 不扫描你的本机账本。部署细节见 [`docs/deployment.md`](docs/deployment.md)。
 
 ## 支持的 coding agent
 
