@@ -114,7 +114,11 @@ jobs:
           where.exe wheretoken > "%RUNNER_TEMP%\resolved.txt" || exit /b 1
           wheretoken --version > "%RUNNER_TEMP%\version.txt" || exit /b 1
           wheretoken > nul || exit /b 1
-          wheretoken --explain --json --quiet > "%RUNNER_TEMP%\usage.json" || exit /b 1
+          if "%WHERETOKEN_VERSION%"=="0.7.26" (
+            wheretoken --json --quiet > "%RUNNER_TEMP%\usage.json" || exit /b 1
+          ) else (
+            wheretoken --explain --json --quiet > "%RUNNER_TEMP%\usage.json" || exit /b 1
+          )
           powershell.exe -NoProfile -NonInteractive -File "%RUNNER_TEMP%\verify.ps1"
           if errorlevel 1 exit /b 1
           exit /b 0
@@ -138,7 +142,11 @@ jobs:
             if ($LASTEXITCODE) { throw 'version command' }
             wheretoken | Out-Null
             if ($LASTEXITCODE) { throw 'report' }
-            wheretoken --explain --json --quiet | Set-Content "$env:RUNNER_TEMP\usage.json" -Encoding UTF8
+            if ($v -eq '0.7.26') {
+              wheretoken --json --quiet | Set-Content "$env:RUNNER_TEMP\usage.json" -Encoding UTF8
+            } else {
+              wheretoken --explain --json --quiet | Set-Content "$env:RUNNER_TEMP\usage.json" -Encoding UTF8
+            }
             if ($LASTEXITCODE) { throw 'JSON report' }
             & "$env:RUNNER_TEMP\verify.ps1"
           }
