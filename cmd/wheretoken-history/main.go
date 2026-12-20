@@ -267,10 +267,15 @@ func run(ctx context.Context, db *sql.DB, p Plan, apply, undo string, check bool
 	if tx.QueryRowContext(ctx, "SELECT id FROM users WHERE id=? AND deleted_at IS NULL FOR UPDATE", p.User).Scan(&user) != nil || user != p.User {
 		return "", reject
 	}
-	// Match the explicitly reviewed device and per-tool source. No bearer,
-	// pairing secret or account key is needed to operate on aggregates.
-	var owner int64
-	if tx.QueryRowContext(ctx, "SELECT DISTINCT user_id FROM usage_daily_model WHERE device_id=? AND source_scope='device_local' LIMIT 1", p.Device).Scan(&owner) != nil || owner != p.User {
+	// A withdrawal can remove the very last usage row. Its active audit
+	// still identifies the source. Refuse ambiguous ownership even if one
+	// matching row exists. The loop below checks every original image.
+	var first, last int64
+	err = tx.QueryRowContext(ctx, `SELECT MIN(user_id), MAX(user_id) FROM (
+		SELECT user_id FROM usage_daily_model WHERE device_id=? AND source_scope='device_local'
+		UNION ALL SELECT user_id FROM usage_history_repairs WHERE device_id=? AND reverted_at IS NULL
+	) owners`, p.Device, p.Device).Scan(&first, &last)
+	if err != nil || first != p.User || last != p.User {
 		return "", reject
 	}
 	locked := make([]lockedDay, 0, len(p.Days))

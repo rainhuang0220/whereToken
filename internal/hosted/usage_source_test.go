@@ -185,3 +185,36 @@ func TestUsageSourceConcurrentEnrollmentUsesOneCanonicalDevice(t *testing.T) {
 		first = got.id
 	}
 }
+
+func TestSourceRecoveryAfterWithdrawingLastFixture(t *testing.T) {
+	ctx := t.Context()
+	s, u, d, b := syncFixture(t)
+	_, err := s.db.Exec(`INSERT INTO usage_history_repairs(user_id,device_id,tool,date,source_key_hash,repair_id,reason,before_json,stored_json,reported_json,applied_at) VALUES (?,?, 'grok','2020-01-02',?,REPEAT('d',64),'withdraw_fixture','[]','[]','[]',NOW())`, u.ID, d.ID, b.DailyModelUsage[0].SourceKeyHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.RevokeDevice(ctx, u.ID, d.PublicID); err != nil {
+		t.Fatal(err)
+	}
+	next, _, err := s.InsertDevice(ctx, u.ID, DeviceMeta{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts, err := s.usageSourceOptions(ctx, u.ID)
+	if err != nil || len(opts) != 1 || opts[0].ID != d.PublicID || opts[0].From != "2020-01-02" {
+		t.Fatal("repair history missing", opts, err)
+	}
+	key := strings.Repeat("e", 64)
+	if _, err = s.bindSource(ctx, next, key, ""); !errors.Is(err, errSourceChoice) {
+		t.Fatal("silent new source", err)
+	}
+	if got, err := s.bindSource(ctx, next, key, d.PublicID); err != nil || got != d.PublicID {
+		t.Fatal("explicit resume failed", err)
+	}
+	if _, err = s.db.Exec("UPDATE usage_history_repairs SET reverted_at=NOW() WHERE user_id=?", u.ID); err != nil {
+		t.Fatal(err)
+	}
+	if opts, err = s.usageSourceOptions(ctx, u.ID); err != nil || len(opts) != 0 {
+		t.Fatal("reverted repair still listed", opts, err)
+	}
+}

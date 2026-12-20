@@ -90,6 +90,11 @@ Codex and account migrations.
   data. It requires an empty `Reported` array. An absent source is never
   sufficient evidence.
 
+A withdrawal can leave a device with no usage rows. The active audit keeps
+its original source available for explicit recovery. Check the repair and
+resume that source when pairing again. Creating a new source for the same
+ledger can reintroduce withdrawn usage.
+
 Run each stage separately. Review every input counter before approving.
 On an isolated restore, rehearse the following sequence including undo
 and compare the original usage tables byte for byte.

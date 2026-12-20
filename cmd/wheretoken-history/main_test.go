@@ -47,7 +47,8 @@ func TestReviewRequiresExplicitCounters(t *testing.T) {
 	}
 }
 
-func TestOperatorRepairRoundTrip(t *testing.T) {
+func operatorFixture(t *testing.T) (*hosted.Store, *sql.DB, Plan) {
+	t.Helper()
 	dsn := os.Getenv("WHERETOKEN_MYSQL_TEST_DSN")
 	if dsn == "" {
 		t.Skip("needs isolated MySQL")
@@ -57,7 +58,7 @@ func TestOperatorRepairRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.Close()
+	t.Cleanup(func() { store.Close() })
 	if err = store.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +66,7 @@ func TestOperatorRepairRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.DeleteAccount(ctx, user.ID)
+	t.Cleanup(func() { store.DeleteAccount(ctx, user.ID) })
 	dev, _, err := store.InsertDevice(ctx, user.ID, hosted.DeviceMeta{})
 	if err != nil {
 		t.Fatal(err)
@@ -74,10 +75,50 @@ func TestOperatorRepairRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	t.Cleanup(func() { db.Close() })
 	p := sample()
 	p.User = user.ID
 	p.Device = dev.ID
+	return store, db, p
+}
+
+func TestWithdrawOnlyDayKeepsUndo(t *testing.T) {
+	store, db, p := operatorFixture(t)
+	ctx := t.Context()
+	day := &p.Days[0]
+	day.Reason = "withdraw_fixture"
+	day.Reported = []Counter{}
+	row := syncagg.DailyModel{Date: day.Date, Tool: day.Tool, SourceScope: syncagg.ScopeDeviceLocal, SourceKeyHash: day.Source, Vendor: "example", Model: "v1", Miss: 200, Requests: 2, UserTurns: 1, Revision: 1}
+	if err := store.ApplyUsage(ctx, p.User, p.Device, []syncagg.DailyModel{row}); err != nil {
+		t.Fatal(err)
+	}
+	id, err := run(ctx, db, p, "", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = run(ctx, db, p, id, "", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = run(ctx, db, p, "", id, true); err != nil {
+		t.Fatal("check withdrawn day", err)
+	}
+	wrong := p
+	wrong.Device++
+	if _, err = run(ctx, db, wrong, "", id, false); err == nil {
+		t.Fatal("restored into another device")
+	}
+	if _, err = run(ctx, db, p, "", id, false); err != nil {
+		t.Fatal("undo withdrawn day", err)
+	}
+	if restored, err := run(ctx, db, p, "", "", false); err != nil || restored != id {
+		t.Fatal("original image not restored", err)
+	}
+}
+
+func TestOperatorRepairRoundTrip(t *testing.T) {
+	store, db, p := operatorFixture(t)
+	ctx := t.Context()
+	var err error
 	d := p.Days[0]
 	d.Date = "2020-01-03"
 	d.Reason = "withdraw_fixture"
