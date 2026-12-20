@@ -175,7 +175,7 @@ func TestReconcileRetainedCursorScope(t *testing.T) {
 			shared := next
 			shared.Revision = 2
 			shared.Derivation = event.DeriveProviderAPI
-			other.send("PUT", "batch", other.batch(shared), 200)
+			seedLegacyCursorAccount(t, other, shared)
 			expected = 200
 		}
 		b := f.batch(next)
@@ -256,7 +256,7 @@ func TestReconcileRejectsAmbiguousCursorAccount(t *testing.T) {
 	prior := f.row("cursor", "gpt", 100, 2, syncagg.ScopeAccountGlobal)
 	prior.Derivation = event.DeriveProviderAPI
 	other := independentDevice(t, f.user)
-	other.send("PUT", "batch", other.batch(prior), 200)
+	seedLegacyCursorAccount(t, other, prior)
 	next := prior
 	next.SourceKeyHash = strings.Repeat("a", 64)
 	next.Revision = 3

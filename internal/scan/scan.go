@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -57,6 +58,8 @@ type Result struct {
 	Compare    *metric.Compare
 	Community  *community.View
 	Collection *publicprofile.CollectionEvidence
+
+	CursorWindows []CursorWindowResult `json:"-"`
 
 	// home is the scanned home, carried so buildSummaryJSON can seed the
 	// portrait with the install identity. Unexported: it identifies the
@@ -263,6 +266,7 @@ func runWithProgress(home adapter.Home, adapters []adapter.Adapter, report func(
 	adapters = prepareCursor(home, adapters, lg, &cursorSource, &subject)
 	var events []event.UsageEvent
 	var cursorWindows []cursor.CoverageWindow
+	var cursorResults []CursorWindowResult
 	var cursorExpected, cursorObserved bool
 	var cursorCategory string
 	var cursorLookback cursor.CoverageWindow
@@ -447,14 +451,17 @@ func runWithProgress(home adapter.Home, adapters []adapter.Adapter, report func(
 				} else {
 					err = lg.NoteCoveredWindow(store, w.From, w.To, windowEvents)
 				}
+				result := cursorWindowResult(w, err)
+				if collection != nil {
+					cursorResults = append(cursorResults, result)
+				}
 				if err == nil {
 					ranges = append(ranges, r)
 					continue
 				}
 				rejected = append(rejected, r)
-				cursorCategory = "LEDGER"
-				if errors.Is(err, ledger.ErrObservationRegression) {
-					cursorCategory = "RECONCILIATION"
+				if cursorCategory != "RECONCILIATION" {
+					cursorCategory = result.Category
 				}
 			}
 			if len(rejected) > 0 {
@@ -477,6 +484,7 @@ func runWithProgress(home adapter.Home, adapters []adapter.Adapter, report func(
 			if extraErr != nil {
 				ledgerFailure()
 			} else if len(extra) > 0 {
+				addCursorRetainedTotals(cursorResults, extra)
 				if store != "cursor" {
 					for i := range extra {
 						extra[i].Source = "cursor"
@@ -494,12 +502,23 @@ func runWithProgress(home adapter.Home, adapters []adapter.Adapter, report func(
 		if err := lg.NoteComplete(complete); err != nil {
 			ledgerFailure()
 		}
-		for _, root := range roots {
-			if root.ID == "grok" {
-				if _, _, err := lg.ReconcileGrok(grok.ResumeLinks(root.Path)); err != nil {
-					ledgerFailure()
-					errs = append(errs, "grok: resume reconciliation failed")
+		// A Cursor-only refresh has not looked for Grok ancestry. Defer new
+		// corrections until Grok is selected, even if it discovers no roots.
+		if slices.ContainsFunc(adapters, func(ad adapter.Adapter) bool { return ad.ID() == "grok" }) {
+			links := map[string]string{}
+			for _, root := range roots {
+				if root.ID == "grok" {
+					for child, parent := range grok.ResumeLinks(root.Path) {
+						if old, ok := links[child]; ok && old != parent {
+							parent = child
+						}
+						links[child] = parent
+					}
 				}
+			}
+			if _, _, err := lg.ReconcileGrok(links); err != nil {
+				ledgerFailure()
+				errs = append(errs, "grok: resume reconciliation failed")
 			}
 		}
 		if extra, err := lg.Unseen(events); err != nil {
@@ -543,6 +562,7 @@ func runWithProgress(home adapter.Home, adapters []adapter.Adapter, report func(
 		Turns:         turns,
 		ScannedAt:     now,
 		Collection:    collection.finish(lg, cursorSource, cursorCategory, cursorExpected, cursorObserved),
+		CursorWindows: cursorResults,
 		Deltas:        index.Deltas(),
 		home:          home,
 		cursorSubject: subject,

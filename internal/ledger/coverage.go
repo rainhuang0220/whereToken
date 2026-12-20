@@ -60,6 +60,19 @@ func (l *Ledger) AuditedWindows(source, since string) ([]AuditedWindow, error) {
 // audited correction path.
 var ErrObservationRegression = errors.New("account observation would reduce confirmed daily usage")
 
+// WindowRegression reports the first affected UTC day and the number of
+// reductions. The protected maximum need not be the current observation in
+// a legacy ledger. Never embed day-level usage in errors or persisted health.
+type WindowRegression struct {
+	FirstUTC        time.Time
+	AffectedDays    int
+	ProtectedTokens int64
+	ObservedTokens  int64
+}
+
+func (*WindowRegression) Error() string { return ErrObservationRegression.Error() }
+func (*WindowRegression) Unwrap() error { return ErrObservationRegression }
+
 // NoteAuditedWindow persists coverage and the measured response together.
 func (l *Ledger) NoteAuditedWindow(source string, a WindowAudit, at time.Time, events []event.UsageEvent) error {
 	if source == "" || a.From == "" || a.To == "" || a.From > a.To || at.IsZero() ||
@@ -74,23 +87,52 @@ func checkWindowTotals(tx *sql.Tx, source, from, to string, days []dayComp) erro
 	for _, d := range days {
 		newTotal[d.Day] = d.Miss + d.CacheRead + d.CacheCreate + d.Output
 	}
-	rows, err := tx.Query(`SELECT day, MAX(d.miss+d.cache_read+d.cache_create+d.output)
+	// A local-calendar snapshot and a UTC day are different buckets. Only
+	// retire a specific snapshot day if its unreverted correction and both
+	// exact observations still exist. All API highs remain protected.
+	rows, err := tx.Query(`SELECT d.day, MAX(d.miss+d.cache_read+d.cache_create+d.output)
 		FROM api_observation_days d JOIN api_observations o ON o.source=d.source AND o.payload_hash=d.payload_hash
-		WHERE d.source=? AND d.day BETWEEN ? AND ? AND o.origin IN ('api','verified_snapshot','dashboard_csv')
-		GROUP BY d.day`, source, from, to)
+		WHERE d.source=? AND d.day BETWEEN ? AND ? AND o.origin IN ('api','verified_snapshot','dashboard_csv','hosted_history')
+		AND NOT (d.source='cursor' AND o.origin='verified_snapshot' AND o.coverage='retained' AND EXISTS (
+			SELECT 1 FROM cursor_snapshot_revisions r
+			JOIN api_observations c ON c.source=d.source AND c.payload_hash=r.replacement_hash
+			JOIN api_observation_days v ON v.source=c.source AND v.payload_hash=c.payload_hash AND v.day=r.day
+			WHERE r.day=d.day AND r.baseline_hash=d.payload_hash
+			AND r.reason='cursor-local-snapshot-to-utc-v2' AND r.reverted_at='' AND r.zone<>''
+			AND r.before_tokens=d.miss+d.cache_read+d.cache_create+d.output
+			AND r.after_tokens=v.miss+v.cache_read+v.cache_create+v.output AND r.after_tokens>0
+			AND c.origin='dashboard_csv' AND c.coverage='retained' AND c.tokens=r.after_tokens
+			AND c.window_from=r.day AND c.window_to=r.day AND c.observed_at=r.applied_at))
+		GROUP BY d.day ORDER BY d.day`, source, from, to)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
+	var regression WindowRegression
 	for rows.Next() {
 		var day string
 		var total int64
 		if err := rows.Scan(&day, &total); err != nil {
 			return err
 		}
-		if newTotal[day] < total {
-			return ErrObservationRegression
+		if newTotal[day] >= total {
+			continue
+		}
+		regression.AffectedDays++
+		if regression.AffectedDays == 1 {
+			regression.FirstUTC, err = time.Parse(time.DateOnly, day)
+			if err != nil {
+				return ErrObservationRegression
+			}
+			regression.ProtectedTokens = total
+			regression.ObservedTokens = newTotal[day]
 		}
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if regression.AffectedDays > 0 {
+		return &regression
+	}
+	return nil
 }

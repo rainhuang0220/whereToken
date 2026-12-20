@@ -39,11 +39,12 @@ func parseReconcile(f *Flags, args []string) error {
 // The digest detects accidental edits and prevents sending the batch to
 // another endpoint. The server separately authorizes and recomputes the plan.
 type reviewedBatch struct {
-	Withdraw    []syncagg.CodexWithdrawal `json:"withdraw,omitempty"`
-	Codex       []syncagg.CodexProof      `json:"codex,omitempty"`
-	Batch       syncagg.Batch             `json:"batch"`
-	Digest      string                    `json:"digest"`
-	ChangesHash string                    `json:"changes_hash"`
+	CursorHistory bool                      `json:"cursor_history,omitempty"`
+	Withdraw      []syncagg.CodexWithdrawal `json:"withdraw,omitempty"`
+	Codex         []syncagg.CodexProof      `json:"codex,omitempty"`
+	Batch         syncagg.Batch             `json:"batch"`
+	Digest        string                    `json:"digest"`
+	ChangesHash   string                    `json:"changes_hash"`
 }
 
 func (a *App) reviewDigest(id string, b syncagg.Batch) string {
@@ -70,7 +71,7 @@ func (a *App) saveReview(home adapter.Home, review syncagg.ReconcileResult, in s
 	if err := os.Chmod(dir, 0700); err != nil {
 		return err
 	}
-	raw, err := json.Marshal(reviewedBatch{Withdraw: in.Withdraw, Codex: in.Codex, Batch: b, Digest: a.reviewDigest(id, b), ChangesHash: review.ChangesHash()})
+	raw, err := json.Marshal(reviewedBatch{CursorHistory: in.CursorHistory, Withdraw: in.Withdraw, Codex: in.Codex, Batch: b, Digest: a.reviewDigest(id, b), ChangesHash: review.ChangesHash()})
 	if err != nil || len(raw) > maxPlanBytes {
 		return errors.New("invalid review size")
 	}
@@ -108,10 +109,10 @@ func (a *App) loadReview(home adapter.Home, id, device string) (syncagg.Reconcil
 	var saved reviewedBatch
 	if err != nil || len(raw) > maxPlanBytes || json.Unmarshal(raw, &saved) != nil || !bytes.Equal(raw, mustJSON(saved)) || saved.Batch.DeviceID != device ||
 		saved.Digest != a.reviewDigest(id, saved.Batch) || saved.Batch.Validate() != nil ||
-		syncagg.ReviewPlanID(device, (syncagg.ReconcileRequest{Batch: saved.Batch, Codex: saved.Codex, Withdraw: saved.Withdraw}).ReviewHash(), saved.ChangesHash) != id {
+		syncagg.ReviewPlanID(device, (syncagg.ReconcileRequest{CursorHistory: saved.CursorHistory, Batch: saved.Batch, Codex: saved.Codex, Withdraw: saved.Withdraw}).ReviewHash(), saved.ChangesHash) != id {
 		return syncagg.ReconcileRequest{}, errStalePlan
 	}
-	return syncagg.ReconcileRequest{Action: "apply", PlanID: id, Batch: saved.Batch, Codex: saved.Codex, Withdraw: saved.Withdraw}, nil
+	return syncagg.ReconcileRequest{CursorHistory: saved.CursorHistory, Action: "apply", PlanID: id, Batch: saved.Batch, Codex: saved.Codex, Withdraw: saved.Withdraw}, nil
 }
 
 func (a *App) reconcile(flags Flags, home adapter.Home) error {
@@ -129,6 +130,9 @@ func (a *App) reconcile(flags Flags, home adapter.Home) error {
 		in.Batch, err = a.syncBatch(flags, res, pair)
 	case "apply":
 		in, err = a.loadReview(home, in.PlanID, pair.DeviceID)
+		if in.CursorHistory {
+			return errors.New("use wheretoken cursor sync --apply for this plan")
+		}
 	case "undo":
 	default:
 		return errStalePlan

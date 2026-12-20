@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"strconv"
 	"time"
 
 	"github.com/rainhuang0220/whereToken/internal/adapter"
@@ -129,6 +130,9 @@ func (a *App) cursorCollect(home adapter.Home, f Flags) int {
 			continue
 		}
 		fmt.Fprintf(a.Stdout, "cursor status=%s category=%s gaps=%d\n", c.Status, c.Category, len(c.GapsUTC))
+		for _, w := range res.CursorWindows {
+			a.printCursorWindow(w)
+		}
 		if len(res.Errors) == 0 && c.Category == "" && c.LastObservationAt != nil && !c.LastObservationAt.Before(c.LastAttemptAt) {
 			return ExitOK
 		}
@@ -137,6 +141,30 @@ func (a *App) cursorCollect(home adapter.Home, f Flags) int {
 		}
 	}
 	return ExitFail
+}
+
+func (a *App) printCursorWindow(w scan.CursorWindowResult) {
+	decision := "accepted"
+	if w.Category != "" {
+		decision = "rejected"
+	}
+	fmt.Fprintf(a.Stdout, "cursor window=%s utc=%s..%s", decision, w.From, w.To)
+	if w.Category != "" {
+		fmt.Fprintf(a.Stdout, " category=%s", w.Category)
+	}
+	if r := w.Regression; r != nil {
+		// Empty responses and missing days have no positive usage row.
+		// A missing reading cannot establish a measured zero for a day.
+		total := func(n int64) string {
+			if n <= 0 {
+				return "unavailable"
+			}
+			return strconv.FormatInt(n, 10)
+		}
+		fmt.Fprintf(a.Stdout, " affected_days=%d first_utc=%s protected_max_tokens=%d retained_tokens=%s observed_tokens=%s",
+			r.AffectedDays, r.FirstUTC.Format(time.DateOnly), r.ProtectedTokens, total(w.RetainedTokens), total(r.ObservedTokens))
+	}
+	fmt.Fprintln(a.Stdout)
 }
 
 // Keep network retries bounded. On disconnect, stop before another read.

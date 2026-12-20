@@ -12,11 +12,12 @@ import (
 // ReconcileRequest uses the same sanitized batch as normal sync. Apply
 // replays the exact dry-run input, not another scan. Undo needs only PlanID.
 type ReconcileRequest struct {
-	Withdraw []CodexWithdrawal `json:"withdraw,omitempty"`
-	Codex    []CodexProof      `json:"codex,omitempty"`
-	Action   string            `json:"action"`
-	Batch    Batch             `json:"batch"`
-	PlanID   string            `json:"plan_id,omitempty"`
+	CursorHistory bool              `json:"cursor_history,omitempty"`
+	Withdraw      []CodexWithdrawal `json:"withdraw,omitempty"`
+	Codex         []CodexProof      `json:"codex,omitempty"`
+	Action        string            `json:"action"`
+	Batch         Batch             `json:"batch"`
+	PlanID        string            `json:"plan_id,omitempty"`
 }
 
 type ReconcileResult struct {
@@ -46,6 +47,9 @@ func reviewHash(v any) string {
 }
 
 func (req ReconcileRequest) ReviewHash() string {
+	if req.CursorHistory {
+		return reviewHash([]any{"cursor-history-v1", req.Batch})
+	}
 	if len(req.Codex) == 0 && len(req.Withdraw) == 0 {
 		return req.Batch.ReviewHash()
 	}
@@ -141,6 +145,14 @@ func (r ReconcileResult) Verify(req ReconcileRequest, deviceID string, userKey [
 			return false
 		}
 	}
+	source := req.CursorSource()
+	if req.CursorHistory && source == "" {
+		return false
+	}
+	first := "9999-12-31"
+	for _, row := range req.Batch.DailyModelUsage {
+		first = min(first, row.Date)
+	}
 	switch req.Action {
 	case "plan":
 		if req.PlanID != "" {
@@ -191,7 +203,7 @@ func (r ReconcileResult) Verify(req ReconcileRequest, deviceID string, userKey [
 		if len(c.After) == 0 && !(c.Tool == "codex" && (c.Reason == "codex_ledger_correction" || c.Reason == "insufficient_evidence" && slices.ContainsFunc(req.Withdraw, func(w CodexWithdrawal) bool { return w.Date == c.Date }))) {
 			return false
 		}
-		if len(c.Before) == 0 && c.Reason != "insufficient_evidence" {
+		if len(c.Before) == 0 && c.Reason != "insufficient_evidence" && c.Reason != "cursor_push" {
 			return false
 		}
 		for _, rows := range [][]DailyModel{c.Before, c.After} {
@@ -209,7 +221,23 @@ func (r ReconcileResult) Verify(req ReconcileRequest, deviceID string, userKey [
 		if len(c.Codex) > 0 && c.Reason != "codex_ledger_correction" {
 			return false
 		}
+		if req.CursorHistory && c.Reason != "cursor_push" && c.Reason != "cursor_prefix" {
+			return false
+		}
 		switch c.Reason {
+		case "cursor_push", "cursor_prefix":
+			if c.Tool != "cursor" || req.Action != "undo" && !req.CursorHistory {
+				return false
+			}
+			if req.Action != "undo" {
+				if c.Reason == "cursor_prefix" {
+					if !CursorPrefixSeparated(c.Date, first) || !CursorRows(c.Before, source) || !slices.Equal(c.Before, c.After) {
+						return false
+					}
+				} else if after, ok := CursorDay(c.Before, submitted); !ok || !slices.Equal(after, c.After) {
+					return false
+				}
+			}
 		case "codex_ledger_correction":
 			if !ReviewCodex(c.Before, c.After, c.Codex, userKey) {
 				return false

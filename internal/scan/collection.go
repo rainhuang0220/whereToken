@@ -1,6 +1,7 @@
 package scan
 
 import (
+	"errors"
 	"time"
 
 	"github.com/rainhuang0220/whereToken/internal/adapter/cursor"
@@ -10,6 +11,42 @@ import (
 )
 
 const collectionDay = "2006-01-02"
+
+// CursorWindowResult is local to this collection. Health and publication
+// evidence contain no daily token values or rejected account observations.
+type CursorWindowResult struct {
+	From, To       string
+	Category       string
+	Regression     *ledger.WindowRegression
+	RetainedTokens int64
+}
+
+func cursorWindowResult(w cursor.CoverageWindow, err error) CursorWindowResult {
+	result := CursorWindowResult{From: w.From, To: w.To}
+	if errors.Is(err, ledger.ErrObservationRegression) {
+		result.Category = "RECONCILIATION"
+		errors.As(err, &result.Regression)
+	} else if err != nil {
+		result.Category = "LEDGER"
+	}
+	return result
+}
+
+// Compare against the active account chain, not a historical high-water
+// mark. The supplement excludes accepted windows and local request rows.
+func addCursorRetainedTotals(results []CursorWindowResult, supplement []event.UsageEvent) {
+	for i, result := range results {
+		if result.Regression == nil {
+			continue
+		}
+		day := result.Regression.FirstUTC.Format(collectionDay)
+		for _, e := range supplement {
+			if e.Timestamp.UTC().Format(collectionDay) == day {
+				results[i].RetainedTokens += e.Miss + e.CacheRead + e.CacheCreate + e.Output
+			}
+		}
+	}
+}
 
 type collectionRun struct {
 	local, failed bool

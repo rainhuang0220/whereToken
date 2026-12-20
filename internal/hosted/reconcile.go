@@ -83,6 +83,9 @@ func (s *server) reconcileUsage(w http.ResponseWriter, r *http.Request) {
 }
 
 func validReconcileRequest(req syncagg.ReconcileRequest, dev Device, user User) bool {
+	if req.CursorHistory && (req.CursorSource() == "" || req.Action == "undo") {
+		return false
+	}
 	switch req.Action {
 	case "plan":
 		if req.PlanID != "" {
@@ -147,6 +150,11 @@ func (s *Store) reconcile(ctx context.Context, user User, dev Device, req syncag
 					if reverted.Valid || !bytes.Equal(stored, batchHash) {
 						return errReconciliationChanged
 					}
+					if req.CursorHistory {
+						if err := checkCursorReplay(ctx, tx, userID, dev.ID, req, result.Changes); err != nil {
+							return err
+						}
+					}
 					result.Status = "applied"
 					return nil
 				}
@@ -196,7 +204,11 @@ func (s *Store) reconcile(ctx context.Context, user User, dev Device, req syncag
 		if err := checkCodexHistory(ctx, tx, userID, dev.ID, days, req.Batch.CodexReceipts, req.Codex); err != nil {
 			return err
 		}
-		result, err = changesFor(days, dev, user)
+		if req.CursorHistory {
+			result, err = cursorHistoryChanges(ctx, tx, userID, dev.ID, req, days)
+		} else {
+			result, err = changesFor(days, dev, user)
+		}
 		if err != nil {
 			return err
 		}
@@ -254,6 +266,15 @@ func (s *Store) revertUsage(ctx context.Context, tx *sql.Tx, userID, deviceID in
 		day := days[usageDay{c.Tool, c.Date}]
 		if day == nil || day.repaired || len(day.before) != len(c.After) {
 			return errReconciliationChanged
+		}
+		// Restoring local tokens beside an unrelated account added since
+		// the original migration could double count the same usage.
+		if day.otherAccount {
+			for _, old := range c.Before {
+				if old.Tool == "cursor" && old.SourceScope == syncagg.ScopeDeviceLocal && hasTokens(old) {
+					return errReconciliationChanged
+				}
+			}
 		}
 		current := indexUsage(day.before)
 		for _, r := range c.After {

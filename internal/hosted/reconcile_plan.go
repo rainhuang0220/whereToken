@@ -3,10 +3,10 @@ package hosted
 import (
 	"context"
 	"database/sql"
+	"slices"
 	"sort"
 	"strings"
 
-	"github.com/rainhuang0220/whereToken/internal/event"
 	"github.com/rainhuang0220/whereToken/internal/syncagg"
 )
 
@@ -27,6 +27,30 @@ type dayComparison struct {
 	writers                                              map[usageKey]int64
 	global                                               string
 	retired, otherAccount, ambiguous, withdraw, repaired bool
+}
+
+// A shared-only Cursor upload does not own the device's request history.
+// Missing all-zero account placeholders (old measured quiet days) are also
+// outside the change. Keep them in storage, preserving their exact revisions.
+// Submitted keys always participate, including updates to a former zero.
+func (d *dayComparison) preserveCursorMetadata() {
+	if d.global == "" {
+		return
+	}
+	hasLocal := slices.ContainsFunc(d.after, func(next syncagg.DailyModel) bool {
+		return next.SourceScope == syncagg.ScopeDeviceLocal
+	})
+	submitted := indexUsage(d.after)
+	d.before = slices.DeleteFunc(d.before, func(r syncagg.DailyModel) bool {
+		if hasTokens(r) {
+			return false
+		}
+		if r.SourceScope == syncagg.ScopeDeviceLocal {
+			return !hasLocal
+		}
+		_, present := submitted[keyOf(r)]
+		return !present && r.Requests == 0 && r.UserTurns == 0
+	})
 }
 
 // Only the submitting device and explicitly named account can participate.
@@ -60,8 +84,12 @@ func compareDays(ctx context.Context, tx *sql.Tx, userID, deviceID int64, rows [
 	}
 	// Legacy device_local rows have a physical owner even without a writer.
 	// Shared rows always use device_id=0, which cannot authorize a rewrite.
+	// A fallback on a different device can overlap a new account upload.
+	// Only use it to block the day. Never expose its rows to this device.
 	q, err := tx.QueryContext(ctx, `SELECT device_id,source_scope,tool,source_key_hash,date,vendor,model,miss,cache_read,cache_create,output,requests,user_turns,quality,derivation,revision,COALESCE(NULLIF(writer_device_id,0),device_id)
- FROM usage_daily_model WHERE user_id=? AND device_id IN (0,?) AND date BETWEEN ? AND ? ORDER BY date,tool,source_scope,source_key_hash,vendor,model`, userID, deviceID, from, to)
+ FROM usage_daily_model WHERE user_id=? AND (device_id IN (0,?)
+    OR (tool='cursor' AND source_scope='device_local' AND (miss<>0 OR cache_read<>0 OR cache_create<>0 OR output<>0)))
+    AND date BETWEEN ? AND ? ORDER BY date,tool,source_scope,source_key_hash,vendor,model`, userID, deviceID, from, to)
 	if err != nil {
 		return nil, err
 	}
@@ -83,6 +111,12 @@ func compareDays(ctx context.Context, tx *sql.Tx, userID, deviceID int64, rows [
 			continue
 		}
 		if owner != deviceFor(r, deviceID) {
+			if owner > 0 && r.Tool == "cursor" && r.SourceScope == syncagg.ScopeDeviceLocal && hasTokens(r) {
+				if d.global != "" {
+					d.ambiguous = true
+				}
+				continue
+			}
 			return nil, errInvalidReconciliation
 		}
 		d.before = append(d.before, r)
@@ -90,6 +124,11 @@ func compareDays(ctx context.Context, tx *sql.Tx, userID, deviceID int64, rows [
 	}
 	if err := q.Err(); err != nil {
 		return nil, err
+	}
+	for key, d := range days {
+		if key.tool == "cursor" {
+			d.preserveCursorMetadata()
+		}
 	}
 	guards, err := tx.QueryContext(ctx, `SELECT tool,date,source_scope,source_key_hash,vendor,model,actor_device_id,revision FROM usage_retired_keys WHERE user_id=? AND device_id IN (0,?) AND date BETWEEN ? AND ?`, userID, deviceID, from, to)
 	if err != nil {
@@ -150,11 +189,12 @@ func decreased(before, after syncagg.DailyModel) bool {
 func (d *dayComparison) needsReview() (bool, error) {
 	after := indexUsage(d.after)
 	review := d.retired || d.ambiguous || d.withdraw
-	// A legacy client must not put retained tokens back on an existing
-	// local request-only row alongside a global copy.
+	// A local fallback can overlap a shared account even when it
+	// comes from another model or device. Only request and turn counts
+	// can coexist with those account tokens, regardless of derivation.
 	if d.global != "" || d.otherAccount {
 		for _, r := range d.after {
-			if r.SourceScope == syncagg.ScopeDeviceLocal && r.Derivation == event.DeriveRetained && hasTokens(r) {
+			if r.SourceScope == syncagg.ScopeDeviceLocal && hasTokens(r) {
 				d.ambiguous = true
 				review = true
 			}

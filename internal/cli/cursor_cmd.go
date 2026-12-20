@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -23,6 +24,12 @@ import (
 
 func (a *App) runCursor(flags Flags, home adapter.Home) int {
 	switch flags.CursorAction {
+	case "sync":
+		if err := a.cursorSync(home, flags); err != nil {
+			fmt.Fprintln(a.Stderr, err)
+			return ExitFail
+		}
+		return ExitOK
 	case "browser":
 		return a.cursorBrowser(home, flags)
 	case "connect":
@@ -356,8 +363,10 @@ func (a *App) cursorExport(home adapter.Home, apply bool) int {
 	defer lg.Close()
 	result, err := lg.ImportCursorExport(events, now, apply)
 	if err != nil {
-		switch err {
-		case ledger.ErrExportMismatch, ledger.ErrExportInvalid, ledger.ErrObservationRegression:
+		switch {
+		case errors.Is(err, ledger.ErrObservationRegression):
+			fmt.Fprintln(a.Stderr, ledger.ErrObservationRegression)
+		case err == ledger.ErrExportMismatch || err == ledger.ErrExportInvalid:
 			fmt.Fprintln(a.Stderr, err)
 		default:
 			fmt.Fprintln(a.Stderr, "cursor export: ledger transaction failed")

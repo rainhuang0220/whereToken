@@ -280,6 +280,12 @@ CREATE TABLE IF NOT EXISTS api_observation_days (
   output INTEGER NOT NULL,
   PRIMARY KEY (source, payload_hash, day)
 );
+-- Retain the audit journal used by earlier local-calendar snapshot repairs.
+CREATE TABLE IF NOT EXISTS cursor_snapshot_revisions (
+  day TEXT NOT NULL, baseline_hash TEXT NOT NULL, replacement_hash TEXT PRIMARY KEY,
+  before_tokens INTEGER NOT NULL, after_tokens INTEGER NOT NULL, reason TEXT NOT NULL,
+  zone TEXT NOT NULL, applied_at TEXT NOT NULL, reverted_at TEXT NOT NULL DEFAULT ''
+);
 CREATE TABLE IF NOT EXISTS omissions (
   id TEXT PRIMARY KEY,
   reason TEXT NOT NULL

@@ -444,3 +444,19 @@ For example, a day corrected from 148 to 146 and then to 123 can explain
 a drop of 25 from version 1 or 23 from version 2. The earlier 2 cannot be
 deducted again when it has already been applied. A broken link, manual
 intervention or a revert prevents use of that chain.
+
+## Archived Grok prefixes
+
+A fully imported Grok history can contain an entire earlier session before
+its first new request. When resume metadata has expired, the ledger checks
+the UUIDv7 timestamps on both the session and prompt, verifies that every
+copied completion predates the new session and matches its original payload,
+and requires a unique, complete chain to a one-request root. An identical
+token count alone has no effect. Missing ancestors, conflicting identities,
+incomplete imports, omissions and prior human reversals prevent inference.
+A proven replay becomes a reversible ledger revision. Cached scans and
+rebuilds use the same exclusion. Raw source logs stay intact.
+
+The local correction does not change an existing Hosted approval. Operators
+must review both images and the exact request and token delta before making
+a separate, audited amendment. Never compensate by enrolling a second device.

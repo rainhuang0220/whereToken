@@ -83,7 +83,7 @@ func observationHash(prefix string, days []dayComp) string {
 
 func safeProvenance(origin string) string {
 	switch origin {
-	case "api", "verified_snapshot":
+	case "api", "verified_snapshot", cursorHostedOrigin:
 		return origin
 	default:
 		return "confirmed_observation"
@@ -104,7 +104,7 @@ func storedProvenance(value string) string {
 		return endpoint
 	}
 	switch value {
-	case "api", "verified_snapshot", "confirmed_observation", "attribution_backfill", "history_unallocated":
+	case "api", "verified_snapshot", cursorHostedOrigin, "confirmed_observation", "attribution_backfill", "history_unallocated":
 		return value
 	default:
 		return ""
@@ -158,12 +158,18 @@ func retainedDayEvents(source string, d dayComp) []event.UsageEvent {
 		}
 		e := retainedEvent(source, d.Day, row.Miss, row.CacheRead, row.CacheCreate, row.Output)
 		e.Model, e.Vendor = row.Model, row.Vendor
-		if e.Vendor == "" {
+		if e.Vendor == "" && row.Provenance != cursorHostedOrigin {
 			e.Vendor = vendor.Lookup(e.Model, "")
 		}
 		row.Provenance = storedProvenance(row.Provenance)
 		e.Provenance = row.Provenance
 		e.Timestamp = time.Unix(0, row.TS).UTC()
+		if row.Provenance == cursorHostedOrigin {
+			// A Hosted daily model row does not identify a request.
+			e.RequestID = ""
+			out = append(out, e)
+			continue
+		}
 		e.RequestID = fmt.Sprintf("retained:%s:%s:%s:%d", d.Day, row.Provenance, digestString(detailEncoding(row)), i)
 		if row.Model == "" {
 			e.RequestID += ":history-unallocated"
@@ -196,7 +202,7 @@ func hasMeasuredAttribution(d dayComp) bool {
 		return false
 	}
 	for _, row := range d.Details {
-		if row.Model != "" {
+		if row.Model != "" || row.Provenance == cursorHostedOrigin {
 			return true
 		}
 	}
@@ -364,6 +370,9 @@ func (l *Ledger) hydrateDayMap(source string, days map[string]dayComp) error {
 			d.Overlay = true
 			days[day] = d
 		}
+	}
+	if source == "cursor" {
+		return l.verifyCursorPrefix(days)
 	}
 	return nil
 }

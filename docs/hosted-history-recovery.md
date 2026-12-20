@@ -113,3 +113,42 @@ normal CLI sync. If a connection fails at commit, run the read-only check
 before considering any retry. Never reuse a reverted digest. Preserve the
 original JSON, digest and backup for reversal. Changes to the day require
 new review. An old writer must not be put back into service after a repair.
+
+## Correcting a replay on a retained day
+
+Use this only after independently verifying new replay evidence for **one**
+day previously approved as `retain_metadata`. Recheck the original batch
+and archive a fresh encrypted backup before starting. The amendment keeps
+request-only models, the original turn counts and any previously retained
+extra requests. Each changed model must lose requests and tokens compared
+with the old client report. The new and old reports must have identical
+model keys and turns. A missing model or a larger component blocks the edit.
+
+Prepare a private JSON object containing exactly these fields.
+
+| Field | Required value |
+| --- | --- |
+| `Previous` | The complete original plan as an object, including every other reviewed day |
+| `Evidence` | New lowercase SHA-256 digest of the independently reviewed evidence bundle |
+| `Tool`, `Date` | One exact tool and date from the original plan |
+| `Reported` | Complete new client report for that day, sorted in the same eight-field format as above |
+
+Keep the original digest and the new preview digest separate. Rehearse on
+an isolated restore first. Use the last two commands only to reverse the
+amendment and verify that the original batch has been restored.
+
+```sh
+./wheretoken-history --check ORIGINAL < private-review.json
+./wheretoken-history --amend ORIGINAL < amendment.json
+./wheretoken-history --amend ORIGINAL --apply NEW < amendment.json
+./wheretoken-history --amend ORIGINAL --check NEW < amendment.json
+./wheretoken-history --amend ORIGINAL --undo NEW < amendment.json
+./wheretoken-history --check ORIGINAL < private-review.json
+```
+
+The transaction rechecks every original day, then replaces just the target
+approval. Its previous audit record stays inactive while the new one is
+active. Use the amendment check after normal client sync. It checks the
+entire original batch plus the amended image. A standalone check or reversal
+of the original batch fails until the amendment has been undone. Counters,
+revisions and audit records must still match for reversal to succeed.

@@ -469,7 +469,7 @@ func applyCommandWord(f *Flags, word string) bool {
 func finishCursor(f *Flags, extra []string) (Flags, error) {
 	if f.CursorAction == "" && len(extra) > 0 && !strings.HasPrefix(extra[0], "-") {
 		switch extra[0] {
-		case "status", "connect", "disconnect", "browser", "backfill", "import", "check", "collect", "watch":
+		case "status", "connect", "disconnect", "browser", "backfill", "import", "check", "collect", "watch", "sync":
 			f.CursorAction = extra[0]
 			extra = extra[1:]
 		default:
@@ -478,6 +478,12 @@ func finishCursor(f *Flags, extra []string) (Flags, error) {
 	}
 	if f.CursorAction == "" {
 		f.CursorAction = "status"
+	}
+	if f.CursorAction == "sync" {
+		if err := parseReconcile(f, extra); err != nil || f.Reconcile == "undo" {
+			return Flags{}, usageError{msg: "usage: wheretoken cursor sync --dry-run | --apply PLAN_ID"}
+		}
+		return *f, nil
 	}
 	if len(extra) == 0 {
 		return *f, nil
