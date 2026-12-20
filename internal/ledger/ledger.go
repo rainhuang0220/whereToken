@@ -946,7 +946,12 @@ func maxFact(a, b fact) fact {
 
 func (f fact) event() event.UsageEvent {
 	req := f.RequestKey
-	if f.SessionID != "" {
+	// Claude streams carry requestId or message.id across copied sessions.
+	// Preserve that identity for the same component-wise merge as a live
+	// scan. The durable key still includes the session for omission tracking.
+	// Other adapters can use file-local offsets that need the session prefix.
+	claudeStream := f.Source == "claude" && f.Derivation == string(event.DeriveDeduplicated)
+	if f.SessionID != "" && !claudeStream {
 		req = f.SessionID + "\x1f" + f.RequestKey
 	}
 	return event.UsageEvent{

@@ -219,6 +219,13 @@ overwrite a sibling row’s miss.
 Adapters must not invent a request id from a per-line uuid. That would defeat
 the merge and double-count stream placeholders.
 
+Claude Code can copy one streamed response into several sessions. Its
+request ID (or message ID fallback) identifies the same request during a
+live scan, a partial reread and a ledger-only restore. Each component takes
+its maximum across the copies, on the latest observed date. The physical
+ledger retains per-session facts for recovery and omission tracking.
+Its raw backup checksum can therefore differ from the report total.
+
 ## What “总用量” is
 
 With no window flags, CLI / `--json` / dashboard 全部 is **this scan’s
