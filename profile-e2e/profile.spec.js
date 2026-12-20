@@ -250,6 +250,32 @@ test("supports pointer lifecycle and hides after the active trigger leaves", asy
   await expect(page.locator("#tip")).toBeHidden();
 });
 
+test("a late default palette preserves the active wall, legend and tooltip", async ({ page }) => {
+  let release;
+  const hold = new Promise(resolve => { release = resolve; });
+  await page.route("**/presentation.json", async route => {
+    await hold;
+    await route.fulfill({ json: { schema_version: 1, public_palette: "newsprint" } });
+  });
+  const active = page.locator("#wall .cell.active").first();
+  const tip = page.locator("#tip");
+  let nodes;
+  try {
+    await page.goto(baseURL, { waitUntil: "domcontentloaded" });
+    await expect(active).toBeVisible();
+    nodes = await active.evaluateHandle(cell => [cell, document.querySelector("#legend-less")]);
+    await active.dispatchEvent("pointerenter", { pointerType: "pen" });
+    await expect(tip).toBeVisible();
+  } finally {
+    release();
+  }
+  await expect(page.locator("#palettes [aria-selected=true]")).toHaveCount(1);
+  expect(await nodes.evaluate(items => items.every(item => item.isConnected))).toBe(true);
+  await expect(tip).toBeVisible();
+  await active.dispatchEvent("pointerleave", { pointerType: "pen" });
+  await expect(tip).toBeHidden();
+});
+
 test("an unrelated pointer leave cannot cancel the open tooltip's close", async ({ page }) => {
   await page.goto(baseURL);
   const cells = page.locator("#wall .cell.active");

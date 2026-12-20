@@ -399,6 +399,10 @@
     renderSeg($("ranges"), ["today", "7d", "30d", "53w", "all"].map((id) => ({ id, label: rangeLabels[id] })), state.range, (id) => {
       state.range = id; writeURL(); render({ rangeOnly: true });
     });
+    renderPaletteControl();
+  }
+
+  function renderPaletteControl() {
     renderSeg($("palettes"), Object.entries(WALL_PALETTES).map(([id, palette]) => ({ id, label: palette.label })), state.palette, (id) => {
       applyWallPalette(id, true);
       writeURL();
@@ -1369,11 +1373,17 @@
   // verified presentation. Only a visitor action can change an explicit pick.
   initial.presentation.then((pres) => {
     if (state.published) return;
+    const previous = wallPalette();
     state.published = publishedPalette(pres);
     if (!state.explicit) applyWallPalette(state.published, false);
     if (!state.snap) return;
-    if (state.explicit) updateOwnerChrome();
-    else render();
+    if (state.explicit) return updateOwnerChrome();
+    if (wallPalette() !== previous) return render();
+    // The provisional wall already used this palette. Replacing its
+    // nodes now would discard a visitor's focus, hover and open tooltip.
+    renderPaletteControl();
+    updateOwnerChrome();
+    window.dispatchEvent(new Event("wt:profile-render"));
   });
   initial.snapshot
     .then((snap) => {
