@@ -120,6 +120,17 @@ func inventorySources(ctx context.Context, tx *sql.Tx, user User, dev Device, ac
 	return sources, nil
 }
 
+// Revision checks still cover the physical row after a real model takes
+// over its turns. Only the accounting digest omits the redundant placeholder.
+func visibleInventoryRows(rows []syncagg.DailyModel) []syncagg.DailyModel {
+	for i, r := range rows {
+		if r.TurnsOnly() && coversTurns(r, rows) {
+			return slices.Delete(slices.Clone(rows), i, i+1)
+		}
+	}
+	return rows
+}
+
 func (src *inventorySource) summary(includeDays bool) syncagg.SourceDigest {
 	out := src.digest
 	if out.Blocked {
@@ -137,7 +148,7 @@ func (src *inventorySource) summary(includeDays bool) syncagg.SourceDigest {
 		if !includeDays {
 			continue
 		}
-		if hash := syncagg.DayHash(rows); hash != emptyDayHash {
+		if hash := syncagg.DayHash(visibleInventoryRows(rows)); hash != emptyDayHash {
 			out.Days = append(out.Days, syncagg.DayDigest{Date: date, Hash: hash, Alternative: src.alternatives[date]})
 		}
 	}
@@ -184,7 +195,7 @@ func (sources sourceSet) checkAdvance(req *syncagg.AdvanceRequest) error {
 	}
 	for date, day := range incoming {
 		before := src.days[date]
-		if hash := syncagg.DayHash(day); hash == syncagg.DayHash(before) || hash == src.alternatives[date] {
+		if hash := syncagg.DayHash(day); hash == syncagg.DayHash(visibleInventoryRows(before)) || hash == src.alternatives[date] {
 			return errReconciliationChanged
 		}
 		// Preserve old zero placeholders without forcing clients to upload

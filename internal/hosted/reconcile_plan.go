@@ -53,6 +53,45 @@ func (d *dayComparison) preserveCursorMetadata() {
 	})
 }
 
+// A late measurement can carry an earlier turn-only day's full count.
+// Require every measured local model for the source to preserve it. An
+// account total, a quiet placeholder or a different device is no evidence.
+func coversTurns(old syncagg.DailyModel, rows []syncagg.DailyModel) bool {
+	covered := false
+	for _, r := range rows {
+		if r.Tool != old.Tool || r.Date != old.Date || r.SourceScope != old.SourceScope || r.SourceKeyHash != old.SourceKeyHash ||
+			!hasTokens(r) && r.Requests == 0 {
+			continue
+		}
+		if r.UserTurns < old.UserTurns || r.Revision < old.Revision {
+			return false
+		}
+		covered = true
+	}
+	return covered
+}
+
+// Keep the original row in storage. Exclude it from the change only when
+// later measured keys fully cover it. A same-key update still goes through
+// ordinary revision and component checks.
+func (d *dayComparison) preserveTurns() {
+	d.before = slices.DeleteFunc(d.before, func(old syncagg.DailyModel) bool {
+		if !old.TurnsOnly() {
+			return false
+		}
+		for _, next := range d.after {
+			if keyOf(next) == keyOf(old) {
+				return false
+			}
+		}
+		if coversTurns(old, d.after) {
+			return true
+		}
+		d.ambiguous = true
+		return false
+	})
+}
+
 const usageRowsSQL = `SELECT device_id,source_scope,tool,source_key_hash,date,vendor,model,miss,cache_read,cache_create,output,requests,user_turns,quality,derivation,revision,COALESCE(NULLIF(writer_device_id,0),device_id)
  FROM usage_daily_model WHERE user_id=? AND (device_id IN (0,?)
     OR (tool='cursor' AND source_scope='device_local' AND (miss<>0 OR cache_read<>0 OR cache_create<>0 OR output<>0)))`
@@ -139,6 +178,7 @@ func compareDays(ctx context.Context, tx *sql.Tx, userID, deviceID int64, rows [
 		if key.tool == "cursor" {
 			d.preserveCursorMetadata()
 		}
+		d.preserveTurns()
 	}
 	guards, err := tx.QueryContext(ctx, `SELECT tool,date,source_scope,source_key_hash,vendor,model,actor_device_id,revision FROM usage_retired_keys WHERE user_id=? AND device_id IN (0,?) AND date BETWEEN ? AND ?`, userID, deviceID, from, to)
 	if err != nil {
