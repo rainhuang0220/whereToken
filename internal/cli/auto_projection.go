@@ -72,6 +72,7 @@ type autoKey struct {
 	scope syncagg.SourceScope
 }
 type autoProjection struct {
+	undated []syncagg.Undated
 	batch   syncagg.Batch
 	request syncagg.InventoryRequest
 	blocked map[autoKey]bool
@@ -156,7 +157,7 @@ func (a *App) privateProjection(h adapter.Home, p credstore.Pairing) (autoProjec
 	}
 	turns = slices.DeleteFunc(turns, func(t event.TurnEvent) bool { return out.blocked[autoKey{t.Source, syncagg.ScopeDeviceLocal}] })
 	now := a.Now()
-	out.batch, err = syncagg.Build(syncagg.BuildInput{
+	out.batch, out.undated, err = syncagg.BuildWithCoverage(syncagg.BuildInput{
 		DeviceID: p.DeviceID, Timezone: a.Loc.String(), PriceCatalogVersion: price.CardVersion, ClientVersion: a.Version,
 		GeneratedAt: now, Loc: a.Loc, UserHashKey: key, AccountStableID: map[string]string{"cursor": subject},
 		Revision: now.Unix(), Events: append(kept, chain...), Turns: turns,

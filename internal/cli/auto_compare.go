@@ -50,6 +50,7 @@ func (p autoProjection) compare(inv syncagg.Inventory, key []byte, s *autoStatus
 		local[k] = append(local[k], row)
 	}
 	var work []privateDelta
+	preserved := 0
 	for k, rows := range local {
 		src, ok := remote[k]
 		if !ok {
@@ -73,7 +74,12 @@ func (p autoProjection) compare(inv syncagg.Inventory, key []byte, s *autoStatus
 				old, found := dates[date]
 				if found {
 					delete(dates, date)
-					if hash := syncagg.DayHash(day); hash == old.Hash || hash == old.Alternative {
+					hash := syncagg.DayHash(day)
+					if hash == old.Hash {
+						continue
+					}
+					if hash == old.Alternative {
+						preserved++
 						continue
 					}
 					d.Changed++
@@ -95,6 +101,13 @@ func (p autoProjection) compare(inv syncagg.Inventory, key []byte, s *autoStatus
 		work = append(work, d)
 	}
 	slices.SortFunc(work, func(x, y privateDelta) int { return cmp.Or(cmp.Compare(x.Tool, y.Tool), cmp.Compare(x.Scope, y.Scope)) })
+	for _, g := range p.undated {
+		if !known[g.Tool] {
+			return nil, errAutoSync
+		}
+	}
+	s.Undated = p.undated
+	s.Preserved = preserved
 	s.Compared = len(local)
 	s.Differences = nil
 	for _, d := range work {

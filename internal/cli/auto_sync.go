@@ -57,7 +57,7 @@ func (a *App) autoGrant(h adapter.Home, p credstore.Pairing) (autoGrant, string,
 }
 
 func (a *App) enableAutoSync(h adapter.Home, p credstore.Pairing) error {
-	if a.alternateUsage(Flags{}) || a.envOffline() {
+	if a.alternateUsage(Flags{}) || a.envOffline() || a.LookupEnv("WHERETOKEN_NO_INDEX") == "1" {
 		return errAutoSync
 	}
 	release, err := proclock.Lock(autoFile(h, "lock"))
@@ -113,14 +113,16 @@ type autoDifference struct {
 	Blocked   bool                `json:"blocked,omitempty"`
 }
 type autoStatus struct {
-	State       string           `json:"state"`
-	Checked     int64            `json:"last_attempt,omitempty"`
-	Verified    int64            `json:"last_verified,omitempty"`
-	Retry       int64            `json:"retry_after,omitempty"`
-	Compared    int              `json:"compared_sources,omitempty"`
-	Sent        int              `json:"sent_days,omitempty"`
-	Repairs     []string         `json:"repair_ids,omitempty"`
-	Differences []autoDifference `json:"differences,omitempty"`
+	Preserved   int               `json:"preserved_history_days,omitempty"`
+	Undated     []syncagg.Undated `json:"undated_local_only,omitempty"`
+	State       string            `json:"state"`
+	Checked     int64             `json:"last_attempt,omitempty"`
+	Verified    int64             `json:"last_verified,omitempty"`
+	Retry       int64             `json:"retry_after,omitempty"`
+	Compared    int               `json:"compared_sources,omitempty"`
+	Sent        int               `json:"sent_days,omitempty"`
+	Repairs     []string          `json:"repair_ids,omitempty"`
+	Differences []autoDifference  `json:"differences,omitempty"`
 }
 type autoCheckpoint struct {
 	InventoryHash string
@@ -155,6 +157,22 @@ func (a *App) printAutoStatus(s autoStatus, asJSON bool) {
 	if s.Verified > 0 {
 		fmt.Fprintln(a.Stdout, "上次核对一致", time.Unix(s.Verified, 0).In(a.Loc).Format(time.RFC3339))
 	}
+	if s.Preserved > 0 {
+		fmt.Fprintf(a.Stdout, "保留之前核实的历史计数 · %d 个来源日\n", s.Preserved)
+	}
+	for _, g := range s.Undated {
+		fmt.Fprintf(a.Stdout, "%s · 缺少日期，仅留本机", g.Tool)
+		if g.Requests > 0 {
+			fmt.Fprintf(a.Stdout, " · %d 个请求", g.Requests)
+		}
+		if g.Turns > 0 {
+			fmt.Fprintf(a.Stdout, " · %d 个回合", g.Turns)
+		}
+		if g.Tokens > 0 {
+			fmt.Fprintf(a.Stdout, " · %d Token", g.Tokens)
+		}
+		fmt.Fprintln(a.Stdout)
+	}
 	for _, v := range s.Differences {
 		fmt.Fprintf(a.Stdout, "%s (%s) · 仅本机 %d 天 · 仅云端 %d 天 · 不一致 %d 天", v.Tool, v.Scope, v.LocalOnly, v.CloudOnly, v.Changed)
 		if v.Blocked {
@@ -173,7 +191,7 @@ func (a *App) runAutoSync(f Flags, h adapter.Home) int {
 	case "off":
 		err = a.disableAutoSync(h)
 	case "tick", "check":
-		if f.Offline || a.alternateUsage(f) {
+		if f.Offline || a.alternateUsage(f) || a.LookupEnv("WHERETOKEN_NO_INDEX") == "1" {
 			if f.AutoSync == "tick" {
 				return ExitOK
 			}
@@ -276,6 +294,9 @@ func autoNote(s autoStatus, now time.Time) string {
 		return ""
 	case "verified", "empty":
 		if now.Unix()-s.Checked < 3*3600 && s.Checked <= now.Unix() {
+			if len(s.Undated) > 0 {
+				return "私人同步 · 仅核对有日期的汇总，缺少日期的记录保留在本机 · wheretoken sync auto status"
+			}
 			return ""
 		}
 		return "私人同步 · 核对结果已过期，当前显示本机记录"

@@ -143,6 +143,8 @@ func (a *App) verifyPrivate(h adapter.Home, current autoGrant, check bool, last 
 		if err == nil && x.unchanged() && inventoryHash(inv) == last.InventoryHash {
 			cp.Zone, cp.CursorSource, cp.InventoryHash, cp.FullRead = last.Zone, last.CursorSource, last.InventoryHash, last.FullRead
 			s.Compared = last.Compared
+			s.Undated = last.Undated
+			s.Preserved = last.Preserved
 			return nil
 		}
 	}

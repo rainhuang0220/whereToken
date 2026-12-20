@@ -262,3 +262,38 @@ func TestDecodeBatchRejectsAmbiguousDayIdentities(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildTurnOnlyDaysAndUndatedCoverage(t *testing.T) {
+	in := testBuildInput(t)
+	date := time.Date(2026, 8, 8, 22, 0, 0, 0, time.UTC)
+	in.Events = []event.UsageEvent{{Source: "cursor", RequestID: "only-local", Model: "never-sent"}, {Source: "grok", Miss: 7}}
+	in.Turns = []event.TurnEvent{{Source: "grok", Timestamp: date}, {Source: "grok", Timestamp: date}, {Source: "cursor"}}
+	b, u, e := BuildWithCoverage(in)
+	if e != nil || b.Validate() != nil || len(b.DailyModelUsage) != 1 || len(u) != 2 {
+		t.Fatal("coverage", e, len(b.DailyModelUsage), u)
+	}
+	if u[0].Tool != "cursor" || u[0].Requests != 1 || u[0].Turns != 1 || u[1].Tool != "grok" || u[1].Tokens != 7 {
+		t.Fatal(u)
+	}
+	r := b.DailyModelUsage[0]
+	if !r.TurnsOnly() || r.Date != "2026-08-09" || r.UserTurns != 2 || r.Quality != "absent" {
+		t.Fatal(r)
+	}
+	raw, _ := json.Marshal(b)
+	if bytes.Contains(raw, []byte("never-sent")) || bytes.Contains(raw, []byte("undated")) {
+		t.Fatal("uploaded undated data")
+	}
+	b.DailyModelUsage[0].Requests = 1
+	if b.Validate() == nil {
+		t.Fatal("forged metadata")
+	}
+	in.Events = append(in.Events, event.UsageEvent{Source: "grok", Model: "real", Timestamp: date, Miss: 5})
+	b, e = Build(in)
+	if e != nil || len(b.DailyModelUsage) != 1 || b.DailyModelUsage[0].UserTurns != 2 || b.DailyModelUsage[0].TurnsOnly() {
+		t.Fatal("model should carry turns instead")
+	}
+	b.DailyModelUsage = append(b.DailyModelUsage, r)
+	if b.Validate() == nil {
+		t.Fatal("mixed metadata accepted")
+	}
+}

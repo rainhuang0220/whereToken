@@ -25,7 +25,7 @@ func TestPrivateInventoryUntrustedAndRetained(t *testing.T) {
 	compare := func(sources ...syncagg.SourceDigest) ([]privateDelta, error) {
 		return p.compare(syncagg.Inventory{Sources: sources}, key, &s)
 	}
-	if w, e := compare(src); e != nil || len(w) != 0 || s.Compared != 1 {
+	if w, e := compare(src); e != nil || len(w) != 0 || s.Compared != 1 || s.Preserved != 1 {
 		t.Fatal("known historical preservation treated as new data")
 	}
 	if _, e := compare(src, src); e == nil {

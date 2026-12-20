@@ -82,7 +82,15 @@ failed result cannot establish agreement.
 A `verified` result means the compared records matched under the accounting
 rules at check time. For example, an audited repair can preserve previously
 confirmed historical turns that a rescan cannot reconstruct. Hosted accepts
-only the exact approved alternative for that day.
+only the exact approved alternative for that day. The status field
+`preserved_history_days` counts source-days matched this way.
+
+A dated turn can exist without a matching usage event. In that case the
+device sends a turn count with no model or token measurement. A later model
+row can carry the same turns without double counting. Records without a
+timestamp stay local and appear under `undated_local_only` in status. The
+CLI all-time report includes these records, so request counts can differ
+from the daily dashboard even when the dated aggregates agree.
 
 `attention` preserves unresolved differences for review. `binding` calls
 for checking the original pairing, ledger and timezone. `empty` means no
