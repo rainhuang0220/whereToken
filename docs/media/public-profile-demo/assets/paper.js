@@ -4,14 +4,44 @@
   const root = document.documentElement;
   const fine = matchMedia('(pointer:fine)');
   const reduced = matchMedia('(prefers-reduced-motion:reduce)');
-  const small = matchMedia('(max-width:700px)');
+  const small = matchMedia('(max-width:480px)');
+  // Both sizes use one impression. Tile the scan across wide rows so the
+  // numbers at the far edge get the same grain as the labels on the left.
+  function inkEdges() {
+    const enabled = root.dataset.paper === 'press' && root.dataset.activityPalette === 'newsprint';
+    const plate = document.getElementById('wt-press-plate');
+    if (!enabled) {
+      plate?.remove();
+    } else if (!plate) {
+      // Keep the grain outside the transparent ink capture. html2canvas
+      // turns a body pseudo-element into real content before onclone runs.
+      // Keep fine strokes connected by reducing displacement, without
+      // compositing an undistorted copy of the glyph over the impression.
+      document.body.insertAdjacentHTML('beforeend', `<div id="wt-press-plate" aria-hidden="true">
+        <svg width="0" height="0"><defs>
+          <filter id="wt-absorption" color-interpolation-filters="sRGB">
+            <feImage href="./assets/newsprint-height.jpg" preserveAspectRatio="none" width="280" height="175" result="pulp"/>
+            <feDisplacementMap in="SourceGraphic" in2="pulp" scale=".94" xChannelSelector="R" yChannelSelector="G"/>
+            <feGaussianBlur stdDeviation=".19"/>
+          </filter>
+          <filter id="wt-type" color-interpolation-filters="sRGB">
+            <feImage href="./assets/newsprint-height.jpg" preserveAspectRatio="none" width="280" height="175"/>
+            <feTile result="pulp"/>
+            <feDisplacementMap in="SourceGraphic" in2="pulp" scale=".80" xChannelSelector="R" yChannelSelector="G"/>
+            <feGaussianBlur stdDeviation=".19"/>
+          </filter>
+        </defs></svg></div>`);
+    }
+  }
   let requested = false;
   function load() {
-    if (requested || !root.dataset.profileSnapshot || root.dataset.activityPalette !== 'newsprint' ||
+    if (!root.dataset.profileSnapshot) return;
+    inkEdges();
+    if (requested || root.dataset.activityPalette !== 'newsprint' ||
       !fine.matches || reduced.matches || small.matches) return;
     requested = true;
     const script = document.createElement('script');
-    script.src = './assets/paper-3d.js?v=cab11ec5f7dd649c74c2536ee4c767b9db9b4fe3b1c84188e24dc9b9e24d3d43';
+    script.src = './assets/paper-3d.js?v=5fee51954abe083bac6fa837bb84fe993e20bafaf51b5cb5c7b378aa9f9ef109';
     document.head.append(script);
   }
   new MutationObserver(load).observe(root, { attributes: true, attributeFilter: ['data-activity-palette', 'data-profile-snapshot'] });

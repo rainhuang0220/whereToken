@@ -37,8 +37,8 @@ function recordFor({ hinge: h, strength, band, times }, width, height) {
   };
 }
 
-function normalizeCreases(stored) {
-  if (!Array.isArray(stored?.memories) || stored.memories.length > MAX_CREASES) return null;
+function normalizeCreases(stored, limit = Infinity) {
+  if (!Array.isArray(stored?.memories) || stored.memories.length > limit) return null;
   const valid = m => m && finite(m.strength) && m.strength >= 0 && m.strength <= 1 && finite(m.band);
   const line = h => h && ['corner', 'edge'].includes(h.kind) && [h.nx, h.ny, h.depth].every(finite) &&
     Math.hypot(h.nx, h.ny) > 0;
@@ -61,7 +61,7 @@ export function readCreases() {
     const value = sessionStorage.getItem(CREASE_SESSION_KEY);
     if (!value || value.length > 12000) return null;
     const stored = JSON.parse(value);
-    return normalizeCreases(stored?.anchored) ?? normalizeCreases(stored);
+    return normalizeCreases(stored?.anchored, MAX_CREASES) ?? normalizeCreases(stored, MAX_CREASES);
   } catch {
     return null;
   }
@@ -135,7 +135,7 @@ export function storeCreases(sheet, before, saved) {
   Object.assign(previous.hinge, { direction, fiberStart, fiberLength });
   const memories = (saved?.memories ?? []).filter(m => !removed.has(m));
   memories.push(previous.record);
-  const retained = memories.slice(-MAX_CREASES);
+  const retained = memories.slice(-(sheet.creaseLimit ?? MAX_CREASES));
   const visible = sheet.memories.filter(m => retained.includes(m.record));
   if (visible.length !== sheet.memories.length) {
     sheet.memories = visible;

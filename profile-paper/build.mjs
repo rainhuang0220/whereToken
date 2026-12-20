@@ -21,7 +21,10 @@ async function bundle(entry, file, options = {}) {
   return hash(bytes);
 }
 
-const worker = await bundle('paper-worker.js', 'paper-worker.js');
+const encoder = hash((await readFile(resolve(assets, 'press-encoder.js'), 'utf8')).replaceAll('\r\n', '\n'));
+const worker = await bundle('paper-worker.js', 'paper-worker.js', {
+  define: { PRESS_ENCODER_FILE: JSON.stringify('press-encoder.js?v=' + encoder) },
+});
 const controller = await bundle('live-paper.js', 'paper-3d.js', {
   plugins: [incrementalCapture],
   alias: { html2canvas: resolve(root, 'profile-paper/node_modules/html2canvas/dist/html2canvas.esm.js') },

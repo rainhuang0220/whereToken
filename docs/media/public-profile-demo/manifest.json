@@ -1,6 +1,6 @@
 {
   "as_of_date": "2026-09-09",
-  "asset_revision": "sha256:316ba40ee8f4a936366e3de7948879cbf511ea0a19db712d42109c608155eb82",
+  "asset_revision": "sha256:02f4267dd8669df2c72fa304ca64ba14d092e9a6ccbc65d821101d77419d8c02",
   "generated": [
     "profile.json",
     "preview-light.svg",
@@ -15,6 +15,8 @@
     "assets/paper-worker.js",
     "assets/newsprint-surface.jpg",
     "assets/newsprint-ink.png",
+    "assets/newsprint-press.png",
+    "assets/press-encoder.js",
     "assets/newsprint-height.jpg",
     "presentation.json",
     "manifest.json"

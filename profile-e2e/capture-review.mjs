@@ -210,16 +210,17 @@ try {
       const start = { x: width - 12, y: 13 };
       await page.mouse.move(start.x, start.y);
       await page.mouse.down();
-      await gradual(page, start, { x: start.x - 155, y: start.y + 130 }, 24);
-      await page.waitForFunction(() => window.__WT_PAPER3D__.getDiagnostics().angleDegrees > 55);
-      await capture(page, key + "-folded");
+      await gradual(page, start, { x: start.x - 370, y: start.y + 305 }, 24);
       await page.mouse.up();
+      await page.waitForFunction(() => window.__WT_PAPER3D__.getDiagnostics().phase === "latched");
+      assert.equal((await diagnostics(page)).plasticCreases, 0);
+      await capture(page, key + "-folded");
+      await page.keyboard.press("Escape");
       await page.waitForFunction(() => window.__WT_PAPER3D__.getDiagnostics().phase === "resting");
-      manifest[key] = await page.evaluate(() => ({
-        memories: JSON.parse(sessionStorage.getItem("wheretoken.newsprint.creases.v1")),
-        diagnostic: window.__WT_PAPER3D__.getDiagnostics(),
-      }));
-      assert.ok(manifest[key].memories.memories.length > 0);
+      const diagnostic = await diagnostics(page);
+      manifest[key] = { diagnostic };
+      assert.equal(diagnostic.plasticCreases, 1);
+      assert.ok(diagnostic.creaseLighting);
       await capture(page, key + "-released");
       await context.close();
     }

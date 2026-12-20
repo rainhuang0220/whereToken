@@ -29,7 +29,6 @@ await mkdir(output, { recursive: true });
 server.listen(0, '127.0.0.1');
 await once(server, 'listening');
 let browser;
-const url = `http://127.0.0.1:${server.address().port}${mount}?palette=newsprint`;
 
 async function setup(page) {
   await page.addInitScript(() => {
@@ -108,6 +107,9 @@ const rangePointer = process.env.WT_TRACE_POINTER === '1';
 const startRange = process.env.WT_TRACE_START ?? '53w';
 const scar = process.env.WT_TRACE_SCAR;
 const scarred = ['1', 'bottom', 'both'].includes(scar);
+// Only Classic restores the v1 sessionStorage fixtures below.
+const url = `http://127.0.0.1:${server.address().port}${mount}?palette=newsprint` +
+  (scarred ? '&paper=classic' : '');
 const baseline = process.argv.includes('--baseline');
 const waitReady = (page, old = -2) => page.waitForFunction(revision => {
   const paper = window.__WT_PAPER3D__?.getDiagnostics();

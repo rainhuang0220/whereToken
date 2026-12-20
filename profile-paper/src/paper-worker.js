@@ -1,3 +1,8 @@
+import { pressStock, paperTint } from './paper/press-stock.js';
+import { encodePrint } from './paper/press-encoder.js';
+import { motionPatch, pressGround, turnedOutline } from './paper/press-motion.js';
+import { PressSheet } from './scene/press-sheet.js';
+import { pressMaterial } from './paper/press-material.js';
 import * as THREE from 'three';
 import { PaperFoldSheet } from './scene/paper-foldsheet.js';
 import { CSS_PIXELS_PER_UNIT as PIXELS_PER_UNIT, creasePositions, restoreCreases, storeCreases } from './scene/crease-memory.js';
@@ -13,10 +18,16 @@ const scene = new THREE.Scene();
 const tiles = new Map();
 const ink = { value: null };
 const inkAmount = { value: 0 };
+let press = false, software = false;
+const pressUniforms = {
+  sheetSize: { value: new THREE.Vector2() }, night: { value: 0 },
+  paperInk: ink, fibres: { value: null },
+};
 const reverseInk = { value: 0 };
 let renderer, sun, ground, front, back, light, saved, stockReady, stock;
 const flatStock = new THREE.PlaneGeometry();
 let creaseRevision = 0;
+let stagedCrease, visibleLightKeys = [];
 const printCache = new RasterCache(8 * 1024 * 1024, 12, () => {});
 const MAX_PENDING_PRINT_BYTES = 48 * 1024 * 1024;
 let pendingPrints = 0, pendingPrintBytes = 0, peakPendingPrintBytes = 0;
@@ -55,6 +66,7 @@ function texture(source, colorSpace = THREE.NoColorSpace) {
 }
 
 function material(side, amount, lighting = false) {
+  if (press && !lighting) return pressMaterial(side, pressUniforms, amount);
   const stock = new THREE.MeshPhongMaterial({
     side, color: 0xffffff, shininess: 12, specular: 0x080808,
     normalScale: new THREE.Vector2(.13, .13),
@@ -111,7 +123,9 @@ function material(side, amount, lighting = false) {
 
 async function initialize(message) {
   saved = message.creases;
-  const gl = canvas.getContext('webgl2', { alpha: true, antialias: true, depth: true });
+  creaseRevision = message.creaseRevision;
+  press = message.press;
+  const gl = canvas.getContext('webgl2', { alpha: true, antialias: !press, depth: true });
   if (!gl) throw new Error('Worker WebGL2 unavailable');
   canvas.addEventListener('webglcontextlost', event => {
     event.preventDefault();
@@ -119,14 +133,18 @@ async function initialize(message) {
   });
   renderer = new THREE.WebGLRenderer({ canvas, context: gl });
   renderer.debug.onShaderError = () => { throw new Error('Newsprint shader could not link'); };
-  renderer.setClearColor(0xffffff, 0);
+  renderer.setClearColor(press ? 0 : 0xffffff, 0);
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFShadowMap;
   renderer.shadowMap.autoUpdate = false;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
-  scene.add(new THREE.AmbientLight('#ffffff', 2.27));
-  sun = new THREE.DirectionalLight('#fff8ee', 1.25);
+  scene.add(new THREE.AmbientLight('#ffffff', press ? 1.76 : 2.27));
+  sun = new THREE.DirectionalLight('#fff8ee', press ? 1.64 : 1.25);
   sun.position.set(-12, 8, 7);
+  if (press) {
+    sun.position.set(-9, 7, 10);
+    sun.shadow.radius = 2.2;
+  }
   sun.shadow.mapSize.set(1024, 1024);
   sun.shadow.camera.near = .1;
   sun.shadow.camera.far = 100;
@@ -137,31 +155,41 @@ async function initialize(message) {
   back = new THREE.Mesh(undefined, material(THREE.BackSide, reverseInk));
   light = new THREE.Mesh(undefined, material(THREE.FrontSide, inkAmount, true));
   light.visible = false;
-  ground = new THREE.Mesh(new THREE.PlaneGeometry(), new THREE.ShadowMaterial({ opacity: .165 }));
+  ground = new THREE.Mesh(new THREE.PlaneGeometry(), press ? pressGround(pressUniforms.night) : new THREE.ShadowMaterial({ opacity: .165 }));
   ground.position.z = -.045;
   ground.receiveShadow = true;
   front.castShadow = true;
   front.receiveShadow = true;
   back.receiveShadow = true;
   scene.add(ground, front, back, light);
-  stockReady = (async () => {
+  stockReady = Promise.all([prepareStock(), press && preparePlate()]).then(([maps]) => maps);
+  async function preparePlate() {
+    const response = await fetch('./newsprint-press.png');
+    if (!response.ok) throw new Error('Newsprint plate unavailable');
+    // ImageBitmap ignores texture.flipY. Flip once at decode.
+    const plate = await createImageBitmap(await response.blob(), { imageOrientation: 'flipY', premultiplyAlpha: 'premultiply' });
+    pressUniforms.fibres.value = repeatMap(plate);
+  }
+  async function prepareStock() {
     const response = await fetch('./newsprint-height.jpg');
     if (!response.ok) throw new Error('Newsprint height scan unavailable');
     const scan = await createImageBitmap(await response.blob());
     try {
-      const [prepared, stockMs] = measure('stock', () => buildScannedStock(scan));
+      const [prepared, stockMs] = measure('stock', () => press ? pressStock(scan) : buildScannedStock(scan));
       stock = prepared;
       return {
-        normal: repeatMap(toCanvas(stock.normal)),
-        roughness: repeatMap(toCanvas(stock.roughness)),
+        normal: repeatMap(press ? stock.normal : toCanvas(stock.normal)),
+        roughness: repeatMap(press ? stock.roughness : toCanvas(stock.roughness)),
         stockMs,
       };
     } finally {
       scan.close();
     }
-  })();
+  }
+  const backend = gl.getParameter(gl.getExtension('WEBGL_debug_renderer_info')?.UNMASKED_RENDERER_WEBGL || gl.RENDERER);
+  software = /swiftshader|llvmpipe|software/i.test(backend);
   post('available', {
-    renderer: gl.getParameter(gl.getExtension('WEBGL_debug_renderer_info')?.UNMASKED_RENDERER_WEBGL || gl.RENDERER),
+    renderer: backend,
     limit: Math.min(renderer.capabilities.maxTextureSize, gl.getParameter(gl.MAX_RENDERBUFFER_SIZE)),
   });
   await stockReady;
@@ -178,7 +206,7 @@ function getTile(layout, maps) {
   if (tiles.has(key)) return tiles.get(key);
   const tile = {
     width: stock.width, height: stock.height,
-    albedo: repeatMap(toCanvas(tintStock(stock, layout.rgb)), THREE.SRGBColorSpace),
+    albedo: repeatMap(press ? paperTint(layout.rgb) : toCanvas(tintStock(stock, layout.rgb)), THREE.SRGBColorSpace),
     normal: maps.normal, roughness: maps.roughness,
   };
   tiles.set(key, tile);
@@ -196,7 +224,8 @@ function updateGeometry(layout) {
   const width = layout.width / PIXELS_PER_UNIT, height = layout.height / PIXELS_PER_UNIT;
   if (!model || model.width !== width || model.height !== height) {
     const previous = model;
-    model = new PaperFoldSheet({ width, height });
+    const Sheet = press ? PressSheet : PaperFoldSheet;
+    model = new Sheet({ width, height });
     // Motion samples the analytic height field. The resting light pass
     // tessellates only the affected region, using the same solver.
     restoreCreases(saved, model, { refresh: false });
@@ -238,7 +267,7 @@ function configureView(layout, folding, bounds) {
   ink.value = folding ? print : null;
   if (folding) uploadPrint();
   inkAmount.value = folding ? 1 : 0;
-  reverseInk.value = folding ? .11 : 0;
+  reverseInk.value = folding ? (press ? .19 : .11) : 0;
   renderer.shadowMap.needsUpdate = folding;
 }
 
@@ -284,7 +313,7 @@ function flapPoints(layout) {
   return points;
 }
 
-function creaseGeometry(layout, bounds) {
+function creaseGeometry(layout, bounds, sheet) {
   const pixelsToCssX = layout.width / bounds.width;
   const pixelsToCssY = layout.height / bounds.height;
   const cssWidth = bounds.w * pixelsToCssX, cssHeight = bounds.h * pixelsToCssY;
@@ -299,16 +328,16 @@ function creaseGeometry(layout, bounds) {
     position.array[i] = x;
     position.array[i + 1] = y;
     uv.setXY(vertex, x / model.width + .5, y / model.height + .5);
-    model.restVertex(x, y, position.array, normal.array, i);
+    sheet.restVertex(x, y, position.array, normal.array, i);
   }
   return geometry;
 }
 
-function drawCreaseLight(layout, bounds) {
+function drawCreaseLight(layout, bounds, sheet) {
   configureView(layout, false, bounds);
   front.visible = false;
   light.visible = true;
-  light.geometry = creaseGeometry(layout, bounds);
+  light.geometry = creaseGeometry(layout, bounds, sheet);
   const { x, y, w, h, width, height } = bounds;
   camera.setViewOffset(width, height, x, y, w, h);
   try {
@@ -343,11 +372,50 @@ function readCreaseLight({ w, h }) {
   });
 }
 
+function renderLights(layout, sheet, marks, lightKeys) {
+  // Press keys describe the actual local geometry. A new corner shouldn't
+  // invalidate an unrelated mark at the other end of the paper.
+  const lights = creaseLightFrames(layout, marks, press ? 'press' : creaseRevision);
+  let drawMs = 0, lightBitmapMs = 0;
+  for (const frame of lights) {
+    if (lightKeys.includes(frame.key)) continue;
+    const [, lightMs] = measure('crease light draw', () => drawCreaseLight(layout, frame.bounds, sheet));
+    const [plates, readMs] = measure('crease light bitmap', () => readCreaseLight(frame.bounds));
+    drawMs += lightMs;
+    lightBitmapMs += readMs;
+    frame.plates = plates;
+  }
+  return { lights, drawMs, lightBitmapMs };
+}
+
+function clearStagedCrease() {
+  for (const frame of stagedCrease?.lights ?? []) {
+    for (const plate of frame.plates ?? []) plate.close();
+  }
+  stagedCrease = null;
+}
+
+// The flap has already been displayed. Prepare its impression offscreen
+// while it is shut, without putting anything on the live sheet yet.
+function stageCrease() {
+  const sheet = model.pendingCrease;
+  if (!sheet || stagedCrease?.sheet === sheet) return;
+  clearStagedCrease();
+  const marks = storeCreases(sheet, model.memories, saved);
+  stagedCrease = { sheet, marks, ...renderLights(current, sheet, marks, visibleLightKeys) };
+}
+
+function commitCrease() {
+  saved = stagedCrease.marks;
+  creaseRevision++;
+  post('creases', { saved: { anchored: saved }, creaseRevision });
+}
+
 function sendRest(type, layout, fields, coverage, lightKeys = []) {
   const stock = stockFrame(layout);
   const previous = coverage?.key === stock.key && coverage.width === stock.width ? coverage : null;
   let bitmap;
-  let drawMs = 0, stockBitmapMs = 0, lightBitmapMs = 0;
+  let drawMs = 0, stockBitmapMs = 0;
   if (!previous || previous.height < stock.height) {
     stock.start = previous?.strips < MAX_STOCK_STRIPS ? previous.height : 0;
     const rows = stock.height - stock.start;
@@ -363,15 +431,11 @@ function sendRest(type, layout, fields, coverage, lightKeys = []) {
       front.geometry = model.renderGeometry;
     }
   }
-  const lights = creaseLightFrames(layout, saved, creaseRevision);
-  for (const lightFrame of lights) {
-    if (lightKeys.includes(lightFrame.key)) continue;
-    const [, lightMs] = measure('crease light draw', () => drawCreaseLight(layout, lightFrame.bounds));
-    const [plates, readMs] = measure('crease light bitmap', () => readCreaseLight(lightFrame.bounds));
-    drawMs += lightMs;
-    lightBitmapMs += readMs;
-    lightFrame.plates = plates;
-  }
+  const prepared = stagedCrease && stagedCrease.marks === saved;
+  const result = prepared ? stagedCrease : renderLights(layout, model, saved, lightKeys);
+  if (prepared) stagedCrease = null;
+  const { lights, lightBitmapMs } = result;
+  drawMs += result.drawMs;
   post(type, { layout, bitmap, lights, diagnostics: diagnostics(),
     ...fields, stock, drawMs, stockBitmapMs, lightBitmapMs, transferMs: stockBitmapMs + lightBitmapMs },
     [bitmap, ...lights.flatMap(frame => frame.plates ?? [])].filter(Boolean));
@@ -384,12 +448,14 @@ function sendFrame(type, layout, fields) {
 
 function rememberPrint(id, canvas) {
   const bytes = canvas.width * canvas.height * 4;
-  if (!canvas.convertToBlob || pendingPrints >= 2 || pendingPrintBytes + bytes > MAX_PENDING_PRINT_BYTES) return;
+  if ((!press && !canvas.convertToBlob) || pendingPrints >= 2 || pendingPrintBytes + bytes > MAX_PENDING_PRINT_BYTES) return;
   pendingPrints++;
   pendingPrintBytes += bytes;
   peakPendingPrintBytes = Math.max(peakPendingPrintBytes, pendingPrintBytes);
   // Encoding is optional and never delays a new revision waiting on ink.
-  Promise.resolve().then(() => canvas.convertToBlob({ type: 'image/png' })).then(blob => {
+  const job = press ? encodePrint(canvas, id) : Promise.resolve().then(() => canvas.convertToBlob({ type: 'image/png' }));
+  job.then(blob => {
+    if (!blob) return;
     if (printCache.put(id, blob, blob.size)) post('ink-cache', { ids: Array.from(printCache.keys()) });
   }).catch(() => {}).finally(() => {
     pendingPrints--;
@@ -442,6 +508,8 @@ async function prepare({ layout, bitmap, inkID, stock, lightKeys }) {
   const [tile, materialMs] = measure('material', () => getTile(layout, maps));
   if (previousMaterialBuilds === materialBuilds) fastInkUpdates++;
   const [, geometryMs] = measure('geometry', () => updateGeometry(layout));
+  pressUniforms.sheetSize.value.set(layout.width, layout.height);
+  pressUniforms.night.value = Number(layout.rgb[0] < 100);
   for (const mesh of [front, back, light]) {
     if (!mesh.material.map) mesh.material.needsUpdate = true;
     mesh.material.map = tile.albedo;
@@ -455,6 +523,9 @@ async function prepare({ layout, bitmap, inkID, stock, lightKeys }) {
   releasePrint();
   // Keep upload orientation and alpha identical to the baseline capture.
   const optical = new OffscreenCanvas(expectedWidth, expectedHeight);
+  // Share the immutable bitmap before adopting it as a render target.
+  // Cloning the backed canvas later can force a synchronous GPU readback.
+  if (press && !inkReused && inkID !== null) rememberPrint(inkID, bitmap);
   optical.getContext('bitmaprenderer').transferFromImageBitmap(bitmap);
   print = texture(optical, THREE.SRGBColorSpace);
   const first = !captureCount;
@@ -472,7 +543,7 @@ async function prepare({ layout, bitmap, inkID, stock, lightKeys }) {
   let compileMs = 0;
   if (first) {
     const ownedPrint = print;
-    configureView(layout, true);
+    configureView(layout, true, press ? { w: 192, h: 192 } : undefined);
     const start = performance.now();
     if (renderer.extensions.has('KHR_parallel_shader_compile')) await renderer.compileAsync(scene, camera);
     else renderer.compile(scene, camera);
@@ -490,7 +561,7 @@ async function prepare({ layout, bitmap, inkID, stock, lightKeys }) {
   current = layout;
   const readyFields = { materialMs, stockMs: maps.stockMs, geometryMs, uploadMs, compileMs, inkReused, inkDecodeMs };
   sendRest('ready', layout, readyFields, stock, lightKeys);
-  if (!inkReused && inkID !== null) rememberPrint(inkID, optical);
+  if (!press && !inkReused && inkID !== null) rememberPrint(inkID, optical);
 }
 
 function stopAnimation() {
@@ -502,7 +573,9 @@ function stopAnimation() {
 }
 
 function scheduleMotion() {
-  if (motionDirty && !outstanding && !animation && current && visible) animation = requestAnimationFrame(tick);
+  if (!motionDirty || outstanding || animation || !current || !visible) return;
+  if (press && model.phase === 'dragging') tick(performance.now());
+  else animation = requestAnimationFrame(tick);
 }
 
 function wake() {
@@ -517,16 +590,41 @@ function tick(now) {
   try {
     const dt = lastTime ? THREE.MathUtils.clamp((now - lastTime) / 1000, 1/240, .10) : 1/60;
     lastTime = now;
-    model.step(dt);
+    if (model.step(dt) && press) commitCrease();
     const folding = model.phase !== 'resting';
     outstanding = ++frameID;
     const fields = { folding, scrollY, motionEpoch, frameID };
-    if (folding) {
-      configureView(current, true);
+    // As the flap lands, dissolve only the final few pixels of projected
+    // motion back into native type. At zero, skip even the transparent draw.
+    if (press && folding && !model.opacity) {
+      post('motion', { layout: current, ...fields, flat: true, diagnostics: diagnostics() });
+    } else if (folding) {
+      if (press) fields.opacity = model.opacity;
+      const curved = press && model.activeVertices > 0;
+      // Once locked the fold belongs to the document, just like the ink.
+      // Capture it once so scrolling needs neither a GPU draw nor a new hit test.
+      const locked = curved && model.phase === 'latched';
+      const target = locked ? { ...current, viewportHeight: current.height } : current;
+      const patch = curved && motionPatch(model, target, locked ? 0 : scrollY, ground.material, sun.position, software);
+      configureView(current, true, patch);
+      const points = flapPoints(current);
+      if (locked) {
+        fields.outline = turnedOutline(model);
+        view(current, current.height, 0);
+      }
+      if (patch) {
+        camera.setViewOffset(current.width, target.viewportHeight, patch.x, patch.y, patch.width, patch.height);
+        const geometry = model.renderGeometry;
+        geometry.setDrawRange(model.fixedIndices,
+          geometry.drawRange.start + geometry.drawRange.count - model.fixedIndices);
+      } else if (press) {
+        front.visible = back.visible = ground.visible = false;
+      }
       draw();
-      sendFrame('motion', current, { ...fields, flapPoints: flapPoints(current) });
+      sendFrame('motion', current, { ...fields, flapPoints: points, patch });
+      if (locked) stageCrease();
     } else {
-      sendRest('motion', current, fields, stockFrame(current));
+      sendRest('motion', current, fields, stockFrame(current), visibleLightKeys);
     }
     const bending = model.phase === 'dragging' &&
       (Math.abs(model.target - model.theta) > .003 || Math.abs(model.velocity) > .008);
@@ -560,7 +658,10 @@ async function receive(message) {
   }
   if (message.type === 'invalidate') {
     latestRevision = message.revision;
-    if (model?.phase === 'dragging') {
+    if (press) {
+      clearStagedCrease();
+      model?.reset();
+    } else if (model?.phase === 'dragging') {
       releaseFold();
     }
     if (current) releasePrint();
@@ -577,6 +678,7 @@ async function receive(message) {
   }
   if (!current || message.revision !== current.revision) return;
   motionEpoch = message.motionEpoch;
+  if (press && message.lightKeys) visibleLightKeys = message.lightKeys;
   if (message.type === 'warm-ink') {
     measure('fold ink upload', uploadPrint);
   } else if (message.type === 'scroll') {
@@ -585,20 +687,25 @@ async function receive(message) {
   } else if (message.type === 'grab') {
     scrollY = message.scrollY;
     const contact = regrab(message.contact);
-    if (contact && model.grabUV(contact.u, contact.v, message.time)) wake();
+    if (contact) {
+      const grabbed = model.grabUV(contact.u, contact.v, message.time);
+      if (grabbed && !press) wake();
+    }
   } else if (message.type === 'drag') {
     model.dragDelta(message.dx, message.dy, message.time);
     wake();
   } else if (message.type === 'release') {
     releaseFold();
     wake();
-  } else if (message.type === 'reset') {
-    model.reset();
+  } else if (message.type === 'reset' || message.type === 'cancel') {
+    if (model.reset({ unfold: press && message.type === 'reset' })) commitCrease();
+    else clearStagedCrease();
     wake();
   }
 }
 
 function releaseFold() {
+  if (press) return model.release();
   const before = model.memories.slice();
   model.release();
   const updated = storeCreases(model, before, saved);

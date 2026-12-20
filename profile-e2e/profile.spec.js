@@ -558,6 +558,106 @@ async function waitForPhysicalPaper(page) {
   return paper;
 }
 
+test("Press applies ink across the report without filtering the fixed tooltip", async ({ page }) => {
+  // The ink must work independently of motion and WebGL, including after
+  // the page rebuilds its buttons and rows on a range change.
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto(baseURL + "?palette=newsprint&lang=zh-CN");
+  await expect(page.locator(".rank-row").first()).toBeVisible();
+  await page.locator("#ranges button").nth(1).click();
+  // WebKit can report a valid SVG filter while painting no glyphs at all.
+  const label = page.locator("#hero-label");
+  const clip = await label.boundingBox();
+  const printed = await page.screenshot({ clip });
+  await label.evaluate(node => node.style.visibility = "hidden");
+  const blank = await page.screenshot({ clip });
+  await label.evaluate(node => node.style.removeProperty("visibility"));
+  expect(printed.equals(blank)).toBe(false);
+  await page.locator("#coverage summary").click();
+  await expect(page.locator(".coverage-table table")).toBeVisible();
+  const unprinted = await page.evaluate(() => {
+    const selectors = [
+      "#freshness", ".brand span", "#hero-label", "#hero-meta strong", "#ranges button",
+      "#series-heading", "#range-readout", "#months span", "#weekdays span", "#wall-hint",
+      "#legend", "#trend-label", "#tabs button", ".rank-name", ".rank-value", ".rank-meta",
+      "#coverage summary", ".coverage-table td", ".about p",
+    ];
+    return selectors.filter(selector => {
+      for (let el = document.querySelector(selector); el; el = el.parentElement) {
+        if (getComputedStyle(el).filter.includes("#wt-type")) return false;
+      }
+      return true;
+    });
+  });
+  expect(unprinted).toEqual([]);
+  await expect(page.locator("#hero-value")).toHaveCSS("filter", /#wt-absorption/);
+  await expect(page.locator("#activity-h")).toHaveCSS("filter", /#wt-absorption/);
+  // A second use of SourceGraphic would put a clean type outline back
+  // over the printed glyphs, even though the computed filter looks right.
+  for (const id of ["wt-absorption", "wt-type"]) {
+    const sources = page.locator(`#${id} [in="SourceGraphic"], #${id} [in2="SourceGraphic"]`);
+    await expect(sources).toHaveCount(1);
+    expect(await sources.evaluate(node => node.localName)).toBe("feDisplacementMap");
+  }
+  for (const selector of ["#ranges button", "#tabs button", ".rank-value"]) {
+    await expect(page.locator(selector).first()).toHaveCSS("-webkit-text-stroke-width", "0px");
+  }
+  await expect(page.locator("#main, .activity, #tip").evaluateAll(nodes =>
+    nodes.map(node => getComputedStyle(node).filter))).resolves.toEqual(["none", "none", "none"]);
+  await page.locator("#palettes button").first().click();
+  await expect(page.locator("#hero-label")).toHaveCSS("filter", "none");
+  await expect(page.locator("#wt-press-plate")).toHaveCount(0);
+});
+
+test("Newsprint follows the pointer without repainting the sheet or intercepting controls", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(baseURL + "?palette=newsprint");
+  await expect(page.locator("html")).toHaveAttribute("data-paper", "press");
+  test.skip(!await page.evaluate(() => matchMedia("(pointer:fine)").matches), "Needs a fine pointer");
+  const paper = await waitForPhysicalPaper(page);
+  const light = page.locator("#wt-press-light");
+  await expect(page.locator("#wt-press-plate")).toHaveCSS("pointer-events", "none");
+  await page.mouse.move(320, 160);
+  await expect(light).toHaveCSS("pointer-events", "none");
+  await expect(light).toHaveCSS("transform", /^matrix/);
+  const before = await light.evaluate(node => getComputedStyle(node).transform);
+  await page.mouse.move(1080, 680, { steps: 10 });
+  await expect(light).not.toHaveCSS("transform", before);
+  await page.waitForTimeout(300);
+  expect(await page.evaluate(() => window.__WT_PAPER3D__.getDiagnostics())).toMatchObject({
+    frameCount: paper.frameCount, captureRevision: paper.captureRevision, folding: false,
+  });
+
+  const cell = page.locator("#wall .cell.active").first();
+  const originalCell = await cell.elementHandle();
+  await cell.click();
+  await expect(page.locator("#tip")).toContainText(formatExpectedDay(await cell.getAttribute("data-date")));
+  await page.getByRole("tab", { name: "7d", exact: true }).click();
+  await expect(page.locator("#hero-value")).toHaveText(snapshot.periods["7d"].totals.total.display);
+  expect(await originalCell.evaluate(node => node.isConnected)).toBe(true);
+  await page.getByRole("tab", { name: "Cobalt", exact: true }).click();
+  await expect(light).toHaveCount(0);
+  await expect(page.locator("#wt-press-plate")).toHaveCount(0);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.getByRole("tab", { name: "Newsprint", exact: true }).click();
+  await page.mouse.move(400, 200);
+  await expect(light).toHaveCount(0);
+});
+
+test("Newsprint keeps the classic renderer through range changes and reload", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.goto(baseURL + "?palette=newsprint&paper=classic");
+  await page.getByRole("tab", { name: "7d", exact: true }).click();
+  await expect(page).toHaveURL(/[?&]paper=classic(?:&|$)/);
+  await page.reload();
+  await expect(page.locator("html")).toHaveAttribute("data-paper", "classic");
+  await expect(page.locator("#hero-value")).toHaveText(snapshot.periods["7d"].totals.total.display);
+  if (await page.evaluate(() => matchMedia("(pointer:fine)").matches)) await waitForPhysicalPaper(page);
+  await page.mouse.move(320, 160);
+  await expect(page.locator("#wt-press-light")).toHaveCount(0);
+});
+
 test("Newsprint is one whole printed document with identical layout and resident ink", async ({ page }) => {
   await page.emulateMedia({reducedMotion:"no-preference"});
   test.setTimeout(70000);
@@ -708,7 +808,49 @@ test("keyboard navigation returns to native text during an active fold", async (
   await page.mouse.up();
 });
 
-test("Newsprint clicks update ink promptly and preserve real crease memories",async ({page})=>{
+const paperState = page => page.evaluate(() => window.__WT_PAPER3D__.getDiagnostics());
+
+async function waitForFoldPhase(page, phase) {
+  await expect.poll(async () => (await paperState(page)).phase, { timeout: 15000 }).toBe(phase);
+  return paperState(page);
+}
+
+async function latchPressCorner(page, start) {
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await gradualMouseMove(page, start, { x: start.x - 370, y: start.y + 305 }, 28);
+  await expect.poll(async () => (await paperState(page)).angleDegrees, { timeout: 8000 }).toBeGreaterThan(150);
+  expect((await paperState(page)).plasticCreases).toBe(0);
+  await page.mouse.up();
+  const latched = await waitForFoldPhase(page, "latched");
+  expect(latched).toMatchObject({
+    edition: "press", plasticCreases: 0, creasePositions: [], creaseLighting: false, printedInkResident: true,
+  });
+  return latched;
+}
+
+test("Newsprint keeps classic short-pull creases across reload until the palette changes", async ({ page }) => {
+  test.setTimeout(60000);
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(baseURL + "?palette=newsprint&paper=classic");
+  const paper = await waitForPhysicalPaper(page);
+  const start = { x: paper.sheetCssWidth - 12, y: 13 };
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await gradualMouseMove(page, start, { x: start.x - 115, y: start.y + 90 }, 24);
+  await expect.poll(async () => (await paperState(page)).angleDegrees).toBeGreaterThan(45);
+  await page.mouse.up();
+  const scarred = await waitForFoldPhase(page, "resting");
+  expect(scarred).toMatchObject({ edition: "classic", plasticCreases: 1, creaseLighting: true });
+  await page.reload();
+  expect(await waitForPhysicalPaper(page)).toMatchObject({ plasticCreases: 1, creaseLighting: true });
+  await page.getByRole("tab", { name: "Cobalt", exact: true }).click();
+  await page.getByRole("tab", { name: "Newsprint", exact: true }).click();
+  expect((await waitForPhysicalPaper(page)).plasticCreases).toBe(0);
+});
+
+test("Newsprint preserves an opened Press crease across changes in the same document only",async ({page})=>{
   test.setTimeout(90000);
   await page.emulateMedia({reducedMotion:"no-preference"});
   await page.setViewportSize({width:1440,height:900});
@@ -717,7 +859,7 @@ test("Newsprint clicks update ink promptly and preserve real crease memories",as
   await waitForPhysicalPaper(page);
   const initial=await page.evaluate(()=>window.__WT_PAPER3D__.getDiagnostics());
   expect(initial.fullMaterialBuilds).toBe(1);
-  // A whole edge strip must NOT steal clicks. Only real document corners fold.
+  // Ordinary margin drags must not fold the paper.
   await page.mouse.move(12,270);
   await page.mouse.down();await page.mouse.move(105,308,{steps:7});await page.mouse.up();
   expect((await page.evaluate(()=>window.__WT_PAPER3D__.getDiagnostics())).plasticCreases).toBe(0);
@@ -725,25 +867,28 @@ test("Newsprint clicks update ink promptly and preserve real crease memories",as
   const width = await page.evaluate(() => document.documentElement.clientWidth);
   await page.mouse.move(width - 12,13);await page.mouse.down();await page.mouse.up();
   expect((await page.evaluate(()=>window.__WT_PAPER3D__.getDiagnostics())).phase).toBe("resting");
-  // A physical fold produces an actual (not screen-space) crease.
-  const start={x:await page.evaluate(() => document.documentElement.clientWidth - 12),y:13};
-  await page.mouse.move(start.x,start.y);await page.mouse.down();
-  await gradualMouseMove(page,start,{x:start.x-115,y:start.y+90},24);
-  await expect.poll(()=>page.evaluate(()=>window.__WT_PAPER3D__?.getDiagnostics().angleDegrees),{timeout:8000}).toBeGreaterThan(45);
-  await page.mouse.up();
-  await expect.poll(()=>page.evaluate(()=>window.__WT_PAPER3D__?.getDiagnostics().phase),{timeout:10000}).toBe("resting");
-  const scarred=await page.evaluate(()=>window.__WT_PAPER3D__.getDiagnostics());
-  expect(scarred.plasticCreases).toBeGreaterThan(0);
+  const start = { x: width - 12, y: 13 };
+  const latched = await latchPressCorner(page, start);
+  const tip = latched.flapPoints.find(point => point.u > .5 && point.v > .5);
+  expect(tip).toBeTruthy();
+  // Click inside the turned paper, away from the rounded silhouette of its tip.
+  const x = tip.x * .75 + start.x * .25, y = tip.y * .75 + start.y * .25;
+  expect(await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.id, [x, y])).toBe("wt-press-grip");
+  await page.mouse.click(x, y);
+  const scarred = await waitForFoldPhase(page, "resting");
+  expect(scarred.plasticCreases).toBe(1);
   const initialLine = scarred.creasePositions[0];
   expect(initialLine.anchor).toEqual({ x: "right", y: "top", dx: 0, dy: 0 });
   await expect(page.locator("#wt-paper-shadow")).toBeVisible();
   await expect(page.locator("#wt-paper-shadow")).toHaveCSS("pointer-events", "none");
   await expect(page.locator("#hero-value")).toHaveCSS("opacity", "1");
   const checkLine = diagnostic => {
+    expect(diagnostic.plasticCreases).toBe(1);
     const line = diagnostic.creasePositions[0];
     expect(line.anchor).toEqual(initialLine.anchor);
+    const shift = diagnostic.sheetCssWidth - scarred.sheetCssWidth;
     for (const end of ["start", "end"]) {
-      expect(Math.hypot(line[end].x - initialLine[end].x, line[end].y - initialLine[end].y)).toBeLessThanOrEqual(2);
+      expect(Math.hypot(line[end].x - initialLine[end].x - shift, line[end].y - initialLine[end].y)).toBeLessThanOrEqual(2);
     }
     expect(diagnostic.creaseLighting).toBe(true);
   };
@@ -764,7 +909,6 @@ test("Newsprint clicks update ink promptly and preserve real crease memories",as
   await expect(page.locator("#hero-value")).toHaveText(snapshot.periods["7d"].totals.total.display);
   await expect.poll(()=>page.evaluate(()=>window.__WT_PAPER3D__?.getDiagnostics().snapshotReady),{timeout:25000}).toBe(true);
   const afterRange=await page.evaluate(()=>window.__WT_PAPER3D__.getDiagnostics());
-  expect(afterRange.plasticCreases).toBeGreaterThan(0);
   checkLine(afterRange);
   expect(afterRange.printedInkResident).toBe(true);
   expect(await page.evaluate(()=>window.__WT_STALE_PRINTS)).toBe(0);
@@ -774,13 +918,12 @@ test("Newsprint clicks update ink promptly and preserve real crease memories",as
   await expect(page.locator("#hero-label")).toHaveText("Requests");
   await expect.poll(()=>page.evaluate(()=>window.__WT_PAPER3D__?.getDiagnostics().snapshotReady),{timeout:25000}).toBe(true);
   const afterMetric=await page.evaluate(()=>window.__WT_PAPER3D__.getDiagnostics());
-  expect(afterMetric.plasticCreases).toBeGreaterThan(0);
+  checkLine(afterMetric);
   expect(afterMetric.fastInkUpdates).toBeGreaterThan(previousFast);
   expect(afterMetric.lastInkUpdateMs).toBeLessThan(700);
   expect(await page.evaluate(()=>window.__WT_STALE_PRINTS)).toBe(0);
   expect(afterMetric.phase).toBe("resting");
-  // A report that grows in document height must remap—not discard—the
-  // existing physical creases while constructing the new-sized paper.
+  // Growing the report keeps the crease anchored to its original corner.
   const beforeResize=afterMetric.sheetCssHeight;
   await page.evaluate(()=>{
     const extension=document.createElement("div");
@@ -793,7 +936,6 @@ test("Newsprint clicks update ink promptly and preserve real crease memories",as
     .toBeGreaterThan(beforeResize+100);
   await expect.poll(()=>page.evaluate(()=>window.__WT_PAPER3D__?.getDiagnostics().snapshotReady),{timeout:25000}).toBe(true);
   const resized=await page.evaluate(()=>window.__WT_PAPER3D__.getDiagnostics());
-  expect(resized.plasticCreases).toBeGreaterThan(0);
   checkLine(resized);
   expect(resized.fullMaterialBuilds).toBe(afterMetric.fullMaterialBuilds);
   expect(await page.evaluate(()=>window.__WT_STALE_PRINTS)).toBe(0);
@@ -802,21 +944,24 @@ test("Newsprint clicks update ink promptly and preserve real crease memories",as
     .toBe(beforeResize);
   const shrank = await waitForPhysicalPaper(page);
   expect(shrank.sheetCssHeight).toBe(beforeResize);
-  expect(shrank.plasticCreases).toBeGreaterThan(0);
   checkLine(shrank);
   expect(shrank.lightReused).toBe(true);
   expect(shrank.lightCacheBytes).toBeLessThanOrEqual(16 * 1024 * 1024);
-  // A browser reload in the SAME tab restores the physical scar; changing
-  // palette deliberately forgets it. Closing the tab clears sessionStorage.
-  await page.reload();
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await expect.poll(async () => (await paperState(page)).sheetCssWidth, { timeout: 15000 }).toBeLessThan(width);
   checkLine(await waitForPhysicalPaper(page));
   await page.getByRole("tab",{name:"Cobalt",exact:true}).click();
+  await expect(page.locator("#wt-paper-shadow")).toHaveCount(0);
   await page.getByRole("tab",{name:"Newsprint",exact:true}).click();
-  await waitForPhysicalPaper(page);
-  expect((await page.evaluate(()=>window.__WT_PAPER3D__.getDiagnostics())).plasticCreases).toBe(0);
+  checkLine(await waitForPhysicalPaper(page));
+  await page.reload();
+  expect(await waitForPhysicalPaper(page)).toMatchObject({
+    edition: "press", plasticCreases: 0, creasePositions: [], creaseLighting: false,
+  });
+  await expect(page.locator("#wt-paper-shadow")).toHaveCount(0);
 });
 
-test("physical Newsprint supports 60 degree recovery, deep latch, regrab, and residual scars",async ({page})=>{
+test("Newsprint Press leaves light pulls unmarked and records a deep fold only on reopening",async ({page})=>{
   test.setTimeout(90000);
   await page.emulateMedia({reducedMotion:"no-preference"});
   await page.setViewportSize({width:1440,height:900});
@@ -844,21 +989,13 @@ test("physical Newsprint supports 60 degree recovery, deep latch, regrab, and re
   // The target stays below the fast-latch threshold on every browser.
   expect(short.targetDegrees).toBeLessThan(118);
   await page.mouse.up();
-  await expect.poll(()=>page.evaluate(()=>window.__WT_PAPER3D__?.getDiagnostics().phase),{timeout:10000}).toBe("resting");
-  const after=await page.evaluate(()=>window.__WT_PAPER3D__?.getDiagnostics());
+  const after = await waitForFoldPhase(page, "resting");
   expect(after.physicalMeshResident).toBe(true);
   expect(after.printedInkResident).toBe(true);
-  expect(after.plasticCreases).toBeGreaterThan(0);
-  await page.mouse.move(start.x,start.y);
-  await page.mouse.down();
-  await gradualMouseMove(page,start,{x:start.x-370,y:start.y+305},28);
-  await expect.poll(()=>page.evaluate(()=>window.__WT_PAPER3D__?.getDiagnostics().angleDegrees),{timeout:8000}).toBeGreaterThan(150);
-  const deep=await page.evaluate(()=>window.__WT_PAPER3D__?.getDiagnostics());
-  expect(deep.creaseLength).toBeGreaterThan(short.creaseLength);
-  await page.mouse.up();
-  await expect.poll(()=>page.evaluate(()=>window.__WT_PAPER3D__?.getDiagnostics().phase),{timeout:10000}).toBe("latched");
-  const latched=await page.evaluate(()=>window.__WT_PAPER3D__?.getDiagnostics());
-  expect(latched.printedInkResident).toBe(true);
+  expect(after).toMatchObject({ plasticCreases: 0, creasePositions: [], creaseLighting: false });
+  await expect(page.locator("#wt-paper-shadow")).toHaveCount(0);
+  const latched = await latchPressCorner(page, start);
+  expect(latched.creaseLength).toBeGreaterThan(short.creaseLength);
   const tip=latched.flapPoints.find(point=>point.u>.5&&point.v>.5);
   expect(tip).toBeTruthy();
   await page.mouse.move(tip.x,tip.y);
@@ -866,12 +1003,89 @@ test("physical Newsprint supports 60 degree recovery, deep latch, regrab, and re
   await gradualMouseMove(page,tip,{x:tip.x+260,y:tip.y-190},24);
   await expect.poll(()=>page.evaluate(()=>window.__WT_PAPER3D__?.getDiagnostics().targetDegrees),{timeout:8000}).toBeLessThan(100);
   await page.mouse.up();
-  await expect.poll(()=>page.evaluate(()=>window.__WT_PAPER3D__?.getDiagnostics().phase),{timeout:10000}).toBe("resting");
-  const reopened=await page.evaluate(()=>window.__WT_PAPER3D__.getDiagnostics());
-  expect(reopened.plasticCreases).toBeGreaterThan(0);
+  const reopened = await waitForFoldPhase(page, "resting");
+  expect(reopened).toMatchObject({ plasticCreases: 1, creaseLighting: true });
   expect(reopened.printedInkResident).toBe(true);
   expect(reopened.inkVisibleAtRest).toBe(true);
   await expect(page.locator("#wt-paper-resident")).toHaveCount(1);
+});
+
+test("Escape opens a latched Newsprint Press corner and leaves one crease", async ({ page }) => {
+  test.setTimeout(60000);
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  // The desktop preview sidebar is narrower than the mobile layout breakpoint.
+  await page.setViewportSize({ width: 623, height: 768 });
+  await page.goto(baseURL + "?palette=newsprint");
+  const paper = await waitForPhysicalPaper(page);
+  await latchPressCorner(page, { x: paper.sheetCssWidth - 12, y: 13 });
+  await page.keyboard.press("Escape");
+  expect(await waitForFoldPhase(page, "resting")).toMatchObject({
+    plasticCreases: 1, creaseLighting: true, folding: false,
+  });
+  await expect(page.locator("#wt-press-grip")).toHaveCount(0);
+});
+
+// The macOS Playwright WebKit host can crash in scrollbarVisibilityDidChange
+// when AppKit's overlay scroller timer fires after the page was destroyed.
+// The native fade has no DOM event. Keep the page alive only on that host.
+async function finishWheelGesture(page, browserName) {
+  if (browserName === "webkit" && process.platform === "darwin") await page.waitForTimeout(2000);
+}
+
+test("Press turns half the sheet, stays registered on scroll, and can be pulled open again", async ({ page, browserName }) => {
+  test.setTimeout(60000);
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(baseURL + "?palette=newsprint");
+  const paper = await waitForPhysicalPaper(page);
+  const width = paper.sheetCssWidth;
+  const y = Math.round(Math.min(740, paper.sheetCssHeight / 2));
+  const state = () => page.evaluate(() => window.__WT_PAPER3D__.getDiagnostics());
+  // Even a substantial bend leaves the rim unmarked when dragged back
+  // before release. Wait for the actual bend so this cannot pass at rest.
+  await page.mouse.move(width - 5, y);
+  await page.mouse.down();
+  await page.mouse.move(width / 2, y, { steps: 16 });
+  await expect.poll(async () => (await state()).angleDegrees, { timeout: 8000 }).toBeGreaterThan(90);
+  await page.mouse.move(width - 50, y, { steps: 12 });
+  await page.mouse.up();
+  expect(await waitForFoldPhase(page, "resting")).toMatchObject({ plasticCreases: 0, creaseLighting: false });
+  await page.mouse.move(width - 5, y);
+  await page.mouse.down();
+  await page.mouse.move(4, y, { steps: 24 });
+  await page.mouse.up();
+  await expect.poll(async () => (await state()).phase, { timeout: 15000 }).toBe("latched");
+  expect(await state()).toMatchObject({
+    edition: "press", grabType: "vertical-edge", flatFraction: .5, plasticCreases: 0, creasePositions: [],
+  });
+  await expect(page.locator("#wt-paper-fold")).toHaveCSS("pointer-events", "none");
+  const before = await state();
+  const frame = await page.locator("#wt-paper-fold").boundingBox();
+  await page.mouse.wheel(0, 135);
+  await expect.poll(async () => (await state()).cameraScrollY).toBeGreaterThan(0);
+  const after = await state();
+  expect(after.folding).toBe(true);
+  expect(after.frameCount).toBe(before.frameCount);
+  const scrolled = await page.locator("#wt-paper-fold").boundingBox();
+  expect(scrolled.y).toBeCloseTo(frame.y - after.cameraScrollY, 1);
+  // Start the return pull directly on a heat cell hidden behind the flap.
+  const cell = page.locator("#wall .cell.active").first();
+  const point = await cell.evaluate(node => {
+    const r = node.getBoundingClientRect();
+    const x = r.x + r.width / 2, y = r.y + r.height / 2;
+    return { x, y, hit: document.elementFromPoint(x, y)?.id };
+  });
+  expect(point.hit).toBe("wt-press-grip");
+  await page.mouse.move(point.x, point.y);
+  await page.mouse.down();
+  await page.mouse.move(width - 40, point.y, { steps: 24 });
+  await page.mouse.up();
+  const opened = await waitForFoldPhase(page, "resting");
+  expect(opened).toMatchObject({ plasticCreases: 1, creaseLighting: true });
+  expect(opened.creasePositions[0].start.x).toBeCloseTo(width / 2, 2);
+  await page.getByRole("tab", { name: "7d", exact: true }).click();
+  await expect(page.locator("#hero-value")).toHaveText(snapshot.periods["7d"].totals.total.display);
+  await finishWheelGesture(page, browserName);
 });
 
 test("the lower outer corner folds after scrolling without remapping the document",async ({page})=>{
@@ -969,6 +1183,7 @@ test("Newsprint keeps controls usable while worker startup is blocked and withou
 });
 
 test("Newsprint degrades gracefully to HTML on small screens", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
   await page.setViewportSize({width:390,height:844});
   await page.goto(baseURL + "?palette=newsprint");
   await expect(page.locator("#wt-physical-paper")).toBeHidden();

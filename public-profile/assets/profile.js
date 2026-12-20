@@ -304,6 +304,7 @@
   function writeURL() {
     const prev = new URLSearchParams(location.search);
     const q = new URLSearchParams();
+    if (prev.get("paper") === "classic") q.set("paper", "classic");
     const lang = prev.get("lang");
     if (lang === "en" || lang === "zh-CN") q.set("lang", lang);
     if (state.range !== "all") q.set("range", state.range);
@@ -351,12 +352,20 @@
     return String(n);
   }
 
+  // The wall has up to 371 accessible date labels. Share the formatter
+  // across cells and replace it when the visitor switches languages.
+  let dayLocale, dayFormatter;
   function formatDay(iso) {
     if (!iso) return "";
     if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return iso;
     const d = new Date(iso + "T00:00:00Z");
     if (Number.isNaN(d.getTime())) return iso;
-    return new Intl.DateTimeFormat(localeTag(), { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" }).format(d);
+    const locale = localeTag();
+    if (!dayFormatter || dayLocale !== locale) {
+      dayFormatter = new Intl.DateTimeFormat(locale, { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
+      dayLocale = locale;
+    }
+    return dayFormatter.format(d);
   }
 
   function monthName(iso) {
@@ -388,7 +397,7 @@
       { id: "requests", label: t("hero.requests") },
     ], state.metric, (id) => { state.metric = id; writeURL(); render(); });
     renderSeg($("ranges"), ["today", "7d", "30d", "53w", "all"].map((id) => ({ id, label: rangeLabels[id] })), state.range, (id) => {
-      state.range = id; writeURL(); render();
+      state.range = id; writeURL(); render({ rangeOnly: true });
     });
     renderSeg($("palettes"), Object.entries(WALL_PALETTES).map(([id, palette]) => ({ id, label: palette.label })), state.palette, (id) => {
       applyWallPalette(id, true);
@@ -397,7 +406,7 @@
     });
   }
 
-  function render() {
+  function render({ rangeOnly = false } = {}) {
     const snap = state.snap;
     if (!snap) {
       renderControls();
@@ -482,7 +491,10 @@
       document.documentElement.style.removeProperty("--empty");
       document.documentElement.style.removeProperty("--surface-2");
     }
-    renderWall(snap, ser, row);
+    // Date ranges change the trend and breakdown. The full-year buttons
+    // keep their series, labels and listeners. Empty-state text can depend
+    // on a row specific to the selected period.
+    if (!rangeOnly || !ser) renderWall(snap, ser, row);
     renderTrend(snap, ser);
     renderBreakdown(snap, p);
     renderCoverage(snap);
@@ -980,6 +992,7 @@
   $("heat-scroll").addEventListener("scroll", () => { dismissTip(); updateMonthLabelVisibility(); }, { passive: true });
   window.addEventListener("resize", () => { dismissTip(); updateMonthLabelVisibility(); }, { passive: true });
   window.addEventListener("scroll", dismissTip, { passive: true, capture: true });
+  document.documentElement.dataset.paper = params.get("paper") === "classic" ? "classic" : "press";
   const urlPalette = params.get("palette");
   if (WALL_PALETTES[urlPalette]) {
     state.palette = urlPalette;

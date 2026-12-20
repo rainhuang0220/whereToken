@@ -21,43 +21,49 @@ const (
 
 func main() {
 	root := flag.String("root", ".", "repository root")
+	pressOnly := flag.Bool("press-only", false, "bake the transparent press plate only")
 	flag.Parse()
 
 	vendor := filepath.Join(*root, "scripts", "gennewsprint", "vendor")
 	colorPath := filepath.Join(vendor, "Paper001_Color.jpg")
 	dispPath := filepath.Join(vendor, "Paper001_Displacement.jpg")
-	surface, size, err := bakeFromVendor(colorPath, dispPath)
-	if err == nil {
-		if img, decErr := jpeg.Decode(bytes.NewReader(surface)); decErr == nil {
-			rgb := imageToRGB(img)
-			mean, std, edge := lumaStats(rgb, size.X, size.Y)
-			fmt.Printf("sheet luma mean=%.1f std=%.2f edge=%.2f\n", mean, std, edge)
-		}
-	}
-	if err != nil {
-		fail(err)
-	}
-	if len(surface) > maxSurfaceBytes {
-		fail(fmt.Errorf("surface JPEG is %d bytes; budget is %d", len(surface), maxSurfaceBytes))
-	}
-
+	assetDir := filepath.Join(*root, "internal", "profilewebembed", "static", "assets")
 	dispImg, err := loadImage(dispPath)
 	if err != nil {
 		fail(err)
 	}
-	height, hsize, err := encodeHeightJPEG(dispImg)
+	plate, err := pressPlate(dispImg)
 	if err != nil {
 		fail(err)
 	}
-	if len(height) > maxHeightBytes {
-		fail(fmt.Errorf("height JPEG is %d bytes; budget is %d", len(height), maxHeightBytes))
-	}
+	outputs := map[string][]byte{filepath.Join(assetDir, "newsprint-press.png"): plate}
+	if !*pressOnly {
+		surface, size, err := bakeFromVendor(colorPath, dispPath)
+		if err == nil {
+			if img, decErr := jpeg.Decode(bytes.NewReader(surface)); decErr == nil {
+				rgb := imageToRGB(img)
+				mean, std, edge := lumaStats(rgb, size.X, size.Y)
+				fmt.Printf("sheet luma mean=%.1f std=%.2f edge=%.2f\n", mean, std, edge)
+			}
+		}
+		if err != nil {
+			fail(err)
+		}
+		if len(surface) > maxSurfaceBytes {
+			fail(fmt.Errorf("surface JPEG is %d bytes; budget is %d", len(surface), maxSurfaceBytes))
+		}
 
-	assetDir := filepath.Join(*root, "internal", "profilewebembed", "static", "assets")
-	outputs := map[string][]byte{
-		filepath.Join(assetDir, "newsprint-surface.jpg"):                        surface,
-		filepath.Join(assetDir, "newsprint-height.jpg"):                         height,
-		filepath.Join(*root, "scripts", "gennewsprint", "material-swatch.html"): swatchHTML(),
+		height, _, err := encodeHeightJPEG(dispImg)
+		if err != nil {
+			fail(err)
+		}
+		if len(height) > maxHeightBytes {
+			fail(fmt.Errorf("height JPEG is %d bytes; budget is %d", len(height), maxHeightBytes))
+		}
+
+		outputs[filepath.Join(assetDir, "newsprint-surface.jpg")] = surface
+		outputs[filepath.Join(assetDir, "newsprint-height.jpg")] = height
+		outputs[filepath.Join(*root, "scripts", "gennewsprint", "material-swatch.html")] = swatchHTML()
 	}
 	for name, payload := range outputs {
 		if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
@@ -68,7 +74,9 @@ func main() {
 		}
 		digest := sha256.Sum256(payload)
 		fmt.Printf("wrote %s (%d bytes, sha256:%x)\n", name, len(payload), digest)
-		_ = hsize
+	}
+	if *pressOnly {
+		return
 	}
 	for _, stale := range []string{
 		filepath.Join(assetDir, "newsprint-surface.png"),

@@ -31,7 +31,10 @@ const server = http.createServer(async (req, res) => {
 
 server.listen(Number(process.env.WT_PREVIEW_PORT || 0), '127.0.0.1');
 await once(server, 'listening');
-const url = `http://127.0.0.1:${server.address().port}${mount}?palette=newsprint`;
+// The v1 calibration and gesture comparison use Classic's session records.
+// Serving a live preview still opens the default edition.
+const url = `http://127.0.0.1:${server.address().port}${mount}?palette=newsprint` +
+  (serveOnly ? '' : '&paper=classic');
 if (serveOnly) {
   console.log(url);
 } else {

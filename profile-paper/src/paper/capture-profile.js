@@ -83,6 +83,7 @@ export async function captureProfile(layout, signal, regionCache, styleKey) {
     checkpoint,
     waitForFrame: iframe => waitForFrame(iframe, signal),
     ignoreElements: node => node.id === 'wt-paper-stock' || node.id === 'wt-paper-fold' || node.id === 'wt-paper-light' ||
+      node.id === 'wt-press-plate' || node.id === 'wt-press-light' || node.id === 'wt-press-grip' ||
       node.id === 'tip' || node.tagName === 'DIALOG',
     onclone: doc => {
       doc.documentElement.classList.remove('wt-physical-print', 'wt-paper-folding', 'wt-paper-flat');

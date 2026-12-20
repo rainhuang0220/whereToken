@@ -68,6 +68,14 @@ func TestPhysicalNewspaperBundleIsEmbedded(t *testing.T) {
 	if !bytes.Contains(script, []byte("paper-worker.js?v="+hex.EncodeToString(workerHash[:]))) {
 		t.Fatal("controller has an outdated worker hash")
 	}
+	encoder, err := Read("assets/press-encoder.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoderHash := sha256.Sum256(bytes.ReplaceAll(encoder, []byte("\r\n"), []byte("\n")))
+	if !bytes.Contains(worker, []byte("press-encoder.js?v="+hex.EncodeToString(encoderHash[:]))) {
+		t.Fatal("paper worker has an outdated print encoder hash")
+	}
 	loader, err := Read("assets/paper.js")
 	if err != nil {
 		t.Fatal(err)
@@ -109,6 +117,13 @@ func TestNewsprintUsesPhysicalInkInsteadOfCSSGlyphPigment(t *testing.T) {
 }
 
 func TestNewsprintMaterialAssetsAreEmbedded(t *testing.T) {
+	plate, err := Read("assets/newsprint-press.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plate) == 0 || len(plate) > 256*1024 {
+		t.Fatalf("unexpected press plate size: %d", len(plate))
+	}
 	surface, err := Read("assets/newsprint-surface.jpg")
 	if err != nil {
 		t.Fatal(err)

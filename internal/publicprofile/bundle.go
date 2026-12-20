@@ -23,6 +23,8 @@ var GeneratedFiles = []string{
 	"assets/paper-worker.js",
 	"assets/newsprint-surface.jpg",
 	"assets/newsprint-ink.png",
+	"assets/newsprint-press.png",
+	"assets/press-encoder.js",
 	"assets/newsprint-height.jpg",
 	"presentation.json",
 	"manifest.json",
@@ -43,6 +45,8 @@ var AssetRevisionInputs = []string{
 	"assets/paper-worker.js",
 	"assets/newsprint-surface.jpg",
 	"assets/newsprint-ink.png",
+	"assets/newsprint-press.png",
+	"assets/press-encoder.js",
 	"assets/newsprint-height.jpg",
 	"presentation.json",
 }
@@ -123,6 +127,16 @@ func BundleWith(snap Snapshot, presentation Presentation) (map[string][]byte, er
 		return nil, err
 	}
 	out["assets/newsprint-ink.png"] = ink
+	plate, err := profilewebembed.Read("assets/newsprint-press.png")
+	if err != nil {
+		return nil, err
+	}
+	out["assets/newsprint-press.png"] = plate
+	encoder, err := profilewebembed.Read("assets/press-encoder.js")
+	if err != nil {
+		return nil, err
+	}
+	out["assets/press-encoder.js"] = encoder
 
 	paperJS, err := profilewebembed.Read("assets/paper.js")
 	if err != nil {

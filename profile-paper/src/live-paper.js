@@ -1,3 +1,4 @@
+import { mountPressLight } from './paper/press-light.js';
 import { creaseLightFrames } from './paper/crease-light-frame.js';
 import { stockFrame } from './paper/paper-frame-keys.js';
 import { RasterCache } from './paper/raster-cache.js';
@@ -6,9 +7,11 @@ import { captureProfile } from './paper/capture-profile.js';
 import { CREASE_SESSION_KEY, readCreases } from './scene/crease-memory.js';
 
 const root = document.documentElement;
+const press = root.dataset.paper === 'press';
+let removePressLight, grip;
 const fine = matchMedia('(pointer:fine)');
 const reduced = matchMedia('(prefers-reduced-motion:reduce)');
-const small = matchMedia('(max-width:700px)');
+const small = matchMedia('(max-width:480px)');
 const darkScheme = matchMedia('(prefers-color-scheme:dark)');
 const controls = 'button,a,input,textarea,select,summary,[role=tab],[role=button],[contenteditable],dialog';
 const MAX_PIXELS = 12_000_000;
@@ -78,7 +81,7 @@ function inkFingerprint(target, styleKey) {
   const tip = document.getElementById('tip');
   const content = Array.from(document.body.children)
     .filter(node => !['SCRIPT', 'IFRAME'].includes(node.tagName) &&
-      !['wt-paper-stock', 'wt-paper-light', 'wt-paper-fold'].includes(node.id))
+      !['wt-paper-stock', 'wt-paper-light', 'wt-paper-fold', 'wt-press-plate', 'wt-press-light', 'wt-press-grip'].includes(node.id))
     .map(node => tip && node.contains(tip) ? node.outerHTML.replace(tip.outerHTML, '') : node.outerHTML);
   const heat = document.getElementById('heat-scroll');
   return JSON.stringify([
@@ -142,6 +145,10 @@ function paint(target, bitmap, width, height) {
 
 function showFold(visible) {
   if (foldShown === visible) return;
+  if (!visible) {
+    grip?.remove();
+    grip = null;
+  }
   foldShown = visible;
   root.classList.toggle('wt-paper-folding', visible);
 }
@@ -183,6 +190,8 @@ function fail(error) {
 }
 
 function stop() {
+  removePressLight?.();
+  removePressLight = null;
   worker?.terminate();
   worker = null;
   captureAbort?.abort();
@@ -194,8 +203,12 @@ function stop() {
   if (scheduled) cancelAnimationFrame(scheduled);
   scheduled = 0;
   hide();
-  creaseRevision = 0;
-  savedCreases = null;
+  // Press keeps marks on this document only, including while another
+  // palette, reduced motion or a narrow viewport suspends its worker.
+  if (!press) {
+    creaseRevision = 0;
+    savedCreases = null;
+  }
   stockFrames.clear();
   lightFrames.clear();
   inkIndex.clear();
@@ -227,8 +240,9 @@ function sync() {
     instance.onmessageerror = () => {
       if (worker === instance) fail('Paper worker returned an unreadable frame');
     };
-    savedCreases = readCreases();
-    instance.postMessage({ type: 'init', creases: savedCreases });
+    if (!press) savedCreases = readCreases();
+    instance.postMessage({ type: 'init', creases: savedCreases, creaseRevision, press });
+    if (press) removePressLight = mountPressLight();
     invalidate();
     observer = new ResizeObserver(() => {
       if (layout && !sameLayout(layout, measure())) invalidate();
@@ -252,7 +266,9 @@ function receive(message) {
     case 'creases':
       creaseRevision = message.creaseRevision;
       savedCreases = message.saved.anchored;
-      try { sessionStorage.setItem(CREASE_SESSION_KEY, JSON.stringify(message.saved)); } catch {}
+      if (!press) {
+        try { sessionStorage.setItem(CREASE_SESSION_KEY, JSON.stringify(message.saved)); } catch {}
+      }
       break;
     case 'ink-cache':
       cachedInkIDs = new Set(message.ids);
@@ -404,7 +420,7 @@ function presentLight(frames, layout) {
 
 function presentCachedBackdrop(layout) {
   const stock = stockFrame(layout);
-  const lights = creaseLightFrames(layout, savedCreases, creaseRevision);
+  const lights = creaseLightFrames(layout, savedCreases, press ? 'press' : creaseRevision);
   if (stockCoverage(layout)) presentStock({ layout, stock });
   else detachStock();
   presentLight(lights.filter(frame => availableLight(frame.key)), layout);
@@ -417,8 +433,17 @@ function present(message) {
   const expectedStock = stockFrame(frameLayout);
   const coverage = !message.folding && stockCoverage(frameLayout);
   const stock = message.stock;
+  const patch = press && message.patch;
+  // With the flap at subpixel displacement the native print is already
+  // the correct frame. Keep listening so a held drag can reverse.
+  if (press && message.folding && message.flat) {
+    showFold(false);
+    latestMotion = message;
+    return;
+  }
   const validStock = message.folding
-    ? bitmap?.width === expectedStock.width && bitmap?.height === Math.floor(height * frameLayout.scale)
+    ? bitmap?.width === (patch ? patch.w : expectedStock.width) &&
+      bitmap?.height === (patch ? patch.h : Math.floor(height * frameLayout.scale))
     : stock?.key === expectedStock.key && stock.width === expectedStock.width && stock.height === expectedStock.height &&
       (bitmap ? bitmap.width === stock.width && bitmap.height === stock.height - stock.start &&
         (stock.start === 0 || coverage?.height === stock.start) : coverage?.height >= stock.height);
@@ -461,12 +486,28 @@ function present(message) {
     showFold(false);
     motionActive = false;
     latestMotion = message;
-  } else if (Math.abs(message.scrollY - scrollY) < 1) {
+  } else if (message.outline || Math.abs(message.scrollY - scrollY) < 1) {
     if (!fold) {
       fold = layer('wt-paper-fold');
       document.body.append(fold.node);
     }
-    paint(fold, bitmap, frameLayout.width, height);
+    paint(fold, bitmap, patch ? patch.width : frameLayout.width, patch ? patch.height : height);
+    if (press) {
+      fold.canvas.style.opacity = message.opacity;
+      grip?.remove();
+      grip = null;
+      fold.canvas.style.position = message.outline ? 'absolute' : 'fixed';
+      if (message.outline) {
+        grip = document.createElement('div');
+        grip.id = 'wt-press-grip';
+        grip.setAttribute('aria-hidden', 'true');
+        const points = message.outline.map(([x,y]) => x + 'px ' + y + 'px');
+        grip.style.clipPath = 'polygon(' + points.join(',') + ')';
+        document.body.append(grip);
+      }
+      fold.canvas.style.left = (patch ? patch.x : 0) + 'px';
+      fold.canvas.style.top = (patch ? patch.y : 0) + 'px';
+    }
     shownScroll = message.scrollY;
     showFold(true);
     latestMotion = message;
@@ -556,7 +597,14 @@ function candidate(event) {
   const documentY = scrollY + y;
   if (x < 0 || x > width || documentY < 0 || documentY > height) return null;
   const contact = { x, y, u: x / width, v: 1 - documentY / height };
-  if (latestMotion?.diagnostics.phase === 'latched') return contact;
+  if (latestMotion?.diagnostics.phase === 'latched') {
+    // The projected tip can fall just outside the pixel-rounded clip.
+    const tip = latestMotion.flapPoints.some(p => Math.hypot(p.x - x, p.y + shownScroll - documentY) < 6);
+    return !press || event.target === grip || tip ? contact : null;
+  }
+  // Deliberate pulls from the narrow middle rim can turn half the
+  // newspaper. The rest of each margin still starts normal selections.
+  if (press && Math.min(x, width - x) < 10 && contact.v > .26 && contact.v < .74) return contact;
   return Math.min(x, width - x) < Math.min(84, width * .075) &&
     Math.min(documentY, height - documentY) < 84 ? contact : null;
 }
@@ -578,7 +626,7 @@ document.addEventListener('pointermove', event => {
     if (travel < 12 || (event.timeStamp - drag.time < 120 && travel > Math.min(450, committed.width * .42))) return;
     drag.pending = false;
     motionActive = true;
-    send('grab', { contact: drag.contact, time: drag.time, scrollY });
+    send('grab', { contact: drag.contact, time: drag.time, scrollY, lightKeys: [...lighting.keys()] });
     document.getSelection()?.removeAllRanges();
   }
   send('drag', { dx: dx * .0085, dy: -dy * .0085, time: event.timeStamp });
@@ -587,7 +635,7 @@ document.addEventListener('pointermove', event => {
 
 function release(event) {
   if (!drag || (event && drag.id !== event.pointerId)) return;
-  if (!drag.pending) send('release');
+  if (!drag.pending) send(press && event?.type !== 'pointerup' ? 'cancel' : 'release');
   drag = null;
 }
 
@@ -598,8 +646,8 @@ function restoreNativeControls() {
   motionActive = false;
   drag = null;
   motionEpoch++;
-  showFold(false);
-  send('reset');
+  if (!press) showFold(false);
+  send('reset', { lightKeys: [...lighting.keys()] });
   if (pendingFrame?.type === 'motion') {
     discardFrame(pendingFrame);
     pendingFrame = null;
@@ -612,9 +660,10 @@ document.addEventListener('focusin', event => {
   if (event.target.closest?.(controls)) restoreNativeControls();
 }, true);
 document.addEventListener('click', event => {
-  if (event.target.closest?.(controls)) restoreNativeControls();
+  if (event.target === grip || event.target.closest?.(controls)) restoreNativeControls();
 }, true);
 window.addEventListener('scroll', () => {
+  if (grip) return;
   if (foldShown && Math.abs(shownScroll - scrollY) >= 1) showFold(false);
   if (motionActive) send('scroll', { scrollY });
 }, { passive: true });
@@ -655,7 +704,7 @@ for (const query of [fine, reduced, small, darkScheme]) query.addEventListener('
 
 window.__WT_PAPER3D__ = {
   getDiagnostics: () => ({
-    ready: !!worker, active: !!worker, backend: renderer,
+    ready: !!worker, active: !!worker, backend: renderer, edition: press ? 'press' : 'classic',
     state: degraded ? 'degraded' : foldShown ? 'folding' : committed ? 'committed' : worker ? 'preparing' : 'native',
     physicalMeshResident: !!committed, inkVisibleAtRest: !!committed && !foldShown,
     presenting: committed ? 'UV-printed resident D4 mesh' : 'Native report',
@@ -664,7 +713,8 @@ window.__WT_PAPER3D__ = {
     effectiveInkScale: committed?.scale, sheetCssWidth: committed?.width,
     sheetCssHeight: committed?.height, viewportWidth: committed?.width,
     viewportHeight: committed?.viewportHeight, cameraScrollY: scrollY,
-    flapPoints: latestMotion?.flapPoints ?? [], skippedFrames, error: lastError ?? null,
+    flapPoints: grip ? latestMotion.flapPoints.map(p => ({ ...p, y: p.y + shownScroll - scrollY }))
+      : latestMotion?.flapPoints ?? [], skippedFrames, error: lastError ?? null,
     ...latestMotion?.diagnostics, ...captureTimes, ...workerTimes,
     stockCacheBytes: stockFrames.bytes, stockAtlasPixels: rest && [rest.width, rest.height], stockAtlasStrips: rest?.strips.length ?? 0, lightCacheBytes: lightFrames.bytes,
     creaseLighting: lighting.size > 0 && !foldShown && root.classList.contains('wt-paper-flat'),
