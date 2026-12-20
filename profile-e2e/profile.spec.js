@@ -1706,6 +1706,9 @@ test("remembers a manual language and lets the URL override it", async ({ page }
   await page.addInitScript(() => localStorage.setItem("wt-lang", "zh-CN"));
   await page.goto(baseURL);
   await expect(page.locator("html")).toHaveAttribute("lang", "zh-CN");
+  // The head sets lang while profile.json can still be in flight. Check
+  // the rendered language before navigating away from the first report.
+  await expect(page.locator("#legend-less")).toHaveText("更少");
   await page.goto(baseURL + "?lang=en");
   await expect(page.locator("html")).toHaveAttribute("lang", "en");
   await expect(page.locator("#legend-less")).toHaveText("Less");
