@@ -160,13 +160,9 @@ func (a *App) verifyPrivate(h adapter.Home, current autoGrant, check bool, last 
 	if zone, ok := err.(calendarConflict); ok && a.Loc.String() == "Local" && len(zone) <= 64 &&
 		!strings.Contains(string(zone), "..") && !strings.HasPrefix(string(zone), "/") {
 		// A previously named calendar must produce exactly the same days.
-		if loc, e := time.LoadLocation(string(zone)); e == nil && calendarID(a.Loc) == calendarID(loc) {
+		if loc, e := time.LoadLocation(string(zone)); e == nil && sameReportingCalendar(a.Loc, loc, p.batch.DailyModelUsage) {
 			copyApp.Loc = loc
-			other, e := x.privateProjection(h, pair)
-			if e != nil || syncagg.DayHash(p.batch.DailyModelUsage) != syncagg.DayHash(other.batch.DailyModelUsage) {
-				return errAutoSync
-			}
-			p = other
+			p.batch.Timezone, p.request.Timezone = loc.String(), loc.String()
 			err = x.post("inventory", p.request, &inv)
 		}
 	}

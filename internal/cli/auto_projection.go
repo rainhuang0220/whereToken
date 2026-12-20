@@ -33,6 +33,45 @@ func calendarID(loc *time.Location) string {
 	return serviceID(offsets.String())
 }
 
+// Compare both offset schedules over the complete interval covered by the
+// sorted batch, with room for dates either side of the international date
+// line. This is stricter than comparing the aggregated rows after a second
+// decode: two opposite transfers can cancel in an aggregate.
+func sameReportingCalendar(local, remote *time.Location, rows []syncagg.DailyModel) bool {
+	if calendarID(local) != calendarID(remote) {
+		return false
+	}
+	if len(rows) == 0 {
+		return true
+	}
+	start, err := time.Parse(time.DateOnly, rows[0].Date)
+	last, e := time.Parse(time.DateOnly, rows[len(rows)-1].Date)
+	if err != nil || e != nil || last.Before(start) {
+		return false
+	}
+	end := last.AddDate(0, 0, 3)
+	for t := start.AddDate(0, 0, -2); t.Before(end); {
+		a, b := t.In(local), t.In(remote)
+		_, offA := a.Zone()
+		_, offB := b.Zone()
+		if offA != offB {
+			return false
+		}
+		next := end
+		for _, v := range [...]time.Time{a, b} {
+			_, until := v.ZoneBounds()
+			if !until.IsZero() && until.Before(next) {
+				next = until
+			}
+		}
+		if !next.After(t) {
+			return false
+		}
+		t = next
+	}
+	return true
+}
+
 func (a *App) privateStamp(h adapter.Home) (string, error) {
 	release, ok, err := proclock.TryLock(a.scanLockPath(h))
 	if err != nil || !ok {
