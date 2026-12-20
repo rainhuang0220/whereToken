@@ -1,8 +1,8 @@
 {
   "schema": "wheretoken.public-profile",
   "schema_version": 2,
-  "snapshot_id": "sha256:1ee4f7db1b0e3252850473eddf80be46ec20ba9d00c61efdcf1258a1cabc082d",
-  "generated_at": "2026-12-20T16:45:49Z",
+  "snapshot_id": "sha256:72db6ba81327cdbb97207ddf468833e40075fdda3751d87d80d1a7976328f4ef",
+  "generated_at": "2026-12-20T19:48:37Z",
   "as_of_date": "2026-12-21",
   "owner_utc_offset_minutes": 480,
   "producer": {
@@ -78,13 +78,13 @@
       },
       "totals": {
         "miss": {
-          "value": 1695935844,
+          "value": 1696641295,
           "display": "1.7B",
           "status": "partial"
         },
         "cache_read": {
-          "value": 27122290556,
-          "display": "27.12B",
+          "value": 27199124203,
+          "display": "27.2B",
           "status": "partial"
         },
         "cache_create": {
@@ -93,28 +93,28 @@
           "status": "partial"
         },
         "output": {
-          "value": 227171210,
-          "display": "227.17M",
+          "value": 227304402,
+          "display": "227.3M",
           "status": "partial"
         },
         "total": {
-          "value": 29197709227,
-          "display": "29.2B",
+          "value": 29275381517,
+          "display": "29.28B",
           "status": "partial"
         }
       },
       "hit_rate": {
-        "value": 93.62025151236251,
+        "value": 93.63485264556384,
         "display": "93.6%"
       },
       "requests": {
-        "value": 364554,
-        "display": "364554",
+        "value": 365132,
+        "display": "365132",
         "status": "available"
       },
       "user_turns": {
-        "value": 6637,
-        "display": "6637",
+        "value": 6687,
+        "display": "6687",
         "status": "available"
       },
       "active_days": {
@@ -180,7 +180,7 @@
               "status": "partial"
             }
           },
-          "share": "41.7%",
+          "share": "41.6%",
           "hit_rate": {
             "value": 91.54085977814667,
             "display": "91.5%"
@@ -207,12 +207,12 @@
           "label": "Grok",
           "totals": {
             "miss": {
-              "value": 555886595,
-              "display": "555.89M",
+              "value": 555900972,
+              "display": "555.9M",
               "status": "available"
             },
             "cache_read": {
-              "value": 7578526592,
+              "value": 7578535424,
               "display": "7.58B",
               "status": "available"
             },
@@ -222,24 +222,24 @@
               "status": "available"
             },
             "output": {
-              "value": 68108026,
+              "value": 68114664,
               "display": "68.11M",
               "status": "available"
             },
             "total": {
-              "value": 8202521213,
+              "value": 8202551060,
               "display": "8.2B",
               "status": "available"
             }
           },
-          "share": "28.1%",
+          "share": "28.0%",
           "hit_rate": {
-            "value": 93.1662360612762,
+            "value": 93.16607881680214,
             "display": "93.2%"
           },
           "requests": {
-            "value": 1981,
-            "display": "1981",
+            "value": 1982,
+            "display": "1982",
             "status": "available"
           },
           "quality": "authoritative",
@@ -255,13 +255,13 @@
           "label": "Codex",
           "totals": {
             "miss": {
-              "value": 120971038,
-              "display": "120.97M",
+              "value": 121662112,
+              "display": "121.66M",
               "status": "available"
             },
             "cache_read": {
-              "value": 6196680669,
-              "display": "6.2B",
+              "value": 6273505484,
+              "display": "6.27B",
               "status": "available"
             },
             "cache_create": {
@@ -270,24 +270,24 @@
               "status": "available"
             },
             "output": {
-              "value": 26035854,
-              "display": "26.04M",
+              "value": 26162408,
+              "display": "26.16M",
               "status": "available"
             },
             "total": {
-              "value": 6343687561,
-              "display": "6.34B",
+              "value": 6421330004,
+              "display": "6.42B",
               "status": "available"
             }
           },
-          "share": "21.7%",
+          "share": "21.9%",
           "hit_rate": {
-            "value": 98.08518982035741,
+            "value": 98.09759306267289,
             "display": "98.1%"
           },
           "requests": {
-            "value": 41131,
-            "display": "41131",
+            "value": 41708,
+            "display": "41708",
             "status": "available"
           },
           "quality": "authoritative",
@@ -595,12 +595,12 @@
           "label": "xAI",
           "totals": {
             "miss": {
-              "value": 1330865086,
+              "value": 1330879463,
               "display": "1.33B",
               "status": "partial"
             },
             "cache_read": {
-              "value": 16235744155,
+              "value": 16235752987,
               "display": "16.24B",
               "status": "partial"
             },
@@ -610,24 +610,24 @@
               "status": "partial"
             },
             "output": {
-              "value": 173877739,
+              "value": 173884377,
               "display": "173.88M",
               "status": "partial"
             },
             "total": {
-              "value": 17803744061,
+              "value": 17803773908,
               "display": "17.8B",
               "status": "partial"
             }
           },
-          "share": "61.0%",
+          "share": "60.8%",
           "hit_rate": {
-            "value": 92.09227034659759,
+            "value": 92.0921992077796,
             "display": "92.1%"
           },
           "requests": {
-            "value": 230851,
-            "display": "230851",
+            "value": 230852,
+            "display": "230852",
             "status": "available"
           },
           "quality": "degraded",
@@ -643,13 +643,13 @@
           "label": "OpenAI",
           "totals": {
             "miss": {
-              "value": 125412432,
-              "display": "125.41M",
+              "value": 126103506,
+              "display": "126.1M",
               "status": "partial"
             },
             "cache_read": {
-              "value": 6299450795,
-              "display": "6.3B",
+              "value": 6376275610,
+              "display": "6.38B",
               "status": "partial"
             },
             "cache_create": {
@@ -658,24 +658,24 @@
               "status": "partial"
             },
             "output": {
-              "value": 26628314,
-              "display": "26.63M",
+              "value": 26754868,
+              "display": "26.75M",
               "status": "partial"
             },
             "total": {
-              "value": 6455434095,
-              "display": "6.46B",
+              "value": 6533076538,
+              "display": "6.53B",
               "status": "partial"
             }
           },
-          "share": "22.1%",
+          "share": "22.3%",
           "hit_rate": {
-            "value": 97.98788468019517,
+            "value": 98.001235312425,
             "display": "98.0%"
           },
           "requests": {
-            "value": 41684,
-            "display": "41684",
+            "value": 42261,
+            "display": "42261",
             "status": "available"
           },
           "quality": "degraded",
@@ -764,7 +764,7 @@
               "status": "partial"
             }
           },
-          "share": "4.3%",
+          "share": "4.2%",
           "hit_rate": {
             "value": 89.83778359246618,
             "display": "89.8%"
@@ -1080,13 +1080,13 @@
       },
       "totals": {
         "miss": {
-          "value": 1718,
-          "display": "1.72K",
+          "value": 707169,
+          "display": "707.17K",
           "status": "available"
         },
         "cache_read": {
-          "value": 229659,
-          "display": "229.66K",
+          "value": 77063306,
+          "display": "77.06M",
           "status": "available"
         },
         "cache_create": {
@@ -1095,28 +1095,28 @@
           "status": "available"
         },
         "output": {
-          "value": 226,
-          "display": "226",
+          "value": 133418,
+          "display": "133.42K",
           "status": "available"
         },
         "total": {
-          "value": 231603,
-          "display": "231.6K",
+          "value": 77903893,
+          "display": "77.9M",
           "status": "available"
         }
       },
       "hit_rate": {
-        "value": 99.25748886017193,
-        "display": "99.3%"
+        "value": 99.0906973372607,
+        "display": "99.1%"
       },
       "requests": {
-        "value": 3,
-        "display": "3",
+        "value": 581,
+        "display": "581",
         "status": "available"
       },
       "user_turns": {
-        "value": 0,
-        "display": "0",
+        "value": 50,
+        "display": "50",
         "status": "available"
       },
       "active_days": {
@@ -1137,17 +1137,18 @@
       "peak": {
         "date": "2026-12-21",
         "total": {
-          "value": 231603,
-          "display": "231.6K",
+          "value": 77903893,
+          "display": "77.9M",
           "status": "available"
         },
         "scope": "today"
       },
       "portrait": {
         "state": "ok",
-        "primary": "单模型为主线",
+        "primary": "高算力投入",
         "tags": [
-          "缓存吃得很透"
+          "模型高度集中",
+          "缓存复用深入"
         ]
       },
       "by_agent": [
@@ -1156,13 +1157,13 @@
           "label": "Codex",
           "totals": {
             "miss": {
-              "value": 1718,
-              "display": "1.72K",
+              "value": 692792,
+              "display": "692.79K",
               "status": "available"
             },
             "cache_read": {
-              "value": 229659,
-              "display": "229.66K",
+              "value": 77054474,
+              "display": "77.05M",
               "status": "available"
             },
             "cache_create": {
@@ -1171,24 +1172,72 @@
               "status": "available"
             },
             "output": {
-              "value": 226,
-              "display": "226",
+              "value": 126780,
+              "display": "126.78K",
               "status": "available"
             },
             "total": {
-              "value": 231603,
-              "display": "231.6K",
+              "value": 77874046,
+              "display": "77.87M",
               "status": "available"
             }
           },
           "share": "100.0%",
           "hit_rate": {
-            "value": 99.25748886017193,
-            "display": "99.3%"
+            "value": 99.10891786214064,
+            "display": "99.1%"
           },
           "requests": {
-            "value": 3,
-            "display": "3",
+            "value": 580,
+            "display": "580",
+            "status": "available"
+          },
+          "quality": "authoritative",
+          "coverage": {
+            "tokens": "available",
+            "requests": "available",
+            "token_source": "derived",
+            "token_window": null
+          }
+        },
+        {
+          "id": "grok",
+          "label": "Grok",
+          "totals": {
+            "miss": {
+              "value": 14377,
+              "display": "14.38K",
+              "status": "available"
+            },
+            "cache_read": {
+              "value": 8832,
+              "display": "8.83K",
+              "status": "available"
+            },
+            "cache_create": {
+              "value": 0,
+              "display": "0",
+              "status": "available"
+            },
+            "output": {
+              "value": 6638,
+              "display": "6.64K",
+              "status": "available"
+            },
+            "total": {
+              "value": 29847,
+              "display": "29.85K",
+              "status": "available"
+            }
+          },
+          "share": "0.0%",
+          "hit_rate": {
+            "value": 38.05420311086217,
+            "display": "38.1%"
+          },
+          "requests": {
+            "value": 1,
+            "display": "1",
             "status": "available"
           },
           "quality": "authoritative",
@@ -1206,13 +1255,13 @@
           "label": "OpenAI",
           "totals": {
             "miss": {
-              "value": 1718,
-              "display": "1.72K",
+              "value": 692792,
+              "display": "692.79K",
               "status": "available"
             },
             "cache_read": {
-              "value": 229659,
-              "display": "229.66K",
+              "value": 77054474,
+              "display": "77.05M",
               "status": "available"
             },
             "cache_create": {
@@ -1221,24 +1270,72 @@
               "status": "available"
             },
             "output": {
-              "value": 226,
-              "display": "226",
+              "value": 126780,
+              "display": "126.78K",
               "status": "available"
             },
             "total": {
-              "value": 231603,
-              "display": "231.6K",
+              "value": 77874046,
+              "display": "77.87M",
               "status": "available"
             }
           },
           "share": "100.0%",
           "hit_rate": {
-            "value": 99.25748886017193,
-            "display": "99.3%"
+            "value": 99.10891786214064,
+            "display": "99.1%"
           },
           "requests": {
-            "value": 3,
-            "display": "3",
+            "value": 580,
+            "display": "580",
+            "status": "available"
+          },
+          "quality": "authoritative",
+          "coverage": {
+            "tokens": "available",
+            "requests": "available",
+            "token_source": "local",
+            "token_window": null
+          }
+        },
+        {
+          "id": "xai",
+          "label": "xAI",
+          "totals": {
+            "miss": {
+              "value": 14377,
+              "display": "14.38K",
+              "status": "available"
+            },
+            "cache_read": {
+              "value": 8832,
+              "display": "8.83K",
+              "status": "available"
+            },
+            "cache_create": {
+              "value": 0,
+              "display": "0",
+              "status": "available"
+            },
+            "output": {
+              "value": 6638,
+              "display": "6.64K",
+              "status": "available"
+            },
+            "total": {
+              "value": 29847,
+              "display": "29.85K",
+              "status": "available"
+            }
+          },
+          "share": "0.0%",
+          "hit_rate": {
+            "value": 38.05420311086217,
+            "display": "38.1%"
+          },
+          "requests": {
+            "value": 1,
+            "display": "1",
             "status": "available"
           },
           "quality": "authoritative",
@@ -1259,13 +1356,13 @@
       },
       "totals": {
         "miss": {
-          "value": 128135777,
-          "display": "128.14M",
+          "value": 128841228,
+          "display": "128.84M",
           "status": "partial"
         },
         "cache_read": {
-          "value": 4773936839,
-          "display": "4.77B",
+          "value": 4850770486,
+          "display": "4.85B",
           "status": "partial"
         },
         "cache_create": {
@@ -1274,28 +1371,28 @@
           "status": "partial"
         },
         "output": {
-          "value": 45033545,
-          "display": "45.03M",
+          "value": 45166737,
+          "display": "45.17M",
           "status": "partial"
         },
         "total": {
-          "value": 4947106161,
-          "display": "4.95B",
+          "value": 5024778451,
+          "display": "5.02B",
           "status": "partial"
         }
       },
       "hit_rate": {
-        "value": 97.38608978206943,
+        "value": 97.41262501175007,
         "display": "97.4%"
       },
       "requests": {
-        "value": 21102,
-        "display": "21102",
+        "value": 21680,
+        "display": "21680",
         "status": "available"
       },
       "user_turns": {
-        "value": 409,
-        "display": "409",
+        "value": 459,
+        "display": "459",
         "status": "available"
       },
       "active_days": {
@@ -1336,13 +1433,13 @@
           "label": "Codex",
           "totals": {
             "miss": {
-              "value": 37770727,
-              "display": "37.77M",
+              "value": 38461801,
+              "display": "38.46M",
               "status": "available"
             },
             "cache_read": {
-              "value": 2788680925,
-              "display": "2.79B",
+              "value": 2865505740,
+              "display": "2.87B",
               "status": "available"
             },
             "cache_create": {
@@ -1351,24 +1448,24 @@
               "status": "available"
             },
             "output": {
-              "value": 7023602,
-              "display": "7.02M",
+              "value": 7150156,
+              "display": "7.15M",
               "status": "available"
             },
             "total": {
-              "value": 2833475254,
-              "display": "2.83B",
+              "value": 2911117697,
+              "display": "2.91B",
               "status": "available"
             }
           },
-          "share": "57.3%",
+          "share": "57.9%",
           "hit_rate": {
-            "value": 98.66366980049797,
+            "value": 98.67554301289623,
             "display": "98.7%"
           },
           "requests": {
-            "value": 21083,
-            "display": "21083",
+            "value": 21660,
+            "display": "21660",
             "status": "available"
           },
           "quality": "authoritative",
@@ -1409,7 +1506,7 @@
               "status": "partial"
             }
           },
-          "share": "42.1%",
+          "share": "41.4%",
           "hit_rate": {
             "value": 95.67578331854993,
             "display": "95.7%"
@@ -1436,13 +1533,13 @@
           "label": "Grok",
           "totals": {
             "miss": {
-              "value": 1919815,
-              "display": "1.92M",
+              "value": 1934192,
+              "display": "1.93M",
               "status": "available"
             },
             "cache_read": {
-              "value": 28354176,
-              "display": "28.35M",
+              "value": 28363008,
+              "display": "28.36M",
               "status": "available"
             },
             "cache_create": {
@@ -1451,24 +1548,24 @@
               "status": "available"
             },
             "output": {
-              "value": 855488,
-              "display": "855.49K",
+              "value": 862126,
+              "display": "862.13K",
               "status": "available"
             },
             "total": {
-              "value": 31129479,
-              "display": "31.13M",
+              "value": 31159326,
+              "display": "31.16M",
               "status": "available"
             }
           },
           "share": "0.6%",
           "hit_rate": {
-            "value": 93.65853349166947,
-            "display": "93.7%"
+            "value": 93.61593810649168,
+            "display": "93.6%"
           },
           "requests": {
-            "value": 19,
-            "display": "19",
+            "value": 20,
+            "display": "20",
             "status": "available"
           },
           "quality": "authoritative",
@@ -1486,13 +1583,13 @@
           "label": "OpenAI",
           "totals": {
             "miss": {
-              "value": 37770727,
-              "display": "37.77M",
+              "value": 38461801,
+              "display": "38.46M",
               "status": "available"
             },
             "cache_read": {
-              "value": 2788680925,
-              "display": "2.79B",
+              "value": 2865505740,
+              "display": "2.87B",
               "status": "available"
             },
             "cache_create": {
@@ -1501,24 +1598,24 @@
               "status": "available"
             },
             "output": {
-              "value": 7023602,
-              "display": "7.02M",
+              "value": 7150156,
+              "display": "7.15M",
               "status": "available"
             },
             "total": {
-              "value": 2833475254,
-              "display": "2.83B",
+              "value": 2911117697,
+              "display": "2.91B",
               "status": "available"
             }
           },
-          "share": "57.3%",
+          "share": "57.9%",
           "hit_rate": {
-            "value": 98.66366980049797,
+            "value": 98.67554301289623,
             "display": "98.7%"
           },
           "requests": {
-            "value": 21083,
-            "display": "21083",
+            "value": 21660,
+            "display": "21660",
             "status": "available"
           },
           "quality": "authoritative",
@@ -1534,12 +1631,12 @@
           "label": "xAI",
           "totals": {
             "miss": {
-              "value": 90365050,
-              "display": "90.37M",
+              "value": 90379427,
+              "display": "90.38M",
               "status": "partial"
             },
             "cache_read": {
-              "value": 1985255914,
+              "value": 1985264746,
               "display": "1.99B",
               "status": "partial"
             },
@@ -1549,24 +1646,24 @@
               "status": "partial"
             },
             "output": {
-              "value": 38009943,
-              "display": "38.01M",
+              "value": 38016581,
+              "display": "38.02M",
               "status": "partial"
             },
             "total": {
-              "value": 2113630907,
+              "value": 2113660754,
               "display": "2.11B",
               "status": "partial"
             }
           },
-          "share": "42.7%",
+          "share": "42.1%",
           "hit_rate": {
-            "value": 95.64636070037304,
+            "value": 95.64571672853872,
             "display": "95.6%"
           },
           "requests": {
-            "value": 19,
-            "display": "19",
+            "value": 20,
+            "display": "20",
             "status": "available"
           },
           "quality": "degraded",
@@ -1587,13 +1684,13 @@
       },
       "totals": {
         "miss": {
-          "value": 223513063,
-          "display": "223.51M",
+          "value": 224218514,
+          "display": "224.22M",
           "status": "partial"
         },
         "cache_read": {
-          "value": 7912490684,
-          "display": "7.91B",
+          "value": 7989324331,
+          "display": "7.99B",
           "status": "partial"
         },
         "cache_create": {
@@ -1602,28 +1699,28 @@
           "status": "partial"
         },
         "output": {
-          "value": 62935617,
-          "display": "62.94M",
+          "value": 63068809,
+          "display": "63.07M",
           "status": "partial"
         },
         "total": {
-          "value": 8207684166,
-          "display": "8.21B",
+          "value": 8285356456,
+          "display": "8.29B",
           "status": "partial"
         }
       },
       "hit_rate": {
-        "value": 97.14837279993725,
-        "display": "97.1%"
+        "value": 97.16668491785252,
+        "display": "97.2%"
       },
       "requests": {
-        "value": 31770,
-        "display": "31770",
+        "value": 32348,
+        "display": "32348",
         "status": "available"
       },
       "user_turns": {
-        "value": 839,
-        "display": "839",
+        "value": 889,
+        "display": "889",
         "status": "available"
       },
       "active_days": {
@@ -1664,13 +1761,13 @@
           "label": "Codex",
           "totals": {
             "miss": {
-              "value": 46296060,
-              "display": "46.3M",
+              "value": 46987134,
+              "display": "46.99M",
               "status": "available"
             },
             "cache_read": {
-              "value": 3101753693,
-              "display": "3.1B",
+              "value": 3178578508,
+              "display": "3.18B",
               "status": "available"
             },
             "cache_create": {
@@ -1679,24 +1776,24 @@
               "status": "available"
             },
             "output": {
-              "value": 8498040,
-              "display": "8.5M",
+              "value": 8624594,
+              "display": "8.62M",
               "status": "available"
             },
             "total": {
-              "value": 3156547793,
-              "display": "3.16B",
+              "value": 3234190236,
+              "display": "3.23B",
               "status": "available"
             }
           },
-          "share": "38.5%",
+          "share": "39.0%",
           "hit_rate": {
-            "value": 98.52937330625473,
+            "value": 98.54329010117847,
             "display": "98.5%"
           },
           "requests": {
-            "value": 23272,
-            "display": "23272",
+            "value": 23849,
+            "display": "23849",
             "status": "available"
           },
           "quality": "authoritative",
@@ -1737,7 +1834,7 @@
               "status": "partial"
             }
           },
-          "share": "32.9%",
+          "share": "32.6%",
           "hit_rate": {
             "value": 95.43235389830126,
             "display": "95.4%"
@@ -1764,12 +1861,12 @@
           "label": "Grok",
           "totals": {
             "miss": {
-              "value": 54253896,
-              "display": "54.25M",
+              "value": 54268273,
+              "display": "54.27M",
               "status": "available"
             },
             "cache_read": {
-              "value": 1389254528,
+              "value": 1389263360,
               "display": "1.39B",
               "status": "available"
             },
@@ -1779,24 +1876,24 @@
               "status": "available"
             },
             "output": {
-              "value": 10519173,
-              "display": "10.52M",
+              "value": 10525811,
+              "display": "10.53M",
               "status": "available"
             },
             "total": {
-              "value": 1454027597,
+              "value": 1454057444,
               "display": "1.45B",
               "status": "available"
             }
           },
-          "share": "17.7%",
+          "share": "17.5%",
           "hit_rate": {
-            "value": 96.24152550148193,
+            "value": 96.24058996980774,
             "display": "96.2%"
           },
           "requests": {
-            "value": 270,
-            "display": "270",
+            "value": 271,
+            "display": "271",
             "status": "available"
           },
           "quality": "authoritative",
@@ -1837,7 +1934,7 @@
               "status": "available"
             }
           },
-          "share": "10.9%",
+          "share": "10.8%",
           "hit_rate": {
             "value": 98.8577831434716,
             "display": "98.9%"
@@ -1911,12 +2008,12 @@
           "label": "xAI",
           "totals": {
             "miss": {
-              "value": 166390475,
-              "display": "166.39M",
+              "value": 166404852,
+              "display": "166.4M",
               "status": "partial"
             },
             "cache_read": {
-              "value": 3812132391,
+              "value": 3812141223,
               "display": "3.81B",
               "status": "partial"
             },
@@ -1926,24 +2023,24 @@
               "status": "partial"
             },
             "output": {
-              "value": 51193947,
-              "display": "51.19M",
+              "value": 51200585,
+              "display": "51.2M",
               "status": "partial"
             },
             "total": {
-              "value": 4033706936,
+              "value": 4033736783,
               "display": "4.03B",
               "status": "partial"
             }
           },
-          "share": "49.1%",
+          "share": "48.7%",
           "hit_rate": {
-            "value": 95.72178173754601,
+            "value": 95.72144566857745,
             "display": "95.7%"
           },
           "requests": {
-            "value": 270,
-            "display": "270",
+            "value": 271,
+            "display": "271",
             "status": "available"
           },
           "quality": "degraded",
@@ -1959,13 +2056,13 @@
           "label": "OpenAI",
           "totals": {
             "miss": {
-              "value": 46296060,
-              "display": "46.3M",
+              "value": 46987134,
+              "display": "46.99M",
               "status": "available"
             },
             "cache_read": {
-              "value": 3101753693,
-              "display": "3.1B",
+              "value": 3178578508,
+              "display": "3.18B",
               "status": "available"
             },
             "cache_create": {
@@ -1974,24 +2071,24 @@
               "status": "available"
             },
             "output": {
-              "value": 8498040,
-              "display": "8.5M",
+              "value": 8624594,
+              "display": "8.62M",
               "status": "available"
             },
             "total": {
-              "value": 3156547793,
-              "display": "3.16B",
+              "value": 3234190236,
+              "display": "3.23B",
               "status": "available"
             }
           },
-          "share": "38.5%",
+          "share": "39.0%",
           "hit_rate": {
-            "value": 98.52937330625473,
+            "value": 98.54329010117847,
             "display": "98.5%"
           },
           "requests": {
-            "value": 23272,
-            "display": "23272",
+            "value": 23849,
+            "display": "23849",
             "status": "available"
           },
           "quality": "authoritative",
@@ -2032,7 +2129,7 @@
               "status": "available"
             }
           },
-          "share": "10.9%",
+          "share": "10.8%",
           "hit_rate": {
             "value": 98.8577831434716,
             "display": "98.9%"
@@ -2156,13 +2253,13 @@
       },
       "totals": {
         "miss": {
-          "value": 1691571645,
+          "value": 1692277096,
           "display": "1.69B",
           "status": "partial"
         },
         "cache_read": {
-          "value": 26962443151,
-          "display": "26.96B",
+          "value": 27039276798,
+          "display": "27.04B",
           "status": "partial"
         },
         "cache_create": {
@@ -2171,28 +2268,28 @@
           "status": "partial"
         },
         "output": {
-          "value": 225930430,
-          "display": "225.93M",
+          "value": 226063622,
+          "display": "226.06M",
           "status": "partial"
         },
         "total": {
-          "value": 29025181960,
-          "display": "29.03B",
+          "value": 29102854250,
+          "display": "29.1B",
           "status": "partial"
         }
       },
       "hit_rate": {
-        "value": 93.62202737426489,
+        "value": 93.63671034751944,
         "display": "93.6%"
       },
       "requests": {
-        "value": 268696,
-        "display": "268696",
+        "value": 269274,
+        "display": "269274",
         "status": "available"
       },
       "user_turns": {
-        "value": 6637,
-        "display": "6637",
+        "value": 6687,
+        "display": "6687",
         "status": "available"
       },
       "active_days": {
@@ -2258,7 +2355,7 @@
               "status": "partial"
             }
           },
-          "share": "41.3%",
+          "share": "41.2%",
           "hit_rate": {
             "value": 91.51515844495864,
             "display": "91.5%"
@@ -2285,12 +2382,12 @@
           "label": "Grok",
           "totals": {
             "miss": {
-              "value": 555886595,
-              "display": "555.89M",
+              "value": 555900972,
+              "display": "555.9M",
               "status": "available"
             },
             "cache_read": {
-              "value": 7578526592,
+              "value": 7578535424,
               "display": "7.58B",
               "status": "available"
             },
@@ -2300,24 +2397,24 @@
               "status": "available"
             },
             "output": {
-              "value": 68108026,
+              "value": 68114664,
               "display": "68.11M",
               "status": "available"
             },
             "total": {
-              "value": 8202521213,
+              "value": 8202551060,
               "display": "8.2B",
               "status": "available"
             }
           },
-          "share": "28.3%",
+          "share": "28.2%",
           "hit_rate": {
-            "value": 93.1662360612762,
+            "value": 93.16607881680214,
             "display": "93.2%"
           },
           "requests": {
-            "value": 1981,
-            "display": "1981",
+            "value": 1982,
+            "display": "1982",
             "status": "available"
           },
           "quality": "authoritative",
@@ -2333,13 +2430,13 @@
           "label": "Codex",
           "totals": {
             "miss": {
-              "value": 120971038,
-              "display": "120.97M",
+              "value": 121662112,
+              "display": "121.66M",
               "status": "available"
             },
             "cache_read": {
-              "value": 6196680669,
-              "display": "6.2B",
+              "value": 6273505484,
+              "display": "6.27B",
               "status": "available"
             },
             "cache_create": {
@@ -2348,24 +2445,24 @@
               "status": "available"
             },
             "output": {
-              "value": 26035854,
-              "display": "26.04M",
+              "value": 26162408,
+              "display": "26.16M",
               "status": "available"
             },
             "total": {
-              "value": 6343687561,
-              "display": "6.34B",
+              "value": 6421330004,
+              "display": "6.42B",
               "status": "available"
             }
           },
-          "share": "21.9%",
+          "share": "22.1%",
           "hit_rate": {
-            "value": 98.08518982035741,
+            "value": 98.09759306267289,
             "display": "98.1%"
           },
           "requests": {
-            "value": 41131,
-            "display": "41131",
+            "value": 41708,
+            "display": "41708",
             "status": "available"
           },
           "quality": "authoritative",
@@ -2673,12 +2770,12 @@
           "label": "xAI",
           "totals": {
             "miss": {
-              "value": 1330371599,
+              "value": 1330385976,
               "display": "1.33B",
               "status": "partial"
             },
             "cache_read": {
-              "value": 16231704413,
+              "value": 16231713245,
               "display": "16.23B",
               "status": "partial"
             },
@@ -2688,24 +2785,24 @@
               "status": "partial"
             },
             "output": {
-              "value": 173849465,
-              "display": "173.85M",
+              "value": 173856103,
+              "display": "173.86M",
               "status": "partial"
             },
             "total": {
-              "value": 17799182558,
+              "value": 17799212405,
               "display": "17.8B",
               "status": "partial"
             }
           },
-          "share": "61.3%",
+          "share": "61.2%",
           "hit_rate": {
-            "value": 92.09303635485058,
+            "value": 92.09296519672706,
             "display": "92.1%"
           },
           "requests": {
-            "value": 134993,
-            "display": "134993",
+            "value": 134994,
+            "display": "134994",
             "status": "available"
           },
           "quality": "degraded",
@@ -2721,13 +2818,13 @@
           "label": "OpenAI",
           "totals": {
             "miss": {
-              "value": 125412432,
-              "display": "125.41M",
+              "value": 126103506,
+              "display": "126.1M",
               "status": "partial"
             },
             "cache_read": {
-              "value": 6299450795,
-              "display": "6.3B",
+              "value": 6376275610,
+              "display": "6.38B",
               "status": "partial"
             },
             "cache_create": {
@@ -2736,24 +2833,24 @@
               "status": "partial"
             },
             "output": {
-              "value": 26628314,
-              "display": "26.63M",
+              "value": 26754868,
+              "display": "26.75M",
               "status": "partial"
             },
             "total": {
-              "value": 6455434095,
-              "display": "6.46B",
+              "value": 6533076538,
+              "display": "6.53B",
               "status": "partial"
             }
           },
-          "share": "22.2%",
+          "share": "22.4%",
           "hit_rate": {
-            "value": 97.98788468019517,
+            "value": 98.001235312425,
             "display": "98.0%"
           },
           "requests": {
-            "value": 41684,
-            "display": "41684",
+            "value": 42261,
+            "display": "42261",
             "status": "available"
           },
           "quality": "degraded",
@@ -3899,7 +3996,7 @@
           99934661,
           539159353,
           1472075915,
-          231603,
+          77903893,
           0,
           0,
           0,
@@ -4023,7 +4120,7 @@
           1,
           1,
           0,
-          2,
+          1,
           2,
           1,
           1,
@@ -4079,38 +4176,6 @@
           0,
           2,
           3,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          1,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          3,
-          1,
-          2,
-          2,
-          2,
-          2,
-          2,
-          2,
-          1,
-          1,
           0,
           0,
           0,
@@ -4124,6 +4189,38 @@
           0,
           0,
           0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          3,
+          1,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          1,
+          1,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
           1,
           2,
           0,
@@ -4264,15 +4361,15 @@
           3,
           4,
           3,
+          2,
+          4,
+          5,
+          5,
+          5,
+          4,
+          5,
+          5,
           3,
-          4,
-          5,
-          5,
-          5,
-          4,
-          5,
-          5,
-          1,
           0,
           0,
           0,
@@ -5024,7 +5121,7 @@
           761,
           3971,
           10918,
-          3,
+          581,
           0,
           0,
           0,
@@ -5152,11 +5249,11 @@
           3,
           1,
           5,
-          3,
+          2,
           1,
           1,
           3,
-          3,
+          2,
           0,
           2,
           1,
@@ -5249,30 +5346,6 @@
           0,
           0,
           0,
-          2,
-          2,
-          0,
-          1,
-          1,
-          1,
-          5,
-          5,
-          2,
-          1,
-          0,
-          1,
-          0,
-          0,
-          4,
-          4,
-          5,
-          5,
-          2,
-          4,
-          5,
-          5,
-          5,
-          1,
           2,
           2,
           0,
@@ -5281,6 +5354,30 @@
           1,
           5,
           5,
+          2,
+          1,
+          0,
+          1,
+          0,
+          0,
+          4,
+          4,
+          5,
+          5,
+          2,
+          4,
+          5,
+          5,
+          5,
+          1,
+          2,
+          2,
+          0,
+          1,
+          1,
+          1,
+          5,
+          5,
           5,
           4,
           3,
@@ -5299,7 +5396,7 @@
           5,
           4,
           3,
-          4,
+          3,
           4,
           4,
           2,
@@ -5348,7 +5445,7 @@
           2,
           1,
           2,
-          2,
+          1,
           3,
           4,
           2,
@@ -5397,7 +5494,7 @@
           4,
           5,
           5,
-          1,
+          4,
           0,
           0,
           0,
@@ -7274,7 +7371,7 @@
           0,
           1490013,
           618947,
-          0,
+          29847,
           0,
           0,
           0,
@@ -7647,7 +7744,7 @@
           0,
           1,
           1,
-          0,
+          1,
           0,
           0,
           0,
@@ -8020,7 +8117,7 @@
           "unknown",
           "active",
           "active",
-          "unknown",
+          "active",
           "future",
           "future",
           "future",
@@ -8399,7 +8496,7 @@
           95928670,
           525289434,
           1467652341,
-          231603,
+          77874046,
           0,
           0,
           0,
@@ -8662,7 +8759,7 @@
           4,
           4,
           5,
-          4,
+          3,
           0,
           0,
           0,
@@ -8744,7 +8841,7 @@
           0,
           0,
           4,
-          3,
+          2,
           4,
           3,
           1,
@@ -8754,7 +8851,7 @@
           0,
           0,
           1,
-          2,
+          1,
           2,
           0,
           1,
@@ -8772,7 +8869,7 @@
           5,
           5,
           5,
-          1,
+          4,
           0,
           0,
           0,
@@ -16274,7 +16371,7 @@
           761,
           3961,
           10913,
-          3,
+          580,
           0,
           0,
           0,
@@ -16534,7 +16631,7 @@
           0,
           0,
           3,
-          5,
+          4,
           4,
           5,
           4,
@@ -16551,95 +16648,95 @@
           3,
           4,
           4,
+          4,
+          2,
+          0,
+          0,
+          0,
+          0,
+          4,
+          1,
+          3,
+          3,
+          4,
+          2,
           5,
+          5,
+          0,
+          0,
+          0,
+          3,
+          5,
+          5,
+          0,
+          1,
+          0,
+          0,
+          4,
+          4,
+          1,
+          0,
+          4,
+          0,
+          0,
+          0,
+          0,
+          0,
+          1,
+          1,
+          3,
+          4,
+          3,
+          4,
+          5,
+          3,
+          3,
+          3,
+          0,
+          1,
+          0,
+          1,
+          3,
+          5,
+          2,
+          0,
+          2,
+          4,
+          5,
+          3,
+          0,
+          3,
+          0,
+          0,
+          0,
+          2,
+          2,
+          4,
+          2,
+          0,
+          0,
+          4,
+          2,
+          3,
+          3,
+          1,
+          2,
+          2,
+          1,
+          0,
+          0,
+          1,
+          1,
+          1,
+          0,
+          1,
+          0,
+          0,
           2,
           0,
           0,
           0,
           0,
-          4,
-          1,
-          3,
-          3,
-          4,
-          2,
-          5,
-          5,
-          0,
-          0,
-          0,
-          3,
-          5,
-          5,
-          0,
-          1,
-          0,
-          0,
-          4,
-          4,
-          1,
-          0,
-          4,
-          0,
-          0,
-          0,
-          0,
-          0,
-          1,
-          1,
-          3,
-          4,
-          3,
-          4,
-          5,
-          3,
-          3,
-          3,
-          0,
-          1,
-          0,
-          1,
-          3,
-          5,
-          2,
-          0,
-          2,
-          4,
-          5,
-          3,
-          0,
-          4,
-          0,
-          0,
-          0,
-          2,
-          2,
-          4,
-          2,
-          0,
-          0,
-          4,
-          3,
-          3,
-          3,
-          1,
-          2,
-          2,
-          1,
-          0,
-          0,
-          2,
-          1,
-          1,
-          0,
-          1,
-          0,
-          0,
-          2,
-          0,
-          0,
-          0,
-          0,
           3,
           4,
           5,
@@ -16647,7 +16744,7 @@
           5,
           5,
           5,
-          1,
+          5,
           0,
           0,
           0,
@@ -20774,7 +20871,7 @@
           0,
           10,
           5,
-          0,
+          1,
           0,
           0,
           0,
@@ -21147,7 +21244,7 @@
           0,
           3,
           2,
-          0,
+          1,
           0,
           0,
           0,
@@ -21520,7 +21617,7 @@
           "unknown",
           "active",
           "active",
-          "unknown",
+          "active",
           "future",
           "future",
           "future",
@@ -24149,7 +24246,7 @@
           4005991,
           13869919,
           4423574,
-          0,
+          29847,
           0,
           0,
           0,
@@ -24522,7 +24619,7 @@
           1,
           1,
           1,
-          0,
+          1,
           0,
           0,
           0,
@@ -24895,7 +24992,7 @@
           "active",
           "active",
           "active",
-          "unknown",
+          "active",
           "future",
           "future",
           "future",
@@ -25274,7 +25371,7 @@
           95928670,
           525289434,
           1467652341,
-          231603,
+          77874046,
           0,
           0,
           0,
@@ -25559,7 +25656,7 @@
           0,
           3,
           1,
-          4,
+          3,
           3,
           3,
           2,
@@ -25594,7 +25691,7 @@
           5,
           4,
           3,
-          5,
+          4,
           0,
           1,
           0,
@@ -25615,7 +25712,7 @@
           2,
           3,
           5,
-          3,
+          2,
           0,
           0,
           4,
@@ -25628,7 +25725,7 @@
           2,
           0,
           0,
-          2,
+          1,
           2,
           2,
           0,
@@ -25647,7 +25744,7 @@
           5,
           5,
           5,
-          1,
+          5,
           0,
           0,
           0,
@@ -35399,7 +35496,7 @@
           0,
           10,
           5,
-          0,
+          1,
           0,
           0,
           0,
@@ -35739,7 +35836,7 @@
           0,
           0,
           1,
-          2,
+          3,
           1,
           0,
           0,
@@ -35772,7 +35869,7 @@
           0,
           2,
           1,
-          0,
+          1,
           0,
           0,
           0,
@@ -36145,7 +36242,7 @@
           "unknown",
           "active",
           "active",
-          "unknown",
+          "active",
           "future",
           "future",
           "future",
@@ -37649,7 +37746,7 @@
           761,
           3961,
           10913,
-          3,
+          580,
           0,
           0,
           0,
@@ -37910,7 +38007,7 @@
           0,
           3,
           5,
-          5,
+          4,
           5,
           4,
           0,
@@ -37933,8 +38030,8 @@
           0,
           0,
           4,
-          2,
-          4,
+          1,
+          3,
           4,
           4,
           2,
@@ -37978,7 +38075,7 @@
           5,
           3,
           0,
-          3,
+          2,
           4,
           5,
           3,
@@ -38022,7 +38119,7 @@
           5,
           5,
           5,
-          1,
+          5,
           0,
           0,
           0,
