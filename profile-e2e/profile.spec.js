@@ -1160,7 +1160,9 @@ test("Newsprint keeps controls usable while worker startup is blocked and withou
     await route.continue();
   });
   try {
-    await page.goto(baseURL + "?palette=newsprint");
+    // Firefox may keep the load event pending for an early worker. The
+    // native report must already be usable before that request completes.
+    await page.goto(baseURL + "?palette=newsprint", { waitUntil: "domcontentloaded" });
     await expect.poll(() => intercepted).toBe(true);
     await expect(page.locator(".overview")).toHaveCSS("opacity", "1");
     await page.getByRole("tab", { name: "7d", exact: true }).click();
@@ -1726,6 +1728,7 @@ test("first paint controls accept a range while the profile response is pending"
   const month = page.getByRole("tab", { name: "30d", exact: true });
   try {
     await expect(sevenDays).toBeVisible({ timeout: 2500 });
+    await expect(page.locator("#apply-github")).toBeDisabled();
     await sevenDays.click();
     await sevenDays.press("ArrowRight");
     await expect(month).toBeFocused();
@@ -1858,6 +1861,52 @@ test("changing palette cancels a draft and keeps completed jobs tied to the appr
   }
 });
 
+test("cold start fetches the report and palette once while translations are pending", async ({ page }) => {
+  presentation = { schema_version: 1, public_palette: "cobalt" };
+  let release;
+  const hold = new Promise(resolve => { release = resolve; });
+  await page.route("**/messages.js?*", async route => {
+    await hold;
+    await route.continue();
+  });
+  const files = () => requests.map(url => url.split("?")[0].split("/").pop());
+  try {
+    await page.goto(baseURL, { waitUntil: "commit" });
+    await expect.poll(files).toEqual(expect.arrayContaining(["profile.js", "profile.json", "presentation.json"]));
+  } finally {
+    release();
+  }
+  await expect(page.locator("#hero-value")).toHaveText(snapshot.periods.all.totals.total.display);
+  for (const file of ["profile.json", "presentation.json"]) expect(files().filter(name => name === file)).toHaveLength(1);
+});
+
+test("Newsprint overlaps worker and controller downloads without blocking the report", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  let release;
+  const hold = new Promise(resolve => { release = resolve; });
+  await page.route("**/paper-3d.js?*", async route => {
+    await hold;
+    await route.continue();
+  });
+  const workerRequests = () => requests.filter(url => url.includes("/paper-worker.js?"));
+  try {
+    await page.goto(baseURL + "?palette=newsprint", { waitUntil: "domcontentloaded" });
+    await expect(page.locator("#hero-value")).toHaveText(snapshot.periods.all.totals.total.display);
+    await expect.poll(workerRequests).toHaveLength(1);
+  } finally {
+    release();
+  }
+  const paper = await waitForPaperStartup(page);
+  expect(workerRequests()).toHaveLength(1);
+  // Route interception disables HTTP caching. The print capture and the
+  // worker should use the images already downloaded by the live document.
+  if (paper.snapshotReady) {
+    for (const file of ["newsprint-surface.jpg", "newsprint-press.png", "newsprint-height.jpg"]) {
+      expect(requests.filter(url => url.endsWith("/" + file)), file).toHaveLength(1);
+    }
+  }
+});
+
 test("Cobalt does not request the renderer before the owner palette arrives", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "no-preference" });
   let release;
@@ -1868,13 +1917,44 @@ test("Cobalt does not request the renderer before the owner palette arrives", as
   });
   try {
     await page.goto(baseURL, { waitUntil: "domcontentloaded" });
+    await expect(page.locator("#hero-value")).toHaveText(snapshot.periods.all.totals.total.display);
+    await expect(page.locator("#wall .cell.active").first()).toBeVisible();
     await expect(page.locator('script[src*="paper-3d.js"]')).toHaveCount(0);
+    await page.getByRole("tab", { name: "7d", exact: true }).click();
+    expect(new URL(page.url()).searchParams.has("palette")).toBe(false);
     release();
     await expect(page.locator("html")).toHaveAttribute("data-activity-palette", "cobalt");
     await expect(page.locator('script[src*="paper-3d.js"]')).toHaveCount(0);
+    expect(requests.filter(url => /newsprint-|paper-(3d|worker)\.js/.test(url))).toEqual([]);
   } finally {
     release();
   }
+});
+
+test("slow owner palette cannot overwrite a newer verified presentation", async ({ page }) => {
+  snapshot.provenance = { kind: "local_sanitized_snapshot", refresh_mode: "manual_publish", live_sync: false };
+  const hosted = verifiedEnvelope(snapshot);
+  hosted.presentation.public_palette = "magenta";
+  await serveHostedProfile(page, hosted);
+  let release;
+  const hold = new Promise(resolve => { release = resolve; });
+  await page.route("**/presentation.json", async route => {
+    await hold;
+    await route.fulfill({ json: { schema_version: 1, public_palette: "cobalt" } });
+  });
+  const palette = page.locator("html");
+  const received = page.waitForResponse("**/presentation.json");
+  try {
+    await page.goto(baseURL, { waitUntil: "domcontentloaded" });
+    await expect(page.locator("#freshness")).toContainText("hosted");
+    await expect(palette).toHaveAttribute("data-activity-palette", "magenta");
+  } finally {
+    release();
+  }
+  await (await received).finished();
+  await page.getByRole("tab", { name: "7d", exact: true }).click();
+  await expect(palette).toHaveAttribute("data-activity-palette", "magenta");
+  await expect(page.getByRole("tab", { name: "Magenta" })).toHaveAttribute("aria-selected", "true");
 });
 
 test("the embedded dashboard retires stale preflights and surfaces failures before confirmation", async ({ page }) => {

@@ -34,14 +34,43 @@
     }
   }
   let requested = false;
+  let cancelPending;
   function load() {
-    if (!root.dataset.profileSnapshot) return;
+    // The palette is absent until the owner or visitor has selected one.
+    // The controller still gates capture on a validated snapshot.
     inkEdges();
-    if (requested || root.dataset.activityPalette !== 'newsprint' ||
-      !fine.matches || reduced.matches || small.matches) return;
+    if (root.dataset.activityPalette !== 'newsprint' || !fine.matches || reduced.matches || small.matches) {
+      cancelPending?.();
+      return;
+    }
+    if (requested) return;
     requested = true;
     const script = document.createElement('script');
-    script.src = './assets/paper-3d.js?v=5fee51954abe083bac6fa837bb84fe993e20bafaf51b5cb5c7b378aa9f9ef109';
+    script.src = './assets/paper-3d.js?v=c0f8ef57a3f0c86a0c5fe6761586e0e2d30ee0a2b6b0b5f63d4d05ee2fd4028d';
+    // Load both bundles in the same round trip. The controller claims the
+    // worker synchronously during evaluation, or we release it on load/error.
+    const discard = () => {
+      cancelPending = null;
+      script.paperWorker?.terminate();
+      delete script.paperWorker;
+      delete script.paperScans;
+    };
+    if (globalThis.Worker && globalThis.OffscreenCanvas) {
+      try {
+        script.paperWorker = new Worker('./assets/paper-worker.js?v=0ae1d1ff736c6f9fa2cebd4847dec7f10a527f70bc2dbf624d07bf5a8360a8db');
+        script.paperWorker.onerror = discard;
+        cancelPending = script.onload = script.onerror = discard;
+        // Join the CSS/SVG requests while they are still in flight. After a
+        // hard reload even same-document image lookups may bypass cache.
+        if (root.dataset.paper === 'press') {
+          script.paperScans = ['newsprint-height.jpg', 'newsprint-press.png'].map(name => {
+            const image = new Image();
+            image.src = './assets/' + name;
+            return image;
+          });
+        }
+      } catch (_) { /* The controller handles unavailable workers. */ }
+    }
     document.head.append(script);
   }
   new MutationObserver(load).observe(root, { attributes: true, attributeFilter: ['data-activity-palette', 'data-profile-snapshot'] });

@@ -86,8 +86,6 @@ export async function captureProfile(layout, signal, regionCache, styleKey) {
       node.id === 'wt-press-plate' || node.id === 'wt-press-light' || node.id === 'wt-press-grip' ||
       node.id === 'tip' || node.tagName === 'DIALOG',
     onclone: doc => {
-      doc.documentElement.classList.remove('wt-physical-print', 'wt-paper-folding', 'wt-paper-flat');
-      doc.documentElement.classList.add('wt-paper-capture');
       // Match the live content box while preserving the iframe's media-query viewport.
       doc.documentElement.style.width = width + 'px';
     },
@@ -103,6 +101,10 @@ export async function captureProfile(layout, signal, regionCache, styleKey) {
   }
   try {
     cloner.documentElement = await cloner.cloneNode(document.documentElement, false);
+    // Apply the transparent capture styles before the iframe starts loading.
+    // Waiting for onclone would fetch the sheet background a second time.
+    cloner.documentElement.classList.remove('wt-physical-print', 'wt-paper-folding', 'wt-paper-flat');
+    cloner.documentElement.classList.add('wt-paper-capture');
     await checkpoint();
     measure('clone');
     await whileCurrent(cloner.toIFrame(document, context.windowBounds), signal);

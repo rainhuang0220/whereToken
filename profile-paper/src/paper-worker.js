@@ -25,6 +25,7 @@ const pressUniforms = {
 };
 const reverseInk = { value: 0 };
 let renderer, sun, ground, front, back, light, saved, stockReady, stock;
+let receiveScans;
 const flatStock = new THREE.PlaneGeometry();
 let creaseRevision = 0;
 let stagedCrease, visibleLightKeys = [];
@@ -162,18 +163,25 @@ async function initialize(message) {
   front.receiveShadow = true;
   back.receiveShadow = true;
   scene.add(ground, front, back, light);
-  stockReady = Promise.all([prepareStock(), press && preparePlate()]).then(([maps]) => maps);
-  async function preparePlate() {
-    const response = await fetch('./newsprint-press.png');
-    if (!response.ok) throw new Error('Newsprint plate unavailable');
-    // ImageBitmap ignores texture.flipY. Flip once at decode.
-    const plate = await createImageBitmap(await response.blob(), { imageOrientation: 'flipY', premultiplyAlpha: 'premultiply' });
+  // Do not block WebGL setup or the ink capture on the paper scans.
+  const sources = message.sharedScans ? new Promise(resolve => { receiveScans = resolve; }) : Promise.resolve({});
+  stockReady = sources.then(({ scan, plate }) => Promise.all([prepareStock(scan), press && preparePlate(plate)]))
+    .then(([maps]) => maps);
+  async function preparePlate(plate) {
+    if (!plate) {
+      const response = await fetch('./newsprint-press.png');
+      if (!response.ok) throw new Error('Newsprint plate unavailable');
+      // ImageBitmap ignores texture.flipY. Flip once at decode.
+      plate = await createImageBitmap(await response.blob(), { imageOrientation: 'flipY', premultiplyAlpha: 'premultiply' });
+    }
     pressUniforms.fibres.value = repeatMap(plate);
   }
-  async function prepareStock() {
-    const response = await fetch('./newsprint-height.jpg');
-    if (!response.ok) throw new Error('Newsprint height scan unavailable');
-    const scan = await createImageBitmap(await response.blob());
+  async function prepareStock(scan) {
+    if (!scan) {
+      const response = await fetch('./newsprint-height.jpg');
+      if (!response.ok) throw new Error('Newsprint height scan unavailable');
+      scan = await createImageBitmap(await response.blob());
+    }
     try {
       const [prepared, stockMs] = measure('stock', () => press ? pressStock(scan) : buildScannedStock(scan));
       stock = prepared;
@@ -649,6 +657,11 @@ function regrab(contact) {
 
 async function receive(message) {
   if (message.type === 'init') return initialize(message);
+  if (message.type === 'scans') {
+    receiveScans(message);
+    receiveScans = null;
+    return;
+  }
   if (message.type === 'frame-consumed') {
     if (outstanding === message.frameID) {
       outstanding = 0;

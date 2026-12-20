@@ -85,6 +85,9 @@ func TestPhysicalNewspaperBundleIsEmbedded(t *testing.T) {
 	if !strings.Contains(string(loader), expected) {
 		t.Fatalf("lazy Three.js loader has outdated hash: %s", expected)
 	}
+	if !bytes.Contains(loader, []byte("paper-worker.js?v="+hex.EncodeToString(workerHash[:]))) {
+		t.Fatal("lazy loader must start the same worker as the controller")
+	}
 }
 
 func TestNewsprintUsesPhysicalInkInsteadOfCSSGlyphPigment(t *testing.T) {

@@ -32,16 +32,19 @@ const controller = await bundle('live-paper.js', 'paper-3d.js', {
 });
 const loaderPath = resolve(assets, 'paper.js');
 const loader = await readFile(loaderPath, 'utf8');
-const updated = loader.replace(/paper-3d[.]js[?]v=(?:__PAPER3D_SHA256__|[0-9a-f]{64})/, 'paper-3d.js?v=' + controller);
+const updated = loader
+  .replace(/paper-3d[.]js[?]v=(?:__PAPER3D_SHA256__|[0-9a-f]{64})/, 'paper-3d.js?v=' + controller)
+  .replace(/paper-worker[.]js[?]v=(?:__WORKER_SHA256__|[0-9a-f]{64})/, 'paper-worker.js?v=' + worker);
+if (!updated.includes('paper-worker.js?v=' + worker)) throw new Error('Missing hashed worker loader');
 if (!updated.includes('paper-3d.js?v=' + controller)) throw new Error('Missing hashed 3D script loader');
 await writeFile(loaderPath, updated);
 
 const indexPath = resolve(assets, '../index.html');
 let index = await readFile(indexPath, 'utf8');
-for (const name of ['paper.js', 'profile.css', 'profile.js']) {
+for (const name of ['lang.js', 'messages.js', 'paper.js', 'profile.css', 'profile.js']) {
   const prefix = './assets/' + name + '?v=';
   const body = (await readFile(resolve(assets, name), 'utf8')).replaceAll('\r\n', '\n');
-  index = index.replace(/\.\/assets\/(?:paper\.js|profile\.css|profile\.js)\?v=[0-9a-f]{64}/g,
+  index = index.replace(/\.\/assets\/[\w.-]+\?v=[0-9a-f]{64}/g,
     match => match.startsWith(prefix) ? prefix + hash(body) : match);
   if (!index.includes(prefix + hash(body))) throw new Error('Missing hashed ' + name);
 }
