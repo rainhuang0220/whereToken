@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -187,13 +188,22 @@ func TestPostScanStreamsProgressThenComplete(t *testing.T) {
 	}
 }
 
-func TestGetSummaryReportsScanningDuringOverlap(t *testing.T) {
+func startHeldScan(t *testing.T) (*httptest.Server, func()) {
+	t.Helper()
+	// These tests exercise HTTP overlap. Keep SQLite schema creation out
+	// of the timed section, especially on cold Windows runners.
 	t.Setenv("WHERETOKEN_EXTRA_ROOTS", "")
+	t.Setenv("WHERETOKEN_NO_INDEX", "1")
+	t.Setenv("WHERETOKEN_NO_LEDGER", "1")
 	started := make(chan struct{})
 	gate := make(chan struct{})
 	mux := NewMuxWith(testhome.New(t.TempDir()), []adapter.Adapter{holdAdapter{started: started, gate: gate}})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
+	// On any assertion failure, release the blocked handler before
+	// httptest.Server.Close waits for active connections.
+	release := sync.OnceFunc(func() { close(gate) })
+	t.Cleanup(release)
 	client := srv.Client()
 
 	done := make(chan int, 1)
@@ -210,10 +220,29 @@ func TestGetSummaryReportsScanningDuringOverlap(t *testing.T) {
 
 	select {
 	case <-started:
+	case code := <-done:
+		t.Fatalf("scan returned before reaching the adapter: %d", code)
 	case <-time.After(3 * time.Second):
 		t.Fatal("first scan did not start")
 	}
 
+	return srv, func() {
+		t.Helper()
+		release()
+		select {
+		case code := <-done:
+			if code != http.StatusOK {
+				t.Fatalf("first scan status=%d", code)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("first scan did not finish")
+		}
+	}
+}
+
+func TestGetSummaryReportsScanningDuringOverlap(t *testing.T) {
+	srv, finish := startHeldScan(t)
+	client := srv.Client()
 	resp, err := client.Get(srv.URL + "/api/summary")
 	if err != nil {
 		t.Fatal(err)
@@ -233,16 +262,7 @@ func TestGetSummaryReportsScanningDuringOverlap(t *testing.T) {
 		t.Fatalf("GET during scan must mark scanning: %s", body)
 	}
 
-	close(gate)
-	select {
-	case code := <-done:
-		if code != http.StatusOK {
-			t.Fatalf("first scan status=%d", code)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("first scan did not finish")
-	}
-
+	finish()
 	after := getSummaryJSON(t, srv)
 	if after.Scanning {
 		t.Fatal("GET after scan must not stay scanning")
@@ -265,32 +285,8 @@ func TestPostScanSecondAfterFirstCompletes(t *testing.T) {
 }
 
 func TestPostScanRejectsOverlap(t *testing.T) {
-	t.Setenv("WHERETOKEN_EXTRA_ROOTS", "")
-	started := make(chan struct{})
-	gate := make(chan struct{})
-	mux := NewMuxWith(testhome.New(t.TempDir()), []adapter.Adapter{holdAdapter{started: started, gate: gate}})
-	srv := httptest.NewServer(mux)
-	t.Cleanup(srv.Close)
-
+	srv, finish := startHeldScan(t)
 	client := srv.Client()
-	done := make(chan int, 1)
-	go func() {
-		resp, err := client.Post(srv.URL+"/api/scan", "application/json", nil)
-		if err != nil {
-			done <- -1
-			return
-		}
-		defer resp.Body.Close()
-		io.Copy(io.Discard, resp.Body)
-		done <- resp.StatusCode
-	}()
-
-	select {
-	case <-started:
-	case <-time.After(3 * time.Second):
-		t.Fatal("first scan did not start")
-	}
-
 	second, err := client.Post(srv.URL+"/api/scan", "application/json", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -299,16 +295,7 @@ func TestPostScanRejectsOverlap(t *testing.T) {
 	if second.StatusCode != http.StatusConflict {
 		t.Fatalf("overlap status=%d want 409", second.StatusCode)
 	}
-	close(gate)
-
-	select {
-	case code := <-done:
-		if code != http.StatusOK {
-			t.Fatalf("first scan status=%d", code)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("first scan did not finish")
-	}
+	finish()
 }
 
 type holdAdapter struct {
