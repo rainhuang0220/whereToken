@@ -119,6 +119,16 @@ func (a *App) runLogin(flags Flags, home adapter.Home) int {
 		fmt.Fprintln(a.Stderr, "pair start failed")
 		return ExitFail
 	}
+	// The approval covers only this login. A stored pairing, a manual sync
+	// or an upgrade must never create an automatic sync grant.
+	requestAuto := !flags.NoSync && !a.wantOffline(flags) && !a.alternateUsage(flags)
+	if requestAuto {
+		fmt.Fprintln(a.Stdout, "Approving connects this device and syncs aggregated usage and a sanitized public profile snapshot.")
+		fmt.Fprintln(a.Stdout, "After the first successful sync, supported installations add a per-user task that runs every 30 minutes. It compares private totals as needed and applies verified repairs.")
+		fmt.Fprintln(a.Stdout, "The task excludes prompts, code and file paths and leaves the public profile unchanged. For pairing only, cancel and use wheretoken login --no-sync.")
+	} else if flags.NoSync {
+		fmt.Fprintln(a.Stdout, "Pairing only. This login will skip the initial sync and background registration.")
+	}
 	fmt.Fprintf(a.Stdout, "Open this URL to connect your device:\n\n%s\n\nWaiting for approval...\n", verify)
 	if a.OpenURL != nil {
 		_ = a.OpenURL(verify)
@@ -186,17 +196,29 @@ func (a *App) runLogin(flags Flags, home adapter.Home) int {
 			if binding != "" && prior.Token != "" && prior.Token != tok && prior.HMAC == approved.HMAC && prior.DeviceID == approved.DeviceID && checkPairingService(prior, base) == nil {
 				a.discardApproval(base, prior.Token)
 			}
+			// Never call the scheduler inside ReplaceWith. Its lock ordering
+			// requires that the pairing lock has already been released.
+			if prior.Token != "" {
+				a.removePairingSchedule(home, prior)
+			}
 			fmt.Fprintf(a.Stdout, "✓ Signed in as %s\n✓ Device connected\n", login)
 			if flags.NoSync {
 				fmt.Fprintf(a.Stdout, "\nOpen:\n%s\n", base)
 				return ExitOK
 			}
-			fmt.Fprintln(a.Stdout, "Syncing aggregated usage only — prompts, code and file paths are never uploaded.")
+			fmt.Fprintln(a.Stdout, "Syncing aggregated usage and a sanitized profile snapshot. Prompts, code and file paths stay on this device.")
 			scanned := a.doScan(home, flags.Quiet, flags.Offline, flags.ASCII)
 			_, sources, syncErr := a.syncResult(flags, home, scanned, approved)
 			if syncErr != nil {
 				fmt.Fprintln(a.Stderr, "! Initial sync failed. Run wheretoken sync to retry.")
 				return ExitFail
+			}
+			if requestAuto && binding != "" {
+				if err := a.enableAutoSync(home, approved); err != nil {
+					fmt.Fprintln(a.Stderr, "Private background sync could not start. Check wheretoken sync auto status.")
+				} else {
+					fmt.Fprintln(a.Stdout, "✓ Private background sync enabled. Stop it with wheretoken sync auto off.")
+				}
 			}
 			fmt.Fprintf(a.Stdout, "✓ Scanned local usage\n✓ Synced %d sources\n\nOpen:\n%s\n", sources, base)
 			return ExitOK
@@ -204,6 +226,12 @@ func (a *App) runLogin(flags Flags, home adapter.Home) int {
 	}
 	fmt.Fprintln(a.Stderr, "timed out waiting for approval")
 	return ExitFail
+}
+
+func (a *App) removePairingSchedule(home adapter.Home, old credstore.Pairing) {
+	if err := a.disableAutoSyncFor(home, old); err != nil {
+		fmt.Fprintln(a.Stderr, "Could not remove the previous private sync task. Retry wheretoken sync auto off.")
+	}
 }
 
 func (a *App) runLogout(flags Flags, home adapter.Home) int {
@@ -244,8 +272,13 @@ func (a *App) runLogout(flags Flags, home adapter.Home) int {
 		fmt.Fprintf(a.Stderr, "revoke failed: HTTP %d\n", res.StatusCode)
 		return ExitFail
 	}
-	if err := pairings.Clear(old); err != nil {
-		fmt.Fprintln(a.Stderr, err, "Retry wheretoken logout.")
+	// The server has revoked this credential. Retire its task even if
+	// local credential deletion must be retried. A racing replacement
+	// keeps its own permission through the pairing-specific check.
+	clearErr := pairings.Clear(old)
+	a.removePairingSchedule(home, old)
+	if clearErr != nil {
+		fmt.Fprintln(a.Stderr, clearErr, "Retry wheretoken logout.")
 		return ExitFail
 	}
 	fmt.Fprintln(a.Stdout, "logged out")
