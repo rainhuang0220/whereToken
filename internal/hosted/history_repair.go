@@ -26,7 +26,7 @@ const historyRepairMigration = `CREATE TABLE IF NOT EXISTS usage_history_repairs
  reported_json MEDIUMTEXT NOT NULL,
  applied_at DATETIME NOT NULL,
  reverted_at DATETIME NULL,
- PRIMARY KEY(user_id,device_id,tool,date),
+ PRIMARY KEY(user_id,device_id,tool,date,repair_id),
  KEY repair_batch (user_id,device_id,repair_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`
 
@@ -103,6 +103,9 @@ func protectHistory(ctx context.Context, tx *sql.Tx, userID, deviceID int64, fro
 		d := days[usageDay{tool, date.Format(time.DateOnly)}]
 		if d == nil {
 			continue
+		}
+		if d.repaired {
+			return errReconciliationChanged
 		}
 		d.repaired = true
 		if !d.matchesRepair(deviceID, source, stored, reported) {
