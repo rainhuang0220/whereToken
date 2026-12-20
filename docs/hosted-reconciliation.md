@@ -7,7 +7,7 @@ verified public total, publish a README, or change another device's local rows.
 
 ## Deployment order
 
-1. Back up the Hosted database and verify the restore procedure. Pause writes
+1. [Back up the Hosted database](hosted-backup.md) and verify the restore procedure. Pause writes
    during the rollout. Upgrade the Hosted service **before** clients. Start one
    updated instance first so its startup migration can finish. MySQL DDL may
    commit independently of data transactions.

@@ -37,6 +37,12 @@ jobs:
           if [ "$RUNNER_OS" = Linux ]; then python3 scripts/profile_pages_test.py; fi
           bash scripts/freshness_alert_test.sh
 
+      - name: Hosted backup offline tests (Linux)
+        if: runner.os == 'Linux'
+        env:
+          WT_TEST_BACKUP_MYSQL: "0"
+        run: python3 -B scripts/hosted_backup_test.py -v
+
       - name: Go vet
         run: go vet ./...
 
