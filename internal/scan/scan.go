@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -501,22 +502,24 @@ func runWithProgress(home adapter.Home, adapters []adapter.Adapter, report func(
 		if err := lg.NoteComplete(complete); err != nil {
 			ledgerFailure()
 		}
-		// Archived imports can outlive every source directory. Reconcile once
-		// with all surviving ancestry information before reading retained rows.
-		links := map[string]string{}
-		for _, root := range roots {
-			if root.ID == "grok" {
-				for child, parent := range grok.ResumeLinks(root.Path) {
-					if old, ok := links[child]; ok && old != parent {
-						parent = child
+		// A Cursor-only refresh has not looked for Grok ancestry. Defer new
+		// corrections until Grok is selected, even if it discovers no roots.
+		if slices.ContainsFunc(adapters, func(ad adapter.Adapter) bool { return ad.ID() == "grok" }) {
+			links := map[string]string{}
+			for _, root := range roots {
+				if root.ID == "grok" {
+					for child, parent := range grok.ResumeLinks(root.Path) {
+						if old, ok := links[child]; ok && old != parent {
+							parent = child
+						}
+						links[child] = parent
 					}
-					links[child] = parent
 				}
 			}
-		}
-		if _, _, err := lg.ReconcileGrok(links); err != nil {
-			ledgerFailure()
-			errs = append(errs, "grok: resume reconciliation failed")
+			if _, _, err := lg.ReconcileGrok(links); err != nil {
+				ledgerFailure()
+				errs = append(errs, "grok: resume reconciliation failed")
+			}
 		}
 		if extra, err := lg.Unseen(events); err != nil {
 			ledgerFailure()
