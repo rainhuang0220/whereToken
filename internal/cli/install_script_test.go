@@ -159,7 +159,7 @@ func TestGoreleaserShipsManCompletionsAndLicense(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := string(body)
-	for _, want := range []string{"LICENSE", "README.md", "CHANGELOG.md", "docs/wheretoken.1", "docs/cli-json.schema.json", "completions/*", "nfpms:", "deb", "rpm", `isEnvSet "MACOS_SIGN_P12"`, "MACOS_NOTARY_KEY", "MACOS_NOTARY_KEY_ID", "MACOS_NOTARY_ISSUER_ID"} {
+	for _, want := range []string{"LICENSE", "README.md", "CHANGELOG.md", "docs/wheretoken.1", "docs/cli-json.schema.json", "completions/*", "nfpms:", "deb", "rpm", "disable: true"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("goreleaser missing %q", want)
 		}
@@ -413,11 +413,28 @@ func TestReleaseWorkflowInstallsNodeBeforeGoreleaser(t *testing.T) {
 		"secrets.MACOS_NOTARY_KEY",
 		"secrets.MACOS_NOTARY_KEY_ID",
 		"secrets.MACOS_NOTARY_ISSUER_ID",
-		"publishing unsigned binaries",
+		"workflow_dispatch:",
+		"pull_request:",
+		"--skip=publish",
+		"environment: macos-signing",
+		"environment: windows-signing",
+		"azure/login@",
+		"azure/artifact-signing-action@",
+		"needs: [package, macos, windows]",
 	} {
 		if !strings.Contains(s, want) {
-			t.Errorf("release.yml missing skip-if-missing signing %q", want)
+			t.Errorf("release.yml missing signing gate %q", want)
 		}
+	}
+	for _, bad := range []string{"publishing unsigned", "GITHUB_ENV", "pull_request_target", "--clobber"} {
+		if strings.Contains(s, bad) {
+			t.Errorf("release workflow must not include %q", bad)
+		}
+	}
+	sections := strings.Split(s, "\n  windows:\n")
+	if len(sections) != 2 || strings.Count(s, "id-token: write") != 1 ||
+		!strings.Contains(strings.Split(sections[1], "\n  publish:\n")[0], "id-token: write") {
+		t.Fatal("only the Windows signing job may request OIDC tokens")
 	}
 }
 
@@ -438,7 +455,7 @@ func TestMacOSSigningDocListsSecretNamesOnly(t *testing.T) {
 		"MACOS_NOTARY_KEY_ID",
 		"MACOS_NOTARY_ISSUER_ID",
 		"Never paste",
-		"skips signing",
+		"Developer ID Application", "Public Trust", "MACOS_TEAM_ID",
 	} {
 		if !strings.Contains(s, want) {
 			t.Errorf("macos-signing.md missing %q", want)

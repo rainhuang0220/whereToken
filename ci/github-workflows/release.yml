@@ -3,63 +3,218 @@ name: release
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - ci/github-workflows/release.yml
+      - .goreleaser.yaml
+      - scripts/release/**
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  goreleaser:
+  package:
     runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.package.outputs.sha }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           fetch-depth: 0
-
+          persist-credentials: false
+      - name: Only release reviewed commits from main
+        if: github.event_name == 'push'
+        run: |
+          [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" =~ ^v0\.7\.(0|[1-9][0-9]*)$ ]]
+          test "$(git rev-parse "refs/tags/$GITHUB_REF_NAME^{commit}")" = "$GITHUB_SHA"
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+      - name: Check packaging and publication gates
+        run: |
+          python3 -B -m unittest discover -s scripts/release -v
+          pwsh -NoProfile -File scripts/release/test_windows.ps1
       - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
         with:
           go-version: "1.26.12"
-      - name: Go toolchain
-        run: go version
-
+          cache: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-
-      # Apple signing is skip-if-missing. Create Repository secrets with these
-      # exact names (values in GitHub UI only — never paste them into chat):
-      #   MACOS_SIGN_P12            Developer ID Application .p12, base64
-      #   MACOS_SIGN_PASSWORD       password for that .p12
-      #   MACOS_NOTARY_KEY          App Store Connect API .p8, base64
-      #   MACOS_NOTARY_KEY_ID       key id (also in AuthKey_*.p8 filename)
-      #   MACOS_NOTARY_ISSUER_ID    issuer UUID from App Store Connect
-      # See docs/macos-signing.md. Windows Authenticode is not wired yet.
-      - name: Enable Apple signing when secrets exist
+      - uses: goreleaser/goreleaser-action@e435ccd777264be153ace6237001ef4d979d3a7a # v6.4.0
+        with:
+          version: v2.20.6
+          args: release --clean --skip=publish --timeout 60m ${{ github.event_name != 'push' && '--snapshot' || '' }}
+      - id: package
+        run: |
+          python3 scripts/release/packages.py stage
+          python3 scripts/release/packages.py seal packages >> "$GITHUB_OUTPUT"
+      - name: Preview the archive round trip without signing or publishing
+        if: github.event_name != 'push'
         env:
+          PACKAGES_SHA: ${{ steps.package.outputs.sha }}
+        run: |
+          for platform in darwin windows; do
+            python3 scripts/release/packages.py unpack "$platform"
+            python3 scripts/release/packages.py repack "$platform"
+            mv signed "$platform"
+            mv payload "input-$platform"
+            mv verified "output-$platform"
+            diff -r "input-$platform" "output-$platform"
+          done
+      - id: upload
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-${{ github.run_attempt }}
+          path: packages/
+          if-no-files-found: error
+          retention-days: 1
+
+  macos:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: package
+    runs-on: macos-15
+    environment: macos-signing
+    timeout-minutes: 45
+    outputs:
+      sha: ${{ steps.seal.outputs.sha }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    env:
+      MACOS_TEAM_ID: ${{ vars.MACOS_TEAM_ID }}
+      PACKAGES_SHA: ${{ needs.package.outputs.sha }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.package.outputs.artifact }}
+          merge-multiple: true
+          path: packages/
+      - run: python3 scripts/release/packages.py unpack darwin
+      - name: Developer ID Application and Apple notarization
+        env:
+          SIGN_RUNNER: ${{ runner.environment }}
           MACOS_SIGN_P12: ${{ secrets.MACOS_SIGN_P12 }}
           MACOS_SIGN_PASSWORD: ${{ secrets.MACOS_SIGN_PASSWORD }}
           MACOS_NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY }}
           MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
           MACOS_NOTARY_ISSUER_ID: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
-        run: |
-          if [ -n "$MACOS_SIGN_P12" ] && [ -n "$MACOS_SIGN_PASSWORD" ] && [ -n "$MACOS_NOTARY_KEY" ] && [ -n "$MACOS_NOTARY_KEY_ID" ] && [ -n "$MACOS_NOTARY_ISSUER_ID" ]; then
-            {
-              printf 'MACOS_SIGN_P12<<EOF\n%s\nEOF\n' "$MACOS_SIGN_P12"
-              printf 'MACOS_SIGN_PASSWORD<<EOF\n%s\nEOF\n' "$MACOS_SIGN_PASSWORD"
-              printf 'MACOS_NOTARY_KEY<<EOF\n%s\nEOF\n' "$MACOS_NOTARY_KEY"
-              printf 'MACOS_NOTARY_KEY_ID<<EOF\n%s\nEOF\n' "$MACOS_NOTARY_KEY_ID"
-              printf 'MACOS_NOTARY_ISSUER_ID<<EOF\n%s\nEOF\n' "$MACOS_NOTARY_ISSUER_ID"
-            } >> "$GITHUB_ENV"
-            echo "Apple signing secrets present; goreleaser will sign and notarize macOS binaries."
-          else
-            echo "Apple signing secrets absent or incomplete; publishing unsigned binaries."
-          fi
-
-      - uses: goreleaser/goreleaser-action@e435ccd777264be153ace6237001ef4d979d3a7a # v6.4.0
+        run: python3 scripts/release/macos.py sign
+      - run: python3 scripts/release/packages.py repack darwin
+      - run: python3 scripts/release/macos.py verify
+      - id: seal
+        run: python3 scripts/release/packages.py seal signed >> "$GITHUB_OUTPUT"
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          distribution: goreleaser
-          version: "~> v2"
-          args: release --clean --timeout 60m
+          name: darwin-${{ github.run_attempt }}
+          path: signed/
+          if-no-files-found: error
+          retention-days: 1
+
+  windows:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: package
+    runs-on: windows-2025
+    environment: windows-signing
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      sha: ${{ steps.seal.outputs.sha }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    env:
+      PACKAGES_SHA: ${{ needs.package.outputs.sha }}
+      WINDOWS_SIGNER_SUBJECT: ${{ vars.WINDOWS_SIGNER_SUBJECT }}
+      AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      SIGNING_ENDPOINT: ${{ vars.SIGNING_ENDPOINT }}
+      SIGNING_ACCOUNT: ${{ vars.SIGNING_ACCOUNT }}
+      SIGNING_PROFILE: ${{ vars.SIGNING_PROFILE }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.package.outputs.artifact }}
+          merge-multiple: true
+          path: packages/
+      - run: ./scripts/release/windows.ps1 preflight
+      - run: python scripts/release/packages.py unpack windows
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3
+        with:
+          client-id: ${{ env.AZURE_CLIENT_ID }}
+          tenant-id: ${{ env.AZURE_TENANT_ID }}
+          subscription-id: ${{ env.AZURE_SUBSCRIPTION_ID }}
+      - uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2
+        with:
+          endpoint: ${{ env.SIGNING_ENDPOINT }}
+          signing-account-name: ${{ env.SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ env.SIGNING_PROFILE }}
+          files: |-
+            ${{ github.workspace }}\payload\amd64\wheretoken.exe
+            ${{ github.workspace }}\payload\arm64\wheretoken.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          exclude-environment-credential: true
+          cache-dependencies: false
+      - run: python scripts/release/packages.py repack windows
+      - run: ./scripts/release/windows.ps1 verify
+      - id: seal
+        shell: bash
+        run: python scripts/release/packages.py seal signed >> "$GITHUB_OUTPUT"
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-${{ github.run_attempt }}
+          path: signed/
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [package, macos, windows]
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.package.outputs.artifact }}
+          merge-multiple: true
+          path: packages/
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.macos.outputs.artifact }}
+          merge-multiple: true
+          path: darwin/
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.windows.outputs.artifact }}
+          merge-multiple: true
+          path: windows/
+      - name: Verify artifact hashes and rebuild checksums.txt
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LINUX_SHA: ${{ needs.package.outputs.sha }}
+          DARWIN_SHA: ${{ needs.macos.outputs.sha }}
+          WINDOWS_SHA: ${{ needs.windows.outputs.sha }}
+        run: python3 scripts/release/packages.py collect
+      - name: Create a fresh draft and verify uploaded digests before publishing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/release/publish.py
