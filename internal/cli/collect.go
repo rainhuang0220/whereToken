@@ -193,11 +193,18 @@ func collectionWarnings(h adapter.Home, now time.Time, includeCursor bool) []str
 	}
 	if includeCursor && d.Browser != "off" {
 		reason := map[string]string{"unavailable": "等待扩展首次同步", "forbidden": "访问被拒绝 (403)，请核对账号权限", "unauthorized": "当前浏览器未通过验证 (401)", "redirect": "请求被重定向", "rate_limited": "接口限流，将自动重试", "invalid": "导出格式或大小异常", "mismatch": "历史重叠不足或账号不一致，原账本已保留", "storage": "本地存储不可用", "busy": "账本正在使用，等待重试", "network": "连接失败，等待重试", "empty": "此次导出没有可计量的记录"}[d.Browser]
-		if t, err := time.Parse(time.RFC3339, d.BrowserAttempt); err == nil && d.Browser == "ok" && now.Sub(t) > 2*time.Hour {
-			reason = "上次同步已超过两小时"
+		// The browser is an independent import channel. A failed import
+		// says nothing about the latest account API observation or Hosted.
+		if t, err := time.Parse(time.RFC3339, d.BrowserAttempt); err == nil {
+			if d.Browser == "ok" && now.Sub(t) > 2*time.Hour {
+				reason = "上次导入已超过两小时"
+			}
+			if reason != "" {
+				reason = t.UTC().Format("2006-01-02 15:04 UTC") + " · " + reason
+			}
 		}
 		if reason != "" {
-			warnings = append(warnings, "Cursor 浏览器 · "+reason+" · wheretoken collect status")
+			warnings = append(warnings, "Cursor 浏览器导入 · "+reason+" · wheretoken collect status")
 		}
 	}
 	return warnings

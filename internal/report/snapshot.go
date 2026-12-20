@@ -123,6 +123,8 @@ func Build(events []event.UsageEvent, turns []event.TurnEvent, errs []string, f 
 	fe := metric.Requests(events[:0])
 	srcSeen := map[string]struct{}{}
 	hasHistory := false
+	var cursor cursorAccountHistory
+	var cursorHistoryOutsideWindow bool
 	for _, e := range events {
 		if !matchesScope(e, f) {
 			continue
@@ -131,8 +133,13 @@ func Build(events []event.UsageEvent, turns []event.TurnEvent, errs []string, f 
 			hasHistory = true
 		}
 		if inTime(e.Timestamp, f, now, loc) {
+			if e.Source == "cursor" {
+				cursor.observe(e)
+			}
 			fe = append(fe, e)
 			srcSeen[e.Source] = struct{}{}
+		} else if e.Source == "cursor" && e.Derivation == event.DeriveRetained {
+			cursorHistoryOutsideWindow = true
 		}
 	}
 	var ft []event.TurnEvent
@@ -185,7 +192,7 @@ func Build(events []event.UsageEvent, turns []event.TurnEvent, errs []string, f 
 		snap.Models = []Row{}
 	}
 
-	snap.Notes = notes(errs, f.Discovered)
+	snap.Notes = notes(errs, f.Discovered, cursor.measured)
 	snap.Tools = mergeDiscovered(snap.Tools, f.Discovered, f.Tool, windowed(f))
 	snap.Vendors = rankVendors(snap.Vendors)
 	applyShares(snap.Tools, snap.Total)
@@ -204,7 +211,9 @@ func Build(events []event.UsageEvent, turns []event.TurnEvent, errs []string, f 
 	if len(fe) == 0 && !knownEmptyWindow(f, hasHistory, len(events)) {
 		snap.TokensKnown, snap.Coverage = false, "unavailable"
 	}
-	if incomplete(fe, errs, f) {
+	// Prior retained rows alone do not certify an empty selected period.
+	// Conversely, a measured zero inside it must survive a stale prefix.
+	if incomplete(fe, errs, f) || cursorHistoryOutsideWindow && !cursor.measured {
 		if snap.Total == 0 {
 			snap.TokensKnown, snap.Coverage = false, "unavailable"
 		} else {
@@ -242,14 +251,15 @@ func Build(events []event.UsageEvent, turns []event.TurnEvent, errs []string, f 
 		snap.Notes = appendUniqueNote(snap.Notes, historyNote)
 	}
 	for _, r := range snap.Tools {
-		if r.ID == "cursor" && r.Quality == event.QualityAuthoritative && r.Total != 0 {
-			if historyNote != "" {
-				snap.Notes = appendUniqueNote(snap.Notes, "Cursor · Token 列含历史保留账号用量，请求/回合仍是本机全部会话")
-			} else {
-				snap.Notes = appendUniqueNote(snap.Notes, "Cursor · token 列是近 53 周账号用量，请求/回合仍是本机全部会话")
-			}
-			break
+		if r.ID != "cursor" || r.Total == 0 {
+			continue
 		}
+		if cursor.retained || historyNote != "" {
+			snap.Notes = appendUniqueNote(snap.Notes, cursor.note(loc))
+		} else if r.Quality == event.QualityAuthoritative {
+			snap.Notes = appendUniqueNote(snap.Notes, "Cursor · token 列是近 53 周账号用量，请求/回合仍是本机全部会话")
+		}
+		break
 	}
 	if snap.Total == 0 && snap.Requests > 0 {
 		if snap.TotalM == "不可用" {
@@ -602,7 +612,7 @@ func modelMatch(have, want string) bool {
 	return false
 }
 
-func notes(errs []string, discovered []metric.Slice) []string {
+func notes(errs []string, discovered []metric.Slice, cursorMeasured bool) []string {
 	var out []string
 	seen := map[string]struct{}{}
 	for _, msg := range errs {
@@ -622,6 +632,10 @@ func notes(errs []string, discovered []metric.Slice) []string {
 		out = append(out, msg)
 	}
 	for _, s := range discovered {
+		// A partial account history is not an authentication failure.
+		if s.ID == "cursor" && cursorMeasured {
+			continue
+		}
 		if s.Quality != event.QualityDegraded && s.Quality != event.QualityAbsent {
 			continue
 		}

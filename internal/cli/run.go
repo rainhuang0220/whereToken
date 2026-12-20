@@ -474,18 +474,6 @@ func (a *App) renderReport(flags Flags, home adapter.Home, res scan.Result, cach
 		return ExitFail
 	}
 	if (flags.Tool == "" || flags.Tool == "cursor") && flags.Vendor == "" && flags.Model == "" {
-		if note := cursorHistoryWarning(res.Events, a.Loc); note != "" {
-			snap.Notes = append(snap.Notes, note)
-			if snap.Total == 0 {
-				snap.TokensKnown = false
-				snap.Explanation = nil
-				snap.Coverage = "unavailable"
-				snap.TotalM = "不可用"
-				snap.Notes = slices.DeleteFunc(snap.Notes, func(s string) bool { return strings.Contains(s, "还没有用量") })
-			} else {
-				snap.Coverage = "partial"
-			}
-		}
 		if cursorWarning != "" {
 			snap.Notes = append(snap.Notes, cursorWarning)
 		}
