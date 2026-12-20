@@ -153,7 +153,7 @@ func (a *App) Run() int {
 	case CommandCollect:
 		return a.runCollect(home, flags)
 	case CommandScan:
-		return a.runScanJSON(home, flags.Quiet, flags.Offline)
+		return a.runScanJSON(home, flags)
 	case CommandSources:
 		return a.runSources(home, flags.Quiet, flags.Offline)
 	case CommandDoctor:
@@ -209,6 +209,25 @@ func (f Flags) requiresNetwork() bool {
 		return f.CursorAction == "connect" || f.CursorAction == "backfill" || f.CursorAction == "browser" || f.CursorAction == "collect" || f.CursorAction == "watch"
 	}
 	return false
+}
+
+// An alternate data set can share the OS account's pairing. Decide before
+// looking up credentials, even when the scan itself is allowed online.
+// Explicit sync and reviewed history changes have their own authorization.
+func (a *App) alternateUsage(flags Flags) bool {
+	if flags.Home != "" {
+		return true
+	}
+	// Embedded scans must not silently fall back to the machine's pairing.
+	if a.Creds == nil && (a.Home != nil || a.Scan != nil) {
+		return true
+	}
+	for _, key := range []string{"WHERETOKEN_HOME", "WHERETOKEN_LEDGER", "WHERETOKEN_INDEX", "WHERETOKEN_EXTRA_ROOTS"} {
+		if a.LookupEnv(key) != "" {
+			return true
+		}
+	}
+	return a.LookupEnv("WHERETOKEN_NO_LEDGER") == "1"
 }
 
 func (a *App) resolveHome(override string) adapter.Home {
@@ -505,15 +524,14 @@ func (a *App) renderReport(flags Flags, home adapter.Home, res scan.Result, cach
 	return ExitOK
 }
 
-func (a *App) runScanJSON(home adapter.Home, quiet, offline bool) int {
-	flags := Flags{Quiet: true, Offline: offline}
+func (a *App) runScanJSON(home adapter.Home, flags Flags) int {
 	var pair credstore.Pairing
-	if !a.wantOffline(flags) {
+	if !a.wantOffline(flags) && !a.alternateUsage(flags) {
 		if candidate, err := a.pairings(home).TrySnapshot(); err == nil {
 			pair, _ = a.validateSyncPairing(candidate)
 		}
 	}
-	res := a.doScan(home, quiet, offline, false)
+	res := a.doScan(home, flags.Quiet, flags.Offline, false)
 	if res.Failure != "" {
 		return a.scanFailure(res)
 	}
@@ -607,7 +625,13 @@ func (a *App) runServe(flags Flags, home adapter.Home) int {
 	}
 	var lastErr error
 	offline := a.wantOffline(flags)
-	a.startHostedRefresh(home, offline)
+	if a.alternateUsage(flags) {
+		flags.NoCommunity = true
+	} else if !offline {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		go a.hostedRefreshLoop(ctx, home)
+	}
 	for p := start; p <= end; p++ {
 		addr := fmt.Sprintf("127.0.0.1:%d", p)
 		if a.Serve != nil {

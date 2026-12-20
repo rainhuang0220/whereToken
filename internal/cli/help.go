@@ -146,6 +146,10 @@ PRIVACY
   card writes a static SVG from this machine's ledgers. It does not
   upload the usage ledger, and it never calls Community Rank.
   The default report does not upload a public snapshot.
+  With --home, WHERETOKEN_HOME, WHERETOKEN_LEDGER, WHERETOKEN_INDEX,
+  WHERETOKEN_EXTRA_ROOTS or WHERETOKEN_NO_LEDGER=1, scan, serve, rebuild
+  and reports skip automatic Hosted and Community Rank uploads. Use sync
+  explicitly to upload a custom data set. Use --offline to skip cloud reads.
   On macOS with profile refresh enabled, terminal reports use the local
   per-file scan cache and clearly mark it as non-live. The background
   refresh and wheretoken scan continue to perform complete scans.
