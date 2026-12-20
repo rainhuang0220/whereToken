@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.7.28 — 2026-12-20 (Alpha)
+
+- Review confirmed Cursor history with `wheretoken cursor sync --dry-run`. The private exchange can recover older account days and upload missing measurements without changing the public profile. Review the proposed rows before using `--apply PLAN_ID`. [Upgrade Hosted first](docs/hosted-reconciliation.md).
+- Preserve local request counts and prevent overlapping device and account tokens, including during a provider outage. Report blocked Cursor observations separately from successful windows.
+- Detect inherited copies in complete legacy Grok imports where the original resume files have expired. Require a unique sequence of requests, exact payloads and matching creation times. Ambiguous copies stay intact. Corrections are versioned and reversible.
+- Add encrypted self-hosted backups and a separate operator workflow for evidence-backed, reversible historical repairs. Automatic publication stays off for isolated data sources.
+- Exercise upgrades on native Windows ARM64 in addition to Windows x64.
+
 ## 0.7.27 — 2026-12-20 (Alpha)
 
 - Correct proven overlaps between cumulative and standalone Codex counters. Review and undo eligible local revisions with `wheretoken corrections`. Ambiguous history stays intact.

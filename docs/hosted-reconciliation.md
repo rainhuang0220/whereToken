@@ -219,3 +219,36 @@ usage data. Deleting usage or the account also removes the corresponding
 audit and guards. To roll back the service itself, keep writes paused until
 the restored version can enforce the same guards or an operator has reconciled
 the backup with all later accepted usage.
+
+## Private Cursor history exchange
+
+For an existing Hosted account on the original paired device, use the
+following steps after upgrading the server and CLI together. The exchange
+uses previously confirmed measurements, even if the provider is unavailable.
+It does not open other adapters or upload the public profile.
+
+1. Use `wheretoken cursor status` to check your existing setup. To get new
+   coverage, run `wheretoken cursor collect` in a foreground terminal after
+   connecting the account. An incomplete window does not erase earlier days.
+2. Run `wheretoken cursor sync --dry-run`. This compares private model-day
+   aggregates under the local reporting timezone. Review the account history,
+   dates, components, models and the two directions separately. A missing
+   measurement is never proof of zero. Keep a backup on both sides.
+3. Run `wheretoken cursor sync --apply PLAN_ID` with the reviewed ID. The
+   current account and local rows must still match the saved plan. Hosted
+   rechecks the original writer, rejects ambiguous histories, and commits
+   the changes and audit together. Older disjoint days are restored locally
+   after the Hosted receipt. They retain the reporting date at local noon
+   and do not count as fresh API coverage, requests or turns.
+4. Repeat the preview. If the response was lost or the local restore failed,
+   inspect a fresh preview before proceeding. A confirmed Hosted transaction
+   can leave only the older local prefix to restore. A matching history
+   proves convergence of measured data, not continuous provider coverage.
+
+An explicitly confirmed subject and a matching, single Hosted account source
+with overlapping dates are required. The exchange stops on account changes,
+unresolved local token rows, interior gaps, decreases or ambiguous rekeys.
+A rename requires an exact multiset of all four token
+components. Device request and turn rows stay in place. Use the original
+paired device. Never start a new usage source to bypass these checks.
+A Hosted undo covers only unchanged Hosted rows, not a local prefix restore.

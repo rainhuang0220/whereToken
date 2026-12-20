@@ -18,6 +18,8 @@ USAGE
   wheretoken [flags] cursor [status|connect|disconnect]
   wheretoken cursor browser             register optional browser export sync
   wheretoken cursor collect             collect linked usage in this terminal
+  wheretoken cursor sync --dry-run      compare confirmed account history privately
+  wheretoken cursor sync --apply ID     apply the exact reviewed Cursor history
   wheretoken cursor watch               retry and collect hourly in the foreground
   wheretoken cursor check < usage.csv    preview matching account rows offline
   wheretoken cursor import < usage.csv   retain matched dashboard usage offline

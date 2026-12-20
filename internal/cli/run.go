@@ -206,7 +206,7 @@ func (f Flags) requiresNetwork() bool {
 	case CommandCommunity:
 		return f.CommunityAction == "off"
 	case CommandCursor:
-		return f.CursorAction == "connect" || f.CursorAction == "backfill" || f.CursorAction == "browser" || f.CursorAction == "collect" || f.CursorAction == "watch"
+		return f.CursorAction == "sync" || f.CursorAction == "connect" || f.CursorAction == "backfill" || f.CursorAction == "browser" || f.CursorAction == "collect" || f.CursorAction == "watch"
 	}
 	return false
 }

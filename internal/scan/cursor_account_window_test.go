@@ -725,3 +725,76 @@ func TestScheduledCursorAccountRequiresDurableIdentity(t *testing.T) {
 		t.Fatalf("unbound account accessed API: hits=%d collection=%+v", hits, checks)
 	}
 }
+
+func TestCursorCollectionReportsRejectedAndCommittedWindowsSeparately(t *testing.T) {
+	t.Setenv("WHERETOKEN_EXTRA_ROOTS", "")
+	dir := t.TempDir()
+	home := testhome.New(dir)
+	writeChainCursorDB(t, dir, false)
+	bindCursorSubject(t, home, "test-user")
+	if err := cursor.WriteConsent(cursor.ConsentPath(home)); err != nil {
+		t.Fatal(err)
+	}
+	now := func() time.Time { return time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC) }
+	const day = "2026-12-07"
+	old := event.UsageEvent{Source: "cursor", Timestamp: now().AddDate(0, 0, -13), Miss: 80, CacheRead: 20, Derivation: event.DeriveProviderAPI, SkipRequest: true}
+	lg := openHistoryLedger(t, home)
+	err := lg.NoteAuditedWindow("cursor", ledger.WindowAudit{From: day, To: day, Validation: "open", Declared: 1, RawRows: 1, Deduped: 1, Days: 1, Miss: 80, CacheRead: 20}, old.Timestamp, []event.UsageEvent{old})
+	lg.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.Contains(r.URL.Path, "GetFilteredUsageEvents") {
+			http.NotFound(w, r)
+			return
+		}
+		var q struct {
+			Start int64 `json:"startDate"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&q); err != nil {
+			t.Error(err)
+			return
+		}
+		stamp := q.Start + time.Hour.Milliseconds()
+		fmt.Fprintf(w, `{"totalUsageEventsCount":1,"usageEventsDisplay":[{"timestamp":"%d","model":"gpt-5","conversationId":"private","tokenUsage":{"inputTokens":7,"outputTokens":1,"cacheReadTokens":1,"cacheWriteTokens":1}}]}`, stamp)
+	}))
+	defer srv.Close()
+	ad := cursor.Adapter{
+		Scheduled: true, AccountOnly: true, Now: now, HTTP: srv.Client(), APIBase: srv.URL,
+		Covered: []cursor.CoverageWindow{{From: "2024-01-01", To: "2026-12-06"}},
+		Unseal:  func(string) (string, error) { return windowJWT, nil },
+	}
+	for i := 0; i < 2; i++ {
+		res := RunWithCollection(home, []adapter.Adapter{ad}, nil, now)
+		checks, _ := res.Collection.At(now())
+		if len(checks) != 1 || checks[0].Category != "RECONCILIATION" || len(res.CursorWindows) != 2 || tokenSum(res.Events, "cursor") != 110 {
+			t.Fatalf("pass %d: checks=%+v windows=%+v total=%d err=%v", i, checks, res.CursorWindows, tokenSum(res.Events, "cursor"), res.Errors)
+		}
+		for _, w := range res.CursorWindows {
+			switch w.From {
+			case day:
+				r := w.Regression
+				if w.To != day || w.Category != "RECONCILIATION" || r == nil || r.FirstUTC.Format(time.DateOnly) != day || r.ProtectedTokens != 100 || r.ObservedTokens != 10 || w.RetainedTokens != 100 {
+					t.Fatalf("rejected %+v regression=%+v", w, r)
+				}
+			case "2026-12-08":
+				if w.To != "2026-12-20" || w.Category != "" || w.Regression != nil {
+					t.Fatalf("accepted %+v", w)
+				}
+			default:
+				t.Fatal(w)
+			}
+		}
+		data, err := json.Marshal(Result{Collection: res.Collection, CursorWindows: res.CursorWindows})
+		if err != nil || strings.Contains(string(data), "CursorWindows") || strings.Contains(string(data), "ProtectedTokens") {
+			t.Fatalf("diagnostics published: %s %v", data, err)
+		}
+		lg := openHistoryLedger(t, home)
+		chain, ok, err := lg.ChainedRetainedEvents("cursor")
+		lg.Close()
+		if err != nil || !ok || tokenSum(chain, "cursor") != 110 {
+			t.Fatalf("retained total=%d ok=%t err=%v", tokenSum(chain, "cursor"), ok, err)
+		}
+	}
+}
