@@ -87,7 +87,38 @@ type rowKey struct {
 	model string
 }
 
-func Build(in BuildInput) (Batch, error) {
+// TurnsOnly identifies a source-day with no usage row to carry its turns.
+// It must never contribute a request, a token measurement or a model.
+const TurnsOnly = "turns_only"
+
+func (r DailyModel) TurnsOnly() bool {
+	return r.SourceScope == ScopeDeviceLocal && r.Derivation == TurnsOnly && r.Quality == string(event.QualityAbsent) && r.Model == "" && r.Vendor == "" && r.UserTurns > 0 &&
+		r.Requests == 0 && r.Miss == 0 && r.CacheRead == 0 && r.CacheCreate == 0 && r.Output == 0
+}
+
+// Undated is local diagnostic information only. It is kept outside the
+// wire envelope because an unknown date cannot be assigned to a day.
+type Undated struct {
+	Tool     string `json:"tool"`
+	Requests int64  `json:"requests,omitempty"`
+	Turns    int64  `json:"turns,omitempty"`
+	Tokens   int64  `json:"tokens,omitempty"`
+}
+
+func BuildWithCoverage(in BuildInput) (Batch, []Undated, error) {
+	gaps := map[string]Undated{}
+	b, err := build(in, gaps)
+	var local []Undated
+	for _, gap := range gaps {
+		if gap.Requests|gap.Tokens|gap.Turns != 0 {
+			local = append(local, gap)
+		}
+	}
+	sort.Slice(local, func(i, j int) bool { return local[i].Tool < local[j].Tool })
+	return b, local, err
+}
+func Build(in BuildInput) (Batch, error) { return build(in, nil) }
+func build(in BuildInput, gaps map[string]Undated) (Batch, error) {
 	if in.DeviceID == "" {
 		return Batch{}, fmt.Errorf("device_id required")
 	}
@@ -110,13 +141,32 @@ func Build(in BuildInput) (Batch, error) {
 		DailyModelUsage:     []DailyModel{},
 	}
 
+	// A build uses one user key, device and set of account identities.
+	// Keep the cache here so a later pairing cannot inherit a source hash.
+	type identity struct {
+		tool  string
+		scope SourceScope
+	}
+	hashes := make(map[identity]string)
+	sourceHash := func(tool string, scope SourceScope) (string, error) {
+		key := identity{tool, scope}
+		if hash, ok := hashes[key]; ok {
+			return hash, nil
+		}
+		hash, err := hashFor(in, tool, scope)
+		if err == nil {
+			hashes[key] = hash
+		}
+		return hash, err
+	}
+
 	merged := metric.CanonicalEvents(in.Events)
 	rows := map[rowKey]*DailyModel{}
-	turnCount := map[string]int64{}
+	turnCount := map[rowKey]int64{}
 
 	for _, e := range merged {
 		scope := ScopeOf(e)
-		hash, err := hashFor(in, e.Source, scope)
+		hash, err := sourceHash(e.Source, scope)
 		if err != nil {
 			if scope == ScopeAccountGlobal {
 				continue
@@ -124,6 +174,20 @@ func Build(in BuildInput) (Batch, error) {
 			return Batch{}, err
 		}
 		if e.Timestamp.IsZero() {
+			if gaps != nil {
+				g := gaps[e.Source]
+				g.Tool = e.Source
+				if !e.SkipRequest {
+					g.Requests++
+				}
+				for _, n := range [...]int64{e.Miss, e.CacheRead, e.CacheCreate, e.Output} {
+					if n < 0 || n > math.MaxInt64-g.Tokens {
+						return Batch{}, fmt.Errorf("invalid undated token count")
+					}
+					g.Tokens += n
+				}
+				gaps[e.Source] = g
+			}
 			continue
 		}
 		date := e.Timestamp.In(loc).Format("2006-01-02")
@@ -160,25 +224,40 @@ func Build(in BuildInput) (Batch, error) {
 	}
 
 	for _, turn := range in.Turns {
-		if turn.Timestamp.IsZero() || turn.Source == "" {
+		if turn.Source == "" {
+			continue
+		}
+		if turn.Timestamp.IsZero() {
+			if gaps != nil {
+				g := gaps[turn.Source]
+				g.Tool = turn.Source
+				g.Turns++
+				gaps[turn.Source] = g
+			}
 			continue
 		}
 		date := turn.Timestamp.In(loc).Format("2006-01-02")
-		hash, err := hashFor(in, turn.Source, ScopeDeviceLocal)
+		hash, err := sourceHash(turn.Source, ScopeDeviceLocal)
 		if err != nil {
 			return Batch{}, err
 		}
-		tk := string(ScopeDeviceLocal) + "\x00" + turn.Source + "\x00" + hash + "\x00" + date
+		tk := rowKey{scope: ScopeDeviceLocal, tool: turn.Source, hash: hash, date: date}
 		turnCount[tk]++
 	}
+	carried := map[rowKey]bool{}
 	for k, row := range rows {
 		if k.scope != ScopeDeviceLocal {
 			continue
 		}
-		tk := string(k.scope) + "\x00" + k.tool + "\x00" + k.hash + "\x00" + k.date
-		row.UserTurns = turnCount[tk]
+		k.vend, k.model = "", ""
+		row.UserTurns = turnCount[k]
+		carried[k] = true
 	}
-
+	for k, n := range turnCount {
+		if !carried[k] {
+			rows[k] = &DailyModel{Tool: k.tool, Date: k.date, SourceKeyHash: k.hash, SourceScope: k.scope, UserTurns: n, Quality: string(event.QualityAbsent), Derivation: TurnsOnly, Revision: in.Revision}
+		}
+	}
 	for _, row := range rows {
 		out.DailyModelUsage = append(out.DailyModelUsage, *row)
 	}
@@ -206,7 +285,7 @@ func Build(in BuildInput) (Batch, error) {
 			scopes = []SourceScope{ScopeDeviceLocal}
 		}
 		for _, scope := range scopes {
-			hash, err := hashFor(in, src.Tool, scope)
+			hash, err := sourceHash(src.Tool, scope)
 			if err != nil {
 				if scope == ScopeAccountGlobal {
 					continue
@@ -283,7 +362,11 @@ func (b Batch) Validate() error {
 		}
 	}
 	seen := map[rowKey]bool{}
+	turnDays := map[rowKey]bool{}
 	for _, r := range b.DailyModelUsage {
+		if r.Derivation == TurnsOnly && !r.TurnsOnly() {
+			return fmt.Errorf("invalid standalone turn count")
+		}
 		if _, err := ParseScope(string(r.SourceScope)); err != nil {
 			return err
 		}
@@ -304,6 +387,11 @@ func (b Batch) Validate() error {
 			return fmt.Errorf("duplicate sync key")
 		}
 		seen[key] = true
+		key.vend, key.model = "", ""
+		if only, ok := turnDays[key]; ok && only != r.TurnsOnly() {
+			return fmt.Errorf("ambiguous standalone turn count")
+		}
+		turnDays[key] = r.TurnsOnly()
 	}
 	for _, s := range b.Sources {
 		if _, err := ParseScope(string(s.SourceScope)); err != nil {

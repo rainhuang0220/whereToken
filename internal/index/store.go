@@ -440,7 +440,9 @@ func (s *Store) ExportCached(skip func(string) bool) ([]event.UsageEvent, []even
 	seen := rolloutCheckpoints{}
 	for rows.Next() {
 		var path string
-		var eb, tb []byte
+		// A single provider checkpoint can be tens of MiB. Decode before
+		// Next releases the driver buffer, avoiding a second full blob copy.
+		var eb, tb sql.RawBytes
 		if err := rows.Scan(&path, &eb, &tb); err != nil {
 			return nil, nil, gaps, err
 		}

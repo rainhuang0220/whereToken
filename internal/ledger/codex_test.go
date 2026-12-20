@@ -79,3 +79,35 @@ func TestFreshCodexInclusiveDoesNotGrantCorrection(t *testing.T) {
 		t.Fatal("unexpected permit", err)
 	}
 }
+
+func TestConfirmArchivedCodexRequiresMigratedExactDurableFact(t *testing.T) {
+	l := openTest(t)
+	row := ev("codex", "a", "r", 42)
+	if err := l.CommitUsage([]event.UsageEvent{row}); err != nil {
+		t.Fatal(err)
+	}
+	confirmed := func(r event.UsageEvent) bool { return l.ConfirmArchivedCodex([]event.UsageEvent{r}) }
+	if confirmed(row) {
+		t.Fatal("unmigrated index accepted")
+	}
+	if err := l.MigrateCodexIndex([]event.UsageEvent{row}); err != nil {
+		t.Fatal(err)
+	}
+	if !confirmed(row) {
+		t.Fatal("exact old row rejected")
+	}
+	for _, change := range []func(*event.UsageEvent){
+		func(e *event.UsageEvent) { e.Miss--; e.Output++ },
+		func(e *event.UsageEvent) { e.Model = "other" },
+		func(e *event.UsageEvent) { e.Timestamp = e.Timestamp.Add(time.Second) },
+		func(e *event.UsageEvent) { e.SessionID = "other" },
+		func(e *event.UsageEvent) { e.SkipRequest = true },
+		func(e *event.UsageEvent) { e.RequestID = "" },
+	} {
+		other := row
+		change(&other)
+		if confirmed(other) {
+			t.Fatal("unverified old row accepted")
+		}
+	}
+}

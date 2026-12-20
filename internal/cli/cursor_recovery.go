@@ -12,7 +12,6 @@ import (
 
 	"github.com/rainhuang0220/whereToken/internal/adapter"
 	"github.com/rainhuang0220/whereToken/internal/adapter/cursor"
-	"github.com/rainhuang0220/whereToken/internal/event"
 	"github.com/rainhuang0220/whereToken/internal/ledger"
 	"github.com/rainhuang0220/whereToken/internal/proclock"
 	"github.com/rainhuang0220/whereToken/internal/scan"
@@ -215,17 +214,4 @@ func watchCursor(ctx context.Context, allowed func() bool, collect func() error,
 		}
 	}
 	return ExitOK
-}
-
-func cursorHistoryWarning(events []event.UsageEvent, loc *time.Location) string {
-	var last time.Time
-	for _, e := range events {
-		if e.Source == "cursor" && e.Derivation == event.DeriveRetained && e.Timestamp.After(last) {
-			last = e.Timestamp
-		}
-	}
-	if last.IsZero() {
-		return ""
-	}
-	return "Cursor · 最近一笔保留记录 " + last.In(loc).Format("2006-01-02 15:04 MST") + "，缺失日期的用量未知。"
 }

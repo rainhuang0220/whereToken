@@ -1,9 +1,120 @@
 # Reviewing Hosted usage history
 
-Use this procedure when `wheretoken sync` reports that history needs review, or
-after a model attribution or Cursor scope upgrade. It changes private Hosted
-daily aggregates only. It does not edit the local ledger, authorize a lower
-verified public total, publish a README, or change another device's local rows.
+## Automatic private checks
+
+**A match covers the records available on this device.** If a provider
+stops returning rows, both sides can agree while days are still missing.
+A difference can also appear while a device is asleep or disconnected.
+The text report reads the last private result from disk. Checking that
+result makes no network request. Neither `scan` nor `serve` uploads the
+ledger or updates a public page.
+
+### Consent and controls
+
+A default `wheretoken login` explains the uploads before device approval.
+The initial sync sends daily aggregates to the paired service, then tries
+to update the sanitized public profile snapshot. On a supported service
+with a bound ledger, a successful initial sync also authorizes a private
+task for this OS user. A scheduler failure leaves the successful pairing
+in place and prints a warning. Use `wheretoken login --no-sync` for pairing
+alone. It skips both the initial upload and the background grant.
+
+Installing or upgrading never enrolls an existing pairing automatically.
+If the older ledger has no binding, follow [Reconnect a ledger safely](#reconnect-a-ledger-safely)
+before enabling the task. The grant is scoped to the current credential,
+service, ledger and reporting calendar. A different pairing cannot reuse
+it. Logout retires its task, and CLI uninstall removes the task before the
+binary. Stopping the private task leaves local collection and independently
+enabled public refresh alone.
+
+| Command | Effect |
+| --- | --- |
+| `wheretoken sync auto on` | Authorize this paired device once and register its task. |
+| `wheretoken sync auto status --json` | Read the last local result, including the last verification time when available. Works offline. |
+| `wheretoken sync auto check --json` | Make a read-only comparison with Hosted now. It does not enroll the device, change measured totals or submit a repair. |
+| `wheretoken sync auto off` | Revoke the local grant and unregister the task. Works offline. |
+| `wheretoken sync` | Explicitly scan and send a full private batch, then try to update the sanitized public profile. This command alone creates no background grant. |
+
+Omit `--json` for plain text. A local `--offline` invocation leaves
+separately scheduled tasks unchanged. Use `sync auto off` to stop future
+private checks.
+
+### How the task checks usage
+
+macOS uses a user LaunchAgent, Linux a systemd user timer, and Windows
+a limited task for the signed-in user. The nominal interval is 30 minutes
+while the user scheduler is available. A busy scan or another private check
+can defer a wake. If the files are unchanged after verification, the client
+can skip contacting Hosted for up to an hour. On a later wake, unchanged
+local file metadata and an unchanged remote inventory let it reuse a
+verified comparison. This shortcut cannot authorize writes. The client
+recomputes the full comparison when either side changes or the full read is
+at least a day old. It retries unresolved results with increasing delays
+of up to six hours while local files stay unchanged. A pending, stale or
+failed result cannot establish agreement.
+
+1. Read normalized records from the local scan index and durable ledger.
+   The task never starts a provider scan or opens a browser session. It uses
+   only whereToken's pairing for Hosted. Keep collecting data on the device
+   as usual. Optional `collect on` reads local logs independently. Sealed
+   Cursor collection still requires the foreground.
+2. Ask `POST /api/v1/sync/inventory` for source versions and daily digests.
+   The authenticated request identifies the bound device, reporting timezone
+   and, when confirmed, a scoped hash of the Cursor account. This comparison
+   sends no model rows. It covers all recorded tools, keeping device activity
+   separate from shared account usage. Cursor requests and turns belong to
+   the device even when its tokens come from the account.
+3. Send changed daily model aggregates through `POST /api/v1/sync/advance`
+   with the expected source version. A repair may require the full private
+   aggregates for that source and de-identified correction evidence. Dates,
+   model and vendor names, the four token components, requests and turns
+   are private usage data. No prompts, paths, raw databases, provider
+   credentials or transcripts are sent. Automatic checks never PUT a
+   [public snapshot](architecture/public-profile-control-plane.md).
+4. Apply only verified changes. Examples include a lossless model rename,
+   a proven Codex correction or measured Cursor history for a confirmed
+   account. A disjoint older Cursor prefix may be restored locally only
+   after Hosted confirms the transaction. Missing rows alone cannot justify
+   a decrease. A changed source version, ambiguous identity or conflicting
+   evidence stops the affected write. The client compares again after a
+   successful write.
+
+A `verified` result means the compared records matched under the accounting
+rules at check time. For example, an audited repair can preserve previously
+confirmed historical turns that a rescan cannot reconstruct. Hosted accepts
+only the exact approved alternative for that day. The status field
+`preserved_history_days` counts source-days matched this way.
+
+A dated turn can exist without a matching usage event. In that case the
+device sends a turn count with no model or token measurement. A later model
+row can carry the same turns without double counting. Records without a
+timestamp stay local and appear under `undated_local_only` in status. The
+CLI all-time report includes these records, so request counts can differ
+from the daily dashboard even when the dated aggregates agree.
+
+`attention` preserves unresolved differences for review. `binding` calls
+for checking the original pairing, ledger and timezone. `empty` means no
+source could establish a match. A successful registration alone does not
+verify any data.
+
+### Deleting cloud history
+
+Deleting synced usage removes the private accounting history, audit and
+guards while preserving device links. Hosted pauses automatic writes for
+every linked device. Its local history remains intact. To resume a device
+intentionally, complete a manual `wheretoken sync` on it or approve a new
+default login. Either path can repopulate Hosted from local history and
+attempt to update the public snapshot. Turning scheduling back on alone
+does not clear the server pause. Deleting the account also removes the links.
+
+## Manual review
+
+Use the following procedure when `wheretoken sync` requests review or a
+source remains unresolved after automatic checks. A standard `sync reconcile`
+plan changes only private Hosted daily aggregates. It cannot authorize a
+lower verified public total, publish a README or change another device's
+local records. The separate Cursor exchange below can restore older local
+days.
 
 ## Deployment order
 
@@ -14,7 +125,7 @@ verified public total, publish a README, or change another device's local rows.
    commit independently of data transactions.
 2. Verify that `usage_daily_model.writer_device_id`, `usage_reconciliations`,
    `usage_retired_keys`, `usage_source_devices`, `usage_codex_proofs` and
-   `usage_history_repairs` exist.
+   `usage_history_repairs` exist, along with `devices.sync_paused`.
    Startup can repeat the migration. It preserves
    existing amounts and leaves unknown writers unset. A legacy local row with
    an absent or zero writer still needs its original device ID and the expected
@@ -66,9 +177,6 @@ writer cannot silently start a second copy of existing local history.
 If an approval response is lost after credential issuance, sign in again
 and revoke any unused device in the dashboard. The same challenge cannot
 issue a second credential.
-
-Deleting usage removes the accounting history and guards but retains
-pairing links. Deleting the account also removes those links.
 
 ## Preview, apply and undo
 
@@ -222,8 +330,8 @@ the backup with all later accepted usage.
 
 ## Private Cursor history exchange
 
-For an existing Hosted account on the original paired device, use the
-following steps after upgrading the server and CLI together. The exchange
+For a manual review on the original paired device, use the following
+steps after upgrading the server and CLI together. The exchange
 uses previously confirmed measurements, even if the provider is unavailable.
 It does not open other adapters or upload the public profile.
 

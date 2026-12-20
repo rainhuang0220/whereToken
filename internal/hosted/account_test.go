@@ -153,6 +153,7 @@ func putUsage(t *testing.T, h http.Handler, tok, devID, hmacB64 string, miss int
 	}
 	raw, _ := json.Marshal(batch)
 	req := httptest.NewRequest(http.MethodPut, "/api/v1/sync/batch", bytes.NewReader(raw))
+	req.Header.Set("X-WhereToken-Sync", "manual")
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+tok)
 	rec := httptest.NewRecorder()

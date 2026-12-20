@@ -26,13 +26,17 @@ USAGE
   wheretoken cursor backfill --from DATE --to DATE   measured attribution, inclusive UTC dates
   wheretoken [flags] pricing     built-in model price card with official sources
   wheretoken pricing --usage     your usage priced by the card (--today/--since/--from/--to/--offline)
-  wheretoken [flags] login [--no-sync]  pair this device, then sync aggregated usage
+  wheretoken [flags] login [--no-sync]  pair and authorize initial and private background sync
+  wheretoken login --no-sync           pair without initial or background sync
   wheretoken login --resume-source ID   reconnect a reviewed, revoked ledger source
   wheretoken login --new-source         confirm a separate ledger on the account
-  wheretoken [flags] logout      revoke the device token
+  wheretoken [flags] logout      revoke the device token and stop private background sync
   wheretoken corrections          list local Codex overlap corrections
   wheretoken corrections undo ID  restore one previous local amount
   wheretoken [flags] sync        upload daily usage and the sanitized public profile
+  wheretoken sync auto on|off   enable or stop private checks and verified repairs every 30 min
+  wheretoken sync auto status [--json]  show the last local result without networking
+  wheretoken sync auto check [--json]   compare private aggregates without changing them
   wheretoken sync reconcile --dry-run    compare sanitized daily usage with hosted history
   wheretoken sync reconcile --apply ID   apply exactly the reviewed changes
   wheretoken sync reconcile --undo ID    revert only if the reviewed rows are unchanged

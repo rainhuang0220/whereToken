@@ -49,16 +49,21 @@ func (s *Store) usageDevice(ctx context.Context, dev Device) (Device, error) {
 // registration may have won since the HTTP bearer check.
 func checkUsageWriter(ctx context.Context, tx *sql.Tx, userID int64, dev Device) error {
 	var source int64
-	err := tx.QueryRowContext(ctx, `SELECT COALESCE(b.source_device_id,d.id) FROM devices d
+	var paused bool
+	err := tx.QueryRowContext(ctx, `SELECT COALESCE(b.source_device_id,d.id),d.sync_paused FROM devices d
  LEFT JOIN usage_source_devices b ON d.id=b.device_id AND b.user_id=d.user_id
- WHERE d.user_id=? AND d.id=? AND d.revoked_at IS NULL FOR UPDATE`, userID, dev.writer()).Scan(&source)
+ WHERE d.user_id=? AND d.id=? AND d.revoked_at IS NULL FOR UPDATE`, userID, dev.writer()).Scan(&source, &paused)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && source != dev.ID {
 		return ErrUnauthorized
+	}
+	if err == nil && paused {
+		return errSyncPaused
 	}
 	return err
 }
 
 var (
+	errSyncPaused     = errors.New("usage sync paused after deletion")
 	errSourceChoice   = errors.New("existing usage needs source confirmation")
 	errSourceConflict = errors.New("incompatible usage source")
 )

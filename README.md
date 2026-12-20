@@ -105,7 +105,7 @@ whereToken reports token counts. When a public list price exists, it also shows 
 
 ### Public Profile
 
-Publish a sanitized snapshot of local usage: GitHub-light/dark preview SVGs plus a static interactive page. The page is live in the browser. The numbers are a locally generated public snapshot, not a live cloud sync. `wheretoken` with no command is only the local report and does not upload that snapshot. The install scripts do not enable upload either. `wheretoken profile refresh` is one explicit PUT. `wheretoken profile refresh on` enables it and, on macOS, installs a user launchd agent; `off` disables the switch and uninstalls that agent. Linux and Windows do not install a background agent. Use `wheretoken profile refresh watch` for the foreground loop.
+Publish a sanitized snapshot of local usage: GitHub-light/dark preview SVGs plus a static interactive page. The page is live in the browser. The numbers are a locally generated public snapshot, not a live cloud sync. `wheretoken` with no command is only the local report and does not upload that snapshot. The install scripts do not enable upload either. `wheretoken profile refresh` is one explicit PUT. `wheretoken profile refresh on` enables it and, on macOS, installs a user launchd agent; `off` disables the switch and uninstalls that agent. On Linux and Windows, run `wheretoken profile refresh watch` in the foreground.
 
 Use `wheretoken profile refresh status --json` to check collection and publication. `wheretoken profile refresh doctor` lists unverified UTC dates and recovery steps. See [Profile refresh reliability](docs/profile-refresh-reliability.md).
 
@@ -197,6 +197,16 @@ To check a daily total, run `wheretoken --offline --today --explain`. See the fo
 
 Use `wheretoken corrections` to review [local Codex overlap corrections](docs/token-accounting.md#mixed-codex-counters-parser-version-4). If sync asks for a review, `wheretoken sync reconcile --dry-run` compares sanitized daily rows with the paired service. No remote changes are made during preview. See [Hosted migration and rollback](docs/hosted-reconciliation.md) before confirming.
 
+## Optional private sync
+
+The local report, `wheretoken scan` and `wheretoken serve` leave Hosted usage and the public profile unchanged. Installing or upgrading the CLI grants no new permissions. Provider collection and Community Rank have separate controls.
+
+Approving a new `wheretoken login` starts an initial sync. It sends private daily aggregates and attempts to update the sanitized public profile snapshot. **For pairing only**, use `wheretoken login --no-sync`. A manual `wheretoken sync` also attempts both uploads.
+
+After a successful initial sync, supported installations schedule a private check every 30 minutes for the current user. It compares already recorded usage, sends changed aggregates and applies only verified repairs. It never refreshes the public profile or signs into providers. A match cannot prove that a provider reported every day. Prompts, code, paths and raw logs stay on the device.
+
+Existing pairings can opt in once with `wheretoken sync auto on`. Use `wheretoken sync auto status` for the last local result or `wheretoken sync auto off` to stop the task. Deleting cloud usage pauses automatic writes for every linked device. [Private checks, recovery and resuming sync](docs/hosted-reconciliation.md#automatic-private-checks)
+
 ## Dashboard
 
 Start the local dashboard with:
@@ -217,7 +227,7 @@ The dashboard runs locally on your machine. It provides a visual overview of tok
 
 **<https://rainhuang0220.github.io/whereToken/>** — landing page and a hands-on [dashboard demo](https://rainhuang0220.github.io/whereToken/demo/) running on a synthetic sample ledger (no install, no backend).
 
-The public site is a static GitHub Pages deployment: it reads nothing from your machine. The dashboard demo and `/profile-demo/` use fabricated data; `/profile/` may contain the maintainer's explicitly published, sanitized local snapshot. The **local dashboard** (`wheretoken serve`) is different: it binds `127.0.0.1`, reads your real local ledgers, and never leaves your machine. Nothing scans a GitHub runner's HOME or uploads a ledger automatically. Deployment details: [`docs/deployment.md`](docs/deployment.md).
+The public site is a static GitHub Pages deployment: it reads nothing from your machine. The dashboard demo and `/profile-demo/` use fabricated data; `/profile/` may contain the maintainer's explicitly published, sanitized local snapshot. The **local dashboard** (`wheretoken serve`) binds `127.0.0.1` and reads your real local ledgers. A separately authorized private sync task may run while the dashboard is open. GitHub Actions does not scan your local ledger. Deployment details: [`docs/deployment.md`](docs/deployment.md).
 
 ## Supported coding agents
 

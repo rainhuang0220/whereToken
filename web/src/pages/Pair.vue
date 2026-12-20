@@ -79,7 +79,9 @@ async function decide(accept: boolean) {
         <p class="cold-kicker">{{ pairTitle }}</p>
         <p class="cold-copy">{{ meta?.label || 'whereToken CLI' }}</p>
         <p class="note">{{ [meta?.os, meta?.arch, meta?.client_version].filter(Boolean).join(' · ') || code }}</p>
-        <p class="cold-copy">这台设备将同步聚合用量。prompts、代码和路径不会上传。</p>
+        <p class="cold-copy">默认登录时，点击“连接设备”即同意同步这台设备的聚合用量和脱敏主页快照。提示词、代码和文件路径不会上传。</p>
+        <p class="note">支持自动同步的客户端会在首次同步成功后，为当前用户添加每 30 分钟运行的任务。它只核对私有账本，自动修正有充分证据的差异，不会更新公开主页。</p>
+        <p class="note">仅配对请用 <code>wheretoken login --no-sync</code>。此方式跳过首次同步和后台任务。</p>
         <p v-if="error" class="err" role="alert">{{ error }}</p>
         <div class="damper">
           <button type="button" class="lever primary" @click="decide(true)">{{ pairConfirm }}</button>

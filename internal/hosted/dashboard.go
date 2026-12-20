@@ -1,9 +1,11 @@
 package hosted
 
 import (
+	"cmp"
 	"encoding/json"
 	"math"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -119,7 +121,7 @@ func aggregateRows(rows []syncagg.DailyModel, now time.Time, loc *time.Location)
 		tool, date, key string
 		scope           syncagg.SourceScope
 	}
-	type turnCount struct{ revision, count int64 }
+	type turnCount struct{ revision, count, retained int64 }
 	turns := map[sourceDay]turnCount{}
 	bySource, byVendor := map[string]int64{}, map[string]int64{}
 	byCross, byModel := map[[2]string]int64{}, map[[2]string]int64{}
@@ -128,6 +130,19 @@ func aggregateRows(rows []syncagg.DailyModel, now time.Time, loc *time.Location)
 		day, err := time.ParseInLocation("2006-01-02", row.Date, loc)
 		if err != nil || row.Miss < 0 || row.CacheRead < 0 || row.CacheCreate < 0 || row.Output < 0 {
 			continue
+		}
+		// Models repeat the source-day turn count. A retained turn-only
+		// row is a floor, never a token measurement or another request.
+		key := sourceDay{row.Tool, row.Date, row.SourceKeyHash, row.SourceScope}
+		count, ok := turns[key]
+		if row.TurnsOnly() {
+			count.retained = max(count.retained, row.UserTurns)
+			turns[key] = count
+			continue
+		}
+		if !ok || row.Revision > count.revision || row.Revision == count.revision && row.UserTurns > count.count {
+			count.revision, count.count = row.Revision, row.UserTurns
+			turns[key] = count
 		}
 		ts := day.Add(12 * time.Hour)
 		e := event.UsageEvent{
@@ -144,13 +159,6 @@ func aggregateRows(rows []syncagg.DailyModel, now time.Time, loc *time.Location)
 			SkipRequest: true,
 		}
 		evs = append(evs, e)
-		// DailyModel repeats the same source-day turn count on each
-		// model. Use the latest revision, independent of SQL row order.
-		key := sourceDay{row.Tool, row.Date, row.SourceKeyHash, row.SourceScope}
-		if old, ok := turns[key]; !ok || row.Revision > old.revision || row.Revision == old.revision && row.UserTurns > old.count {
-			turns[key] = turnCount{row.Revision, row.UserTurns}
-		}
-
 		// Match metric.ModelSlice's priced identity and unpriced fallback.
 		_, id, priced := price.ResolveEvent(e)
 		if !priced {
@@ -166,13 +174,27 @@ func aggregateRows(rows []syncagg.DailyModel, now time.Time, loc *time.Location)
 	sum := metric.CanonicalEvents(evs).ProjectionAt(nil, now, loc)
 	sourceTurns := map[string]int64{}
 	for key, t := range turns {
-		sourceTurns[key.tool] = addCount(sourceTurns[key.tool], t.count)
+		sourceTurns[key.tool] = addCount(sourceTurns[key.tool], max(t.count, t.retained))
 	}
 	for i := range sum.BySource {
 		s := &sum.BySource[i]
 		s.Requests, s.UserTurns = bySource[s.ID], sourceTurns[s.ID]
 		sum.All.Requests = addCount(sum.All.Requests, s.Requests)
 		sum.All.UserTurns = addCount(sum.All.UserTurns, s.UserTurns)
+		delete(sourceTurns, s.ID)
+	}
+	// A tool may have recorded only turns in this window. Do not create
+	// dummy events, vendor/model buckets, priced rows or calendar activity.
+	if len(sourceTurns) > 0 {
+		for id, count := range sourceTurns {
+			sum.BySource = append(sum.BySource, metric.Slice{ID: id, Label: metric.SourceLabel(id), UserTurns: count, Quality: event.QualityAbsent, Derivation: syncagg.TurnsOnly, CostStatus: price.StatusUnavailable})
+			sum.All.UserTurns = addCount(sum.All.UserTurns, count)
+		}
+		if len(evs) == 0 {
+			sum.All.Quality = event.QualityAbsent
+			sum.All.Derivation = syncagg.TurnsOnly
+		}
+		slices.SortFunc(sum.BySource, func(a, b metric.Slice) int { return cmp.Or(cmp.Compare(b.Total(), a.Total()), cmp.Compare(a.ID, b.ID)) })
 	}
 	for i := range sum.ByVendor {
 		s := &sum.ByVendor[i]

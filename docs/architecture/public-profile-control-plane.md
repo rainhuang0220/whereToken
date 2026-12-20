@@ -8,7 +8,7 @@ deployment, and choosing a palette does not publish anything.
 
 | State | Authority | What a visitor sees |
 | --- | --- | --- |
-| Usage | Hosted public projection, replaced after a successful sync | The shell's committed `profile.json` until a newer valid projection arrives |
+| Usage | Hosted public projection, replaced after a successful sanitized snapshot PUT | The shell's committed `profile.json` until a newer valid projection arrives |
 | Palette | Hosted presentation (`cobalt`, `magenta`, `newsprint`) | The shell's `presentation.json` until the projection arrives |
 | GitHub profile README | A materialized copy of the two preview SVGs plus three cache-keyed URLs | A static image. It cannot run JavaScript |
 
@@ -26,13 +26,35 @@ README and interactive page disagree.
 
 ## Freshness
 
-This is near-real-time, not real-time. A token event becomes public only after
-the existing scan and the existing device sync:
+The public page can change only after a sanitized snapshot is accepted.
+A successful private comparison says nothing about public freshness.
 
-1. `wheretoken sync` scans, uploads the daily batch, then uploads the sanitized public snapshot.
-2. `wheretoken scan` does the same upload when this device is already paired. The scan still succeeds if the upload fails.
-3. While `wheretoken serve` is running, a paired device repeats that full sync every 15 minutes.
-4. `wheretoken profile refresh` is a separate sanitized PUT. It does not upload the daily batch. The default report and the default install do not run it. `profile refresh on` flushes the switch file with the agent enabled, and only then, on macOS, installs a user launchd agent that runs `profile refresh watch --quiet`. A failed bootstrap leaves the switch on. `off` disables the switch and uninstalls the agent. Linux and Windows do not install a background agent. The bare command is one explicit PUT even while the switch is off; launchd does not run that bare command. `watch` is the only loop. It re-reads the switch on every wake, including the first, and exits when the switch is off. Wakes are the sooner of one hour and the next owner-local midnight. An hourly health agent runs `profile refresh repair` and does not scan. `status` and `doctor` exit non-zero when the scheduler is dead or the last result is blocked. A powered-off Mac does not publish. Catch-up is the next wake of that long-running watch, or RunAtLoad after a graphical login. SSH with no GUI session does not run the agent; `profile refresh status` can show `scheduler=dead`.
+| Action | Private daily aggregates | Sanitized public snapshot |
+| --- | --- | --- |
+| Report, `scan`, local dashboard including refresh | No upload | No upload |
+| Default approved `login` or explicit `sync` | Upload a full batch | Attempt a PUT after private success |
+| `login --no-sync` | Pair only | No upload |
+| `sync auto` task | Compare saved records and reconcile verified changes | No upload |
+| `profile refresh` or its authorized watch | No upload | Attempt a PUT |
+
+Opening `serve` no longer starts the former 15-minute full-sync loop.
+The [private sync task](../hosted-reconciliation.md#automatic-private-checks)
+runs independently of a dashboard session. Neither its 30-minute schedule
+nor `sync auto on` enables publishing. A public PUT can fail after the
+private batch succeeded. Inspect the two outcomes separately.
+
+The bare `wheretoken profile refresh` performs one explicit PUT even with the
+watch disabled. `profile refresh on` writes its switch and, on macOS, installs
+a user launchd agent for `profile refresh watch --quiet`. A failed bootstrap
+leaves the switch on. `off` disables the switch and uninstalls that agent.
+Linux and Windows can run the public watch in the foreground.
+
+The watch reads its switch on every wake, including the first, and exits
+when disabled. It wakes hourly or at the next owner-local midnight, whichever
+comes first. An hourly health agent runs `profile refresh repair` without a
+scan. A powered-off Mac catches up at the next watch wake or graphical
+login. An SSH-only session may show `scheduler=dead`. Both `status` and
+`doctor` exit non-zero for a dead scheduler or a blocked result.
 
 The GitHub wall watermark is the last publication whose README and both preview SVGs were read back and matched. That verified snapshot id, raw total, owner-local date, and publication instant are not the same thing as the latest accepted hosted projection. A missing verified total stays unknown and is not treated as zero. A strictly later owner-local calendar date publishes immediately (subject to non-regression). Same-day usage growth publishes after a raw 0.01M increase below 1B or raw 0.01B increase at/above 1B, except changes arriving in the final four owner-local hours before midnight, which are merged with the daily rollover. A measured day that becomes active publishes immediately, including inside that window. The README and both previews are one fast-forward commit. Commit attribution uses the linked account's GitHub noreply address only after that account runs `wheretoken profile refresh attribute-on`. Other accounts stay bot-authored. A smaller total is blocked. A failed publish remains pending and retries about hourly independently of the growth threshold. The watch checks about every hour and also wakes at the next owner-local midnight.
 

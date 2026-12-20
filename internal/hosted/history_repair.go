@@ -51,31 +51,52 @@ func historyCounters(rows []syncagg.DailyModel) string {
 // metadata can cover an absent request-only row, never an absent token row.
 // Ignore the upload only if every measured component is already stored.
 func (d *dayComparison) matchesRepair(deviceID int64, source, stored, reported string) bool {
-	if len(d.before) == 0 || len(d.after) == 0 || d.retired || d.ambiguous || d.otherAccount || d.global != "" || d.withdraw {
-		return false
-	}
-	if historyCounters(d.before) != stored {
-		return false
-	}
-	incoming := historyCounters(d.after)
-	if incoming != reported && incoming != stored {
-		return false
-	}
-	before := indexUsage(d.before)
-	if len(before) != len(d.before) {
+	if d.retired || d.ambiguous || d.otherAccount || d.global != "" || d.withdraw {
 		return false
 	}
 	for _, r := range d.before {
-		if r.SourceScope != syncagg.ScopeDeviceLocal || r.SourceKeyHash != source || d.writers[keyOf(r)] != deviceID {
+		if d.writers[keyOf(r)] != deviceID {
 			return false
 		}
 	}
+	before := indexUsage(d.before)
 	for _, r := range d.after {
+		old, ok := before[keyOf(r)]
+		if !ok || r.Revision < old.Revision || (r.Revision == old.Revision && r != old) {
+			return false
+		}
+	}
+	return approvedMeasures(d.before, d.after, source, stored, reported)
+}
+
+// A read-only inventory has no new scan revision. Compare accounting
+// facts separately after the caller has verified the actual writers.
+func approvedMeasures(prior, incomingRows []syncagg.DailyModel, source, stored, reported string) bool {
+	if len(prior) == 0 || len(incomingRows) == 0 {
+		return false
+	}
+	if historyCounters(prior) != stored {
+		return false
+	}
+	incoming := historyCounters(incomingRows)
+	if incoming != reported && incoming != stored {
+		return false
+	}
+	before := indexUsage(prior)
+	if len(before) != len(prior) {
+		return false
+	}
+	for _, r := range prior {
+		if r.SourceScope != syncagg.ScopeDeviceLocal || r.SourceKeyHash != source {
+			return false
+		}
+	}
+	for _, r := range incomingRows {
 		key := keyOf(r)
 		old, ok := before[key]
-		if !ok || r.Revision < old.Revision || (r.Revision == old.Revision && r != old) ||
+		if !ok ||
 			r.Miss != old.Miss || r.CacheRead != old.CacheRead || r.CacheCreate != old.CacheCreate || r.Output != old.Output ||
-			r.Requests > old.Requests || r.UserTurns > old.UserTurns {
+			r.Requests < 0 || r.UserTurns < 0 || r.Requests > old.Requests || r.UserTurns > old.UserTurns {
 			return false
 		}
 		delete(before, key)

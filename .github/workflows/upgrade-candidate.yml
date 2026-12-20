@@ -28,6 +28,6 @@ jobs:
           if ($env:RUNNER_ARCH -ne 'ARM64' -or $os -ne 'Arm64' -or $cpu -ne 12) {
             throw 'Expected a native Windows ARM64 runner'
           }
-      - name: native update from v0.7.27 to the candidate
+      - name: native update from v0.7.28 to the candidate
         shell: bash
         run: bash scripts/candidate-upgrade.sh

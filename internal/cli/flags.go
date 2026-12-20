@@ -66,6 +66,7 @@ type Flags struct {
 	CursorAction         string
 	CollectAction        string
 	NoSync               bool
+	AutoSync             string
 	NewSource            bool
 	ResumeSource         string
 	CardPath             string
@@ -171,6 +172,9 @@ func parseArgs(args []string) (Flags, error) {
 	}
 	if f.Command != CommandLogin && f.saw("new-source", "resume-source") {
 		return Flags{}, usageError{msg: "source selection requires login"}
+	}
+	if f.Command == CommandSync && len(tail) > 0 && tail[0] == "auto" {
+		return finishAutoSync(&f, tail[1:])
 	}
 	if f.Command == CommandSync && len(tail) > 0 && tail[0] == "reconcile" {
 		if err := parseReconcile(&f, tail[1:]); err != nil {
@@ -835,6 +839,39 @@ func finishCollect(f *Flags, args []string) (Flags, error) {
 		case "help", "h":
 		case "home", "json":
 			if f.CollectAction != "status" && f.CollectAction != "once" {
+				return Flags{}, bad
+			}
+		default:
+			return Flags{}, bad
+		}
+	}
+	return *f, nil
+}
+
+func finishAutoSync(f *Flags, args []string) (Flags, error) {
+	bad := usageError{msg: "use wheretoken sync auto on|off|status|check"}
+	if len(args) == 0 {
+		return Flags{}, bad
+	}
+	switch args[0] {
+	case "on", "off", "status", "check", "tick":
+		f.AutoSync = args[0]
+	default:
+		return Flags{}, bad
+	}
+	var tf toolFlags
+	fs := newFlagSet(f, &tf)
+	if err := parseFlagSet(fs, f, args[1:]); err != nil {
+		return Flags{}, err
+	}
+	if fs.NArg() != 0 {
+		return Flags{}, bad
+	}
+	for key := range f.seen {
+		switch key {
+		case "help", "h", "offline":
+		case "json":
+			if f.AutoSync != "status" && f.AutoSync != "check" {
 				return Flags{}, bad
 			}
 		default:

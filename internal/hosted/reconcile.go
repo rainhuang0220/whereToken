@@ -71,11 +71,13 @@ func (s *server) reconcileUsage(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(result)
 	case ErrUnauthorized:
 		http.Error(w, "unauthorized", 401)
+	case errSyncPaused:
+		writeSyncPaused(w)
 	case errSourceConflict:
 		http.Error(w, "original ledger required", 403)
 	case errInvalidReconciliation:
 		http.Error(w, "invalid reconciliation request", 400)
-	case errReconciliationChanged, ErrRevisionClash, ErrStaleRevision, ErrIdempotency:
+	case errUsageTimezone, errReconciliationChanged, ErrRevisionClash, ErrStaleRevision, ErrIdempotency:
 		http.Error(w, "history changed; generate a new plan", 409)
 	default:
 		http.Error(w, "server error", 500)
@@ -96,13 +98,22 @@ func validReconcileRequest(req syncagg.ReconcileRequest, dev Device, user User) 
 			return false
 		}
 		if req.Action == "undo" {
-			return len(req.Withdraw) == 0 && len(req.Codex) == 0 && req.Batch.ReviewHash() == (syncagg.Batch{}).ReviewHash()
+			return req.InventoryVersion == "" && len(req.Withdraw) == 0 && len(req.Codex) == 0 && req.Batch.ReviewHash() == (syncagg.Batch{}).ReviewHash()
 		}
 	default:
 		return false
 	}
 	b := req.Batch
 	_, proofsOK := req.CorrectionMap()
+	if req.InventoryVersion != "" {
+		if !proofsOK || len(b.Sources) > 0 || len(b.Timezone) > 64 || !zoneName.MatchString(b.Timezone) {
+			return false
+		}
+		return validAdvance(syncagg.AdvanceRequest{
+			InventoryRequest: syncagg.InventoryRequest{DeviceID: b.DeviceID, Timezone: b.Timezone, CursorSource: req.CursorSource()},
+			Version:          req.InventoryVersion, Batch: b,
+		}, dev, user)
+	}
 	return proofsOK && b.Validate() == nil && validBatchOwner(b, dev, user) && len(b.DailyModelUsage) <= 20000 && len(b.Sources) <= 32
 }
 
@@ -120,17 +131,21 @@ func (s *Store) reconcile(ctx context.Context, user User, dev Device, req syncag
 		if err := checkUsageWriter(ctx, tx, userID, dev); err != nil {
 			return err
 		}
-		// Preview must not enroll a source. An enrolled writer has to
-		// demonstrate the same local ledger, even after a successful login.
-		var expected []byte
-		err := tx.QueryRowContext(ctx, "SELECT binding_hash FROM usage_source_devices WHERE user_id=? AND device_id=? FOR UPDATE", userID, dev.writer()).Scan(&expected)
-		if err == nil {
-			raw, decodeErr := hex.DecodeString(binding)
-			if decodeErr != nil || len(raw) != 32 || !bytes.Equal(expected, hashBytes(raw)) {
-				return errSourceConflict
-			}
-		} else if err != sql.ErrNoRows {
+		if err := checkLedgerBinding(ctx, tx, dev, binding, req.InventoryVersion != ""); err != nil {
 			return err
+		}
+		if req.InventoryVersion != "" {
+			if _, err := inventoryTimezone(ctx, tx, userID, req.Batch.Timezone); err != nil {
+				return err
+			}
+			first := req.Batch.DailyModelUsage[0]
+			sources, err := inventorySources(ctx, tx, user, dev, req.CursorSource(), first.Tool)
+			if err != nil {
+				return err
+			}
+			if _, err = sources.checkVersion(first, req.InventoryVersion); err != nil {
+				return err
+			}
 		}
 		if req.PlanID != "" {
 			var stored, entries []byte

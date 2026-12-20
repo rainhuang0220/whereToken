@@ -72,7 +72,7 @@ func (s *server) putPublicProjection(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "rate limited", http.StatusTooManyRequests)
 		return
 	}
-	_, user, err := s.deviceFromBearer(r)
+	dev, user, err := s.deviceFromBearer(r)
 	if err != nil {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
@@ -88,7 +88,20 @@ func (s *server) putPublicProjection(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid profile", http.StatusBadRequest)
 		return
 	}
-	prev, kept, err := s.opts.Store.acceptProjection(r.Context(), user.ID, canonical, snap)
+	dev, err = s.opts.Store.usageDevice(r.Context(), dev)
+	if err != nil {
+		writeDeviceLookupError(w, err)
+		return
+	}
+	prev, kept, err := s.opts.Store.acceptProjection(r.Context(), user.ID, dev, canonical, snap)
+	if err == errSyncPaused {
+		writeSyncPaused(w)
+		return
+	}
+	if err == ErrUnauthorized {
+		writeDeviceLookupError(w, err)
+		return
+	}
 	if err != nil {
 		http.Error(w, "server error", http.StatusInternalServerError)
 		return

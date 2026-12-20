@@ -76,7 +76,7 @@ func TestInjectedDataDoesNotUseMachinePairing(t *testing.T) {
 	}
 }
 
-func TestDefaultScanAndExplicitSyncStillUpload(t *testing.T) {
+func TestOnlyExplicitSyncUploads(t *testing.T) {
 	for _, cmd := range []string{"scan", "sync", "sync reconcile --dry-run"} {
 		t.Run(cmd, func(t *testing.T) {
 			dir := t.TempDir()
@@ -89,6 +89,9 @@ func TestDefaultScanAndExplicitSyncStillUpload(t *testing.T) {
 			app.Creds = &memCreds{m: priorPairing()}
 			var calls []string
 			app.HTTPDo = func(req *http.Request) (*http.Response, error) {
+				if (req.Header.Get("X-WhereToken-Sync") == "manual") != (cmd == "sync" && req.URL.Path == "/api/v1/sync/batch") {
+					t.Fatal("incorrect manual resume marker")
+				}
 				calls = append(calls, req.URL.Path)
 				if req.URL.Path == "/api/v1/sync/reconcile" {
 					var in syncagg.ReconcileRequest
@@ -100,6 +103,9 @@ func TestDefaultScanAndExplicitSyncStillUpload(t *testing.T) {
 				return jsonRes(200, map[string]any{"ok": true, "readme": "coalesced"})
 			}
 			want := "/api/v1/sync/batch,/api/v1/sync/public-profile"
+			if cmd == "scan" {
+				want = ""
+			}
 			if strings.Contains(cmd, "reconcile") {
 				want = "/api/v1/sync/reconcile"
 			}
@@ -110,7 +116,7 @@ func TestDefaultScanAndExplicitSyncStillUpload(t *testing.T) {
 	}
 }
 
-func TestServeRefreshOnlyChecksPairingForDefaultInputs(t *testing.T) {
+func TestServeDoesNotStartImplicitUploads(t *testing.T) {
 	for _, isolated := range []bool{true, false} {
 		synctest.Test(t, func(t *testing.T) {
 			dir := t.TempDir()
@@ -120,7 +126,7 @@ func TestServeRefreshOnlyChecksPairingForDefaultInputs(t *testing.T) {
 			}
 			app, _, _ := testApp(args)
 			app.Home = testhome.New(dir)
-			// Use a signed-out store so the ordinary timer stops at the first read.
+			// The old 15-minute timer must never access a pairing.
 			pair := &trackedPairing{}
 			app.Creds = pair
 			served := false
@@ -133,7 +139,7 @@ func TestServeRefreshOnlyChecksPairingForDefaultInputs(t *testing.T) {
 				synctest.Wait()
 				return nil
 			}
-			if code := app.Run(); code != ExitOK || !served || (pair.reads > 0) == isolated {
+			if code := app.Run(); code != ExitOK || !served || pair.reads != 0 {
 				t.Fatalf("isolated=%v served=%v exit=%d reads=%d", isolated, served, code, pair.reads)
 			}
 		})

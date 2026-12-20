@@ -38,6 +38,7 @@ func TestRunUninstallRemovesBinary(t *testing.T) {
 		t.Fatal(err)
 	}
 	app, _, errb := testApp([]string{"uninstall"})
+	app.Home = testhome.New(dir)
 	app.Executable = func() (string, error) { return dest, nil }
 	app.UserHome = func() (string, error) { return t.TempDir(), nil }
 	if code := app.Run(); code != ExitOK {
