@@ -15,6 +15,7 @@ import (
 	"math"
 	"os"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -46,6 +47,14 @@ type snapshot struct {
 type lockedDay struct {
 	Day
 	Original []snapshot
+	amended  []Counter // exclude from the original history-v1 digest
+}
+
+func (d lockedDay) stored() []Counter {
+	if d.amended != nil {
+		return d.amended
+	}
+	return d.Day.stored()
 }
 
 var reject = errors.New("history or evidence mismatch")
@@ -255,7 +264,14 @@ func write(ctx context.Context, tx *sql.Tx, p Plan, d lockedDay, id string, undo
 }
 
 func run(ctx context.Context, db *sql.DB, p Plan, apply, undo string, check bool) (string, error) {
-	if p.validate() != nil || apply != "" && undo != "" || check && undo == "" {
+	return execute(ctx, db, p, apply, undo, check, "", nil)
+}
+
+func execute(ctx context.Context, db *sql.DB, p Plan, apply, undo string, check bool, parent string, a *Amendment) (string, error) {
+	if a != nil {
+		p = a.Previous
+	}
+	if (parent != "") != (a != nil) || p.validate() != nil || apply != "" && undo != "" || check && undo == "" {
 		return "", reject
 	}
 	tx, err := db.BeginTx(ctx, nil)
@@ -278,25 +294,30 @@ func run(ctx context.Context, db *sql.DB, p Plan, apply, undo string, check bool
 	if err != nil || first != p.User || last != p.User {
 		return "", reject
 	}
+	previous := undo
+	if a != nil {
+		previous = parent
+	}
 	locked := make([]lockedDay, 0, len(p.Days))
+	var retained, replacement lockedDay
 	for _, d := range p.Days {
-		current, e := load(ctx, tx, p, d)
-		if e != nil {
-			return "", e
+		current, err := load(ctx, tx, p, d)
+		if err != nil {
+			return "", err
 		}
-		l := lockedDay{d, current}
-		var id, reason, source, stored, reported string
-		var orig []byte
-		var reverted bool
-		err := tx.QueryRowContext(ctx, "SELECT repair_id,reason,source_key_hash,before_json,stored_json,reported_json,reverted_at IS NOT NULL FROM usage_history_repairs WHERE "+keySQL+" AND reverted_at IS NULL FOR UPDATE", p.User, p.Device, d.Tool, d.Date).Scan(&id, &reason, &source, &orig, &stored, &reported, &reverted)
-		if undo != "" {
-			// Decode into a separate allocation so validation compares against the live rows.
-			l.Original = nil
-			if err != nil || reverted || id != undo || reason != d.Reason || stored != counters(d.stored()) || reported != counters(d.Reported) || json.Unmarshal(orig, &l.Original) != nil || len(l.Original) == 0 || source != l.Original[0].Source {
-				return "", reject
-			}
-		} else if err != sql.ErrNoRows {
+		target := a != nil && d.Tool == a.Tool && d.Date == a.Date
+		inactive := target && undo != ""
+		l := lockedDay{Day: d, Original: current}
+		var active int
+		err = tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM usage_history_repairs WHERE "+keySQL+" AND reverted_at IS NULL", p.User, p.Device, d.Tool, d.Date).Scan(&active)
+		if err != nil || previous == "" && active != 0 || previous != "" && active != 1 {
 			return "", reject
+		}
+		if previous != "" {
+			l, err = readApproval(ctx, tx, p, l, previous, inactive)
+			if err != nil {
+				return "", err
+			}
 		}
 		if len(l.Original) != len(d.Before) {
 			return "", reject
@@ -306,16 +327,20 @@ func run(ctx context.Context, db *sql.DB, p Plan, apply, undo string, check bool
 				return "", reject
 			}
 		}
-		if undo != "" {
-			want := expected(l)
-			if len(current) != len(want) {
+		if target {
+			retained = l
+			replacement, err = a.replacement(l)
+			if err != nil {
+				return "", err
+			}
+		}
+		if inactive {
+			child, err := readApproval(ctx, tx, p, replacement, undo, false)
+			if err != nil || !slices.Equal(child.Original, l.Original) || !slices.Equal(current, expected(replacement)) {
 				return "", reject
 			}
-			for i, s := range current {
-				if s != want[i] {
-					return "", reject
-				}
-			}
+		} else if previous != "" && !slices.Equal(current, expected(l)) {
+			return "", reject
 		}
 		locked = append(locked, l)
 	}
@@ -324,6 +349,17 @@ func run(ctx context.Context, db *sql.DB, p Plan, apply, undo string, check bool
 		return "", err
 	}
 	digest := fmt.Sprintf("%x", sha256.Sum256(payload))
+	if a != nil {
+		if parent != digest || replacement.amended == nil {
+			return "", reject
+		}
+		payload, err = json.Marshal([]any{"history-amend-v1", parent, a.Evidence, replacement, replacement.stored()})
+		if err != nil {
+			return "", err
+		}
+		digest = fmt.Sprintf("%x", sha256.Sum256(payload))
+		locked = []lockedDay{replacement}
+	}
 	if apply == "" && undo == "" {
 		return digest, nil
 	}
@@ -334,8 +370,30 @@ func run(ctx context.Context, db *sql.DB, p Plan, apply, undo string, check bool
 		return digest, nil
 	}
 	for _, l := range locked {
+		if a != nil && undo == "" {
+			if err := activateParent(ctx, tx, p, l, parent, false); err != nil {
+				return "", err
+			}
+		}
 		if err := write(ctx, tx, p, l, digest, undo != ""); err != nil {
 			return "", err
+		}
+		if a != nil && undo != "" {
+			if err := activateParent(ctx, tx, p, l, parent, true); err != nil {
+				return "", err
+			}
+		}
+		if a != nil {
+			// No committed state may leave the original and its amendment
+			// simultaneously active, or lose either approval record.
+			old, err := readApproval(ctx, tx, p, retained, parent, undo == "")
+			if err != nil || !slices.Equal(old.Original, retained.Original) {
+				return "", reject
+			}
+			next, err := readApproval(ctx, tx, p, l, digest, undo != "")
+			if err != nil || !slices.Equal(next.Original, l.Original) {
+				return "", reject
+			}
 		}
 		got, err := load(ctx, tx, p, l.Day)
 		if err != nil {
@@ -345,13 +403,8 @@ func run(ctx context.Context, db *sql.DB, p Plan, apply, undo string, check bool
 		if undo != "" {
 			want = l.Original
 		}
-		if len(got) != len(want) {
+		if !slices.Equal(got, want) {
 			return "", reject
-		}
-		for i, s := range got {
-			if s != want[i] {
-				return "", reject
-			}
 		}
 	}
 	return digest, tx.Commit()
@@ -409,6 +462,7 @@ func parsePlan(raw []byte, p *Plan) bool {
 }
 
 func main() {
+	parent := flag.String("amend", "", "original approval digest for one retained replay correction")
 	apply := flag.String("apply", "", "apply the previously reviewed digest")
 	undo := flag.String("undo", "", "reverse a matching unchanged repair")
 	check := flag.String("check", "", "verify a committed repair without changing data")
@@ -420,7 +474,17 @@ func main() {
 	raw, err := io.ReadAll(io.LimitReader(os.Stdin, 4<<20+1))
 	var p Plan
 
-	if flag.NArg() != 0 || err != nil || len(raw) > 4<<20 || !parsePlan(raw, &p) || os.Getenv("WHERETOKEN_MYSQL_DSN") == "" {
+	if flag.NArg() != 0 || err != nil || len(raw) > 4<<20 || os.Getenv("WHERETOKEN_MYSQL_DSN") == "" {
+		fail()
+	}
+	var a *Amendment
+	if *parent != "" {
+		a = new(Amendment)
+		if !parseAmendment(raw, a) {
+			fail()
+		}
+		p = a.Previous
+	} else if !parsePlan(raw, &p) {
 		fail()
 	}
 	db, err := sql.Open("mysql", os.Getenv("WHERETOKEN_MYSQL_DSN"))
@@ -436,7 +500,7 @@ func main() {
 		}
 		*undo = *check
 	}
-	id, err := run(ctx, db, p, *apply, *undo, *check != "")
+	id, err := execute(ctx, db, p, *apply, *undo, *check != "", *parent, a)
 	if err != nil {
 		fail()
 	}
@@ -448,5 +512,9 @@ func main() {
 	} else if *undo != "" {
 		state = "reverted"
 	}
-	fmt.Printf("%s %d tool-days %s\n", state, len(p.Days), id)
+	n := len(p.Days)
+	if a != nil {
+		n = 1
+	}
+	fmt.Printf("%s %d tool-days %s\n", state, n, id)
 }
