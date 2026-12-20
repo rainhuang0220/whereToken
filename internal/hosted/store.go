@@ -653,6 +653,7 @@ func (s *Store) DeleteUsage(ctx context.Context, userID int64) error {
 			`DELETE FROM usage_reconciliations WHERE user_id=?`,
 			`DELETE FROM usage_retired_keys WHERE user_id=?`,
 			`DELETE FROM usage_codex_proofs WHERE user_id=?`,
+			`DELETE FROM usage_history_repairs WHERE user_id=?`,
 		} {
 			if _, err := tx.ExecContext(ctx, q, userID); err != nil {
 				return err
@@ -678,6 +679,7 @@ func (s *Store) DeleteAccount(ctx context.Context, userID int64) error {
 			`DELETE FROM usage_reconciliations WHERE user_id=?`,
 			`DELETE FROM usage_retired_keys WHERE user_id=?`,
 			`DELETE FROM usage_codex_proofs WHERE user_id=?`,
+			`DELETE FROM usage_history_repairs WHERE user_id=?`,
 			`DELETE FROM source_states WHERE user_id=?`,
 			`DELETE FROM sync_revisions WHERE user_id=?`,
 			`DELETE FROM pairing_challenges WHERE user_id=?`,

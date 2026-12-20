@@ -5,6 +5,7 @@ import "context"
 var migrations = []string{
 	usageSourceMigration,
 	codexProofMigration,
+	historyRepairMigration,
 	`CREATE TABLE IF NOT EXISTS users (
   id BIGINT NOT NULL AUTO_INCREMENT,
   public_id CHAR(36) NOT NULL,

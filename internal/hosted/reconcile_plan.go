@@ -22,11 +22,11 @@ func keyOf(r syncagg.DailyModel) usageKey {
 }
 
 type dayComparison struct {
-	codex                                      []syncagg.CodexProof
-	before, after                              []syncagg.DailyModel
-	writers                                    map[usageKey]int64
-	global                                     string
-	retired, otherAccount, ambiguous, withdraw bool
+	codex                                                []syncagg.CodexProof
+	before, after                                        []syncagg.DailyModel
+	writers                                              map[usageKey]int64
+	global                                               string
+	retired, otherAccount, ambiguous, withdraw, repaired bool
 }
 
 // Only the submitting device and explicitly named account can participate.
@@ -117,7 +117,10 @@ func compareDays(ctx context.Context, tx *sql.Tx, userID, deviceID int64, rows [
 			}
 		}
 	}
-	return days, guards.Err()
+	if err := guards.Err(); err != nil {
+		return nil, err
+	}
+	return days, protectHistory(ctx, tx, userID, deviceID, from, to, days)
 }
 
 func deviceFor(r syncagg.DailyModel, id int64) int64 {
@@ -197,7 +200,7 @@ func changesFor(days map[usageDay]*dayComparison, dev Device, user User) (syncag
 		var proofs []syncagg.CodexProof
 		if len(d.codex) > 0 || d.withdraw {
 			reason = ""
-			if d.authorizedCorrection(dev.ID, user.SourceHMACKey) {
+			if !d.repaired && d.authorizedCorrection(dev.ID, user.SourceHMACKey) {
 				proofs = d.codex
 				reason = "codex_ledger_correction"
 			}
