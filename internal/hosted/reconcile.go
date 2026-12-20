@@ -83,6 +83,9 @@ func (s *server) reconcileUsage(w http.ResponseWriter, r *http.Request) {
 }
 
 func validReconcileRequest(req syncagg.ReconcileRequest, dev Device, user User) bool {
+	if req.CursorHistory && (req.CursorSource() == "" || req.Action == "undo") {
+		return false
+	}
 	switch req.Action {
 	case "plan":
 		if req.PlanID != "" {
@@ -196,7 +199,11 @@ func (s *Store) reconcile(ctx context.Context, user User, dev Device, req syncag
 		if err := checkCodexHistory(ctx, tx, userID, dev.ID, days, req.Batch.CodexReceipts, req.Codex); err != nil {
 			return err
 		}
-		result, err = changesFor(days, dev, user)
+		if req.CursorHistory {
+			result, err = cursorHistoryChanges(ctx, tx, userID, dev.ID, req.CursorSource(), days)
+		} else {
+			result, err = changesFor(days, dev, user)
+		}
 		if err != nil {
 			return err
 		}
