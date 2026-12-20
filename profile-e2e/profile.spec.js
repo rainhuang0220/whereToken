@@ -1715,6 +1715,8 @@ test("keeps the legend apart and inside the viewport", async ({ page }) => {
   for (const width of [375, 390, 768, 1280, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     await page.goto(baseURL + "?lang=zh-CN");
+    await expect(page.locator("#legend-less")).toBeVisible();
+    await expect(page.locator("#legend-more")).toBeVisible();
     const less = await page.locator("#legend-less").boundingBox();
     const more = await page.locator("#legend-more").boundingBox();
     const ramp = await page.locator(".legend-ramp").boundingBox();
@@ -1948,8 +1950,18 @@ test("Cobalt does not request the renderer before the owner palette arrives", as
     await expect(page.locator('script[src*="paper-3d.js"]')).toHaveCount(0);
     await page.getByRole("tab", { name: "7d", exact: true }).click();
     expect(new URL(page.url()).searchParams.has("palette")).toBe(false);
+    const cell = page.locator("#wall .cell.active").first();
+    const original = await cell.elementHandle();
+    const legend = await page.locator("#legend-less").elementHandle();
+    await cell.dispatchEvent("pointerenter", { pointerType: "pen" });
+    await expect(page.locator("#tip")).toBeVisible();
     release();
     await expect(page.locator("html")).toHaveAttribute("data-activity-palette", "cobalt");
+    expect(await original.evaluate(node => node.isConnected)).toBe(true);
+    expect(await legend.evaluate(node => node.isConnected)).toBe(true);
+    await expect(page.locator("#tip")).toBeVisible();
+    await expect(cell).not.toHaveClass(/newsprint/);
+    await expect(page.locator(".legend-ramp i.newsprint")).toHaveCount(0);
     await expect(page.locator('script[src*="paper-3d.js"]')).toHaveCount(0);
     expect(requests.filter(url => /newsprint-|paper-(3d|worker)\.js/.test(url))).toEqual([]);
   } finally {
