@@ -11,6 +11,36 @@ import (
 	"github.com/rainhuang0220/whereToken/internal/adapter/testhome"
 )
 
+func TestRefreshStateKeepsPresenceCategories(t *testing.T) {
+	home := testhome.New(t.TempDir())
+	path := RefreshStatePath(home)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 7, 2, 49, 7, 0, time.UTC)
+	st := RefreshState{
+		Phase: PhaseIdle, Code: CodeSkippedDelta, CheckedAt: now,
+		Collection: &CollectionEvidence{Sources: []SourceCheck{
+			{SourceCoverage: SourceCoverage{Source: "gemini", Status: SourceUnknown}, Category: "NO_EVENTS", LastAttemptAt: now},
+			{SourceCoverage: SourceCoverage{Source: "qwen", Status: SourceUnknown}, Category: "ABSENT", LastAttemptAt: now},
+			{SourceCoverage: SourceCoverage{Source: "kimi", Status: SourceUnavailable}, Category: "NOT_A_CATEGORY", LastAttemptAt: now},
+		}},
+	}
+	if err := SaveRefreshState(path, st); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadRefreshState(path)
+	if err != nil || got.Collection == nil || len(got.Collection.Sources) != 3 {
+		t.Fatalf("%+v %v", got, err)
+	}
+	want := map[string]string{"gemini": "NO_EVENTS", "qwen": "ABSENT", "kimi": "SOURCE_UNAVAILABLE"}
+	for _, check := range got.Collection.Sources {
+		if want[check.Source] != check.Category || check.Status == SourceFresh {
+			t.Fatalf("source %s status=%s category=%s", check.Source, check.Status, check.Category)
+		}
+	}
+}
+
 func TestRefreshStateDropsUnknownFields(t *testing.T) {
 	home := testhome.New(t.TempDir())
 	path := RefreshStatePath(home)

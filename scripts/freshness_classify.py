@@ -92,38 +92,73 @@ def join_classes(found):
     return " ".join(ordered) if ordered else "ok"
 
 
+# The deployed workflow used to exit 1 after it had already recorded the
+# business alert. That conclusion is not a second incident.
+RECORDED_BUSINESS_FAIL_STEP = "Fail when the public wall check is not ok"
+
+
+def run_identity(row):
+    if not isinstance(row, dict):
+        return None, None
+    created = row.get("createdAt")
+    created = created if isinstance(created, str) else None
+    run_id = row.get("databaseId")
+    if not isinstance(run_id, int):
+        run_id = None
+    return created, run_id
+
+
 def interpret_actions(rows, now):
     """Classify one Actions list. The caller turns a failed query into lookup_failed.
 
-    Returns (kind, created_at). kind is silent, failed, running, ok, or
-    lookup_failed. silent means the list was readable and has no recent
+    Returns (kind, created_at, run_id). kind is silent, failed, running, ok,
+    or lookup_failed. silent means the list was readable and has no recent
     schedule or dispatch. It does not mean the query failed.
     """
     if not isinstance(rows, list):
-        return "lookup_failed", None
+        return "lookup_failed", None, None
     newest = None
     for row in rows:
         if isinstance(row, dict) and row.get("event") in ("schedule", "workflow_dispatch"):
             newest = row
             break
     if newest is None:
-        return "silent", None
-    created = newest.get("createdAt")
-    created = created if isinstance(created, str) else None
+        return "silent", None, None
+    created, run_id = run_identity(newest)
     age = age_seconds(now, parse_time(created))
     if age is None or age > SCHEDULE_GAP_S:
-        return "silent", created
+        return "silent", created, run_id
     status = newest.get("status") or ""
     conclusion = newest.get("conclusion") or ""
     if status in RUN_IN_PROGRESS:
-        return "running", created
+        return "running", created, run_id
     if conclusion == "success":
-        return "ok", created
+        return "ok", created, run_id
     if conclusion in RUN_FAILURES:
-        return "failed", created
+        return "failed", created, run_id
     if conclusion == "skipped":
-        return "silent", created
-    return "lookup_failed", created
+        return "silent", created, run_id
+    return "lookup_failed", created, run_id
+
+
+def recorded_business_failure(payload):
+    """True when the only failed step is the old recorded-alert exit.
+
+    A checker crash, a failed alert write, or any other failed step stays
+    a real workflow failure. An unreadable payload is not this exception.
+    """
+    jobs = payload.get("jobs") if isinstance(payload, dict) else payload
+    if not isinstance(jobs, list) or not jobs:
+        return False
+    failed = []
+    for job in jobs:
+        steps = job.get("steps") if isinstance(job, dict) else None
+        if not isinstance(steps, list):
+            return False
+        for step in steps:
+            if isinstance(step, dict) and step.get("conclusion") == "failure":
+                failed.append(step.get("name"))
+    return failed == [RECORDED_BUSINESS_FAIL_STEP]
 
 
 def classify(surface, wall, state, workflow_at, now, workflow_missing=False, actions_status=""):
@@ -189,11 +224,20 @@ def main(argv):
     parser.add_argument("--workflow-failed", action="store_true")
     parser.add_argument("--actions-lookup-failed", action="store_true")
     parser.add_argument("--classify-actions", action="store_true")
+    parser.add_argument("--recorded-business-failure", action="store_true")
     parser.add_argument("--now")
     args = parser.parse_args(argv)
     now = parse_time(args.now) if args.now else datetime.now(timezone.utc)
     if now is None:
         print("check_failed")
+        return 0
+    if args.recorded_business_failure:
+        try:
+            payload = json.load(sys.stdin)
+        except json.JSONDecodeError:
+            print("no")
+            return 0
+        print("yes" if recorded_business_failure(payload) else "no")
         return 0
     if args.classify_actions:
         try:
@@ -201,8 +245,13 @@ def main(argv):
         except json.JSONDecodeError:
             print("lookup_failed")
             return 0
-        kind, created = interpret_actions(rows, now)
-        print(kind if not created else f"{kind} {created}")
+        kind, created, run_id = interpret_actions(rows, now)
+        parts = [kind]
+        if created:
+            parts.append(created)
+            if run_id is not None:
+                parts.append(str(run_id))
+        print(" ".join(parts))
         return 0
     if not args.surface or not args.wall:
         parser.error("--surface and --wall are required")

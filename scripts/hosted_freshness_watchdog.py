@@ -53,7 +53,8 @@ def observe_actions(repo, timeout, now, classify):
         rows = json.loads(proc.stdout or "null")
     except json.JSONDecodeError:
         return "lookup_failed", None
-    return classify.interpret_actions(rows, now)
+    kind, created, _run_id = classify.interpret_actions(rows, now)
+    return kind, created
 
 
 def load_state(path):
