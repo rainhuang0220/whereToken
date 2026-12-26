@@ -159,7 +159,7 @@ func TestGoreleaserShipsManCompletionsAndLicense(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := string(body)
-	for _, want := range []string{"LICENSE", "README.md", "CHANGELOG.md", "docs/wheretoken.1", "docs/cli-json.schema.json", "completions/*", "nfpms:", "deb", "rpm", `isEnvSet "MACOS_SIGN_P12"`, "MACOS_NOTARY_KEY", "MACOS_NOTARY_KEY_ID", "MACOS_NOTARY_ISSUER_ID"} {
+	for _, want := range []string{"LICENSE", "README.md", "CHANGELOG.md", "docs/wheretoken.1", "docs/cli-json.schema.json", "completions/*", "nfpms:", "deb", "rpm", "disable: true"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("goreleaser missing %q", want)
 		}
@@ -413,10 +413,72 @@ func TestReleaseWorkflowInstallsNodeBeforeGoreleaser(t *testing.T) {
 		"secrets.MACOS_NOTARY_KEY",
 		"secrets.MACOS_NOTARY_KEY_ID",
 		"secrets.MACOS_NOTARY_ISSUER_ID",
-		"publishing unsigned binaries",
+		"workflow_dispatch:",
+		"pull_request:",
+		"--skip=publish",
+		"environment: macos-signing",
+		"environment: windows-signing",
+		"azure/login@",
+		"azure/artifact-signing-action@",
+		"needs: [package, macos, windows]",
 	} {
 		if !strings.Contains(s, want) {
-			t.Errorf("release.yml missing skip-if-missing signing %q", want)
+			t.Errorf("release.yml missing signing gate %q", want)
+		}
+	}
+	for _, bad := range []string{"publishing unsigned", "GITHUB_ENV", "pull_request_target", "--clobber"} {
+		if strings.Contains(s, bad) {
+			t.Errorf("release workflow must not include %q", bad)
+		}
+	}
+	if !oidcOnlyInWindowsJob(s) {
+		t.Fatal("only the Windows signing job may request OIDC tokens")
+	}
+}
+
+// Check the workflow's block-style job permissions. End the scope at the
+// next sibling, regardless of which job follows Windows or the checkout EOL.
+func oidcOnlyInWindowsJob(workflow string) bool {
+	var windows, permissions bool
+	grants := 0
+	for raw := range strings.Lines(workflow) {
+		line := strings.TrimRight(raw, "\r\n \t")
+		if line == "" || strings.HasPrefix(strings.TrimSpace(line), "#") {
+			continue
+		}
+		if !strings.HasPrefix(line, "    ") {
+			windows = line == "  windows:"
+		}
+		if !strings.HasPrefix(line, "      ") {
+			permissions = line == "    permissions:"
+		}
+		if strings.Contains(line, "id-token:") {
+			if !windows || !permissions || line != "      id-token: write" {
+				return false
+			}
+			grants++
+		}
+	}
+	return grants == 1
+}
+
+func TestReleaseOIDCScopeAcrossCheckouts(t *testing.T) {
+	const jobs = "jobs:\n  windows:\n    runs-on: windows-2025\n"
+	const permission = "    permissions:\n      id-token: write\n"
+	for _, tc := range []struct {
+		name, workflow string
+		want           bool
+	}{
+		{"windows", jobs + permission, true},
+		{"absent", jobs, false},
+		{"other job", jobs + "  other:\n" + permission, false},
+		{"duplicate", jobs + permission + "  publish:\n" + permission, false},
+		{"outside permissions", jobs + "    env:\n      id-token: write\n", false},
+	} {
+		for _, eol := range []string{"\n", "\r\n"} {
+			if oidcOnlyInWindowsJob(strings.ReplaceAll(tc.workflow, "\n", eol)) != tc.want {
+				t.Errorf("%s with line ending %q: expected %t", tc.name, eol, tc.want)
+			}
 		}
 	}
 }
@@ -438,7 +500,7 @@ func TestMacOSSigningDocListsSecretNamesOnly(t *testing.T) {
 		"MACOS_NOTARY_KEY_ID",
 		"MACOS_NOTARY_ISSUER_ID",
 		"Never paste",
-		"skips signing",
+		"Developer ID Application", "Public Trust", "MACOS_TEAM_ID",
 	} {
 		if !strings.Contains(s, want) {
 			t.Errorf("macos-signing.md missing %q", want)

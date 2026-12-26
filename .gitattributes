@@ -6,6 +6,9 @@
 *.js text eol=lf
 *.css text eol=lf
 *.json text eol=lf
+.github/workflows/*.yml text eol=lf
+ci/github-workflows/*.yml text eol=lf
+.goreleaser.yaml text eol=lf
 internal/**/testdata/** text eol=lf
 npm/bin/wheretoken text eol=lf
 completions/* text eol=lf
