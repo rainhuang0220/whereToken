@@ -43,12 +43,14 @@ that a bad checksum leaves the installed candidate intact.
 
 ## Cut the release
 
-1. Merge the reviewed release-prep commit into `main`.
+1. Complete [trusted signing enrollment and protected environments](macos-signing.md)
+   and run the credential-free preview before merging release prep into `main`.
 2. Tag that commit with `git tag vX.Y.Z && git push origin vX.Y.Z`.
-3. The tag triggers `.github/workflows/release.yml` → goreleaser builds the
-   six archives + `checksums.txt` + `.deb`/`.rpm` and publishes the GitHub
-   Release. macOS signing/notarization runs only when the `MACOS_*` secrets
-   are set; otherwise the release is unsigned (README says so).
+3. Review the tagged commit before approving the signing jobs. GoReleaser
+   builds without publishing. Both native jobs verify the final archives.
+   Approve the release environment only after both pass. The publisher
+   checks all uploaded digests before making the new draft public. Existing
+   releases and drafts block publication.
 
 ## Post-release (same day, in this order)
 
